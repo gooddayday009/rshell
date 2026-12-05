@@ -768,6 +768,7 @@ pub struct ChromeVisibility {
     pub toolbar: bool,
     pub address: bool,
     pub shortcuts: bool,
+    pub window_controls: bool,
 }
 
 impl Default for ChromeVisibility {
@@ -777,13 +778,22 @@ impl Default for ChromeVisibility {
             toolbar: true,
             address: true,
             shortcuts: true,
+            window_controls: true,
         }
     }
 }
 
 impl ChromeVisibility {
     pub fn any(self) -> bool {
-        self.menu || self.toolbar || self.address || self.shortcuts
+        self.menu || self.toolbar || self.address || self.shortcuts || self.window_controls
+    }
+
+    pub fn has_top_row(self) -> bool {
+        self.menu || self.toolbar || self.window_controls
+    }
+
+    pub fn has_top_header(self) -> bool {
+        self.has_top_row() || self.shortcuts
     }
 }
 
@@ -1337,6 +1347,38 @@ mod tests {
                 .profiles
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn chrome_visibility_defaults_window_controls_and_header_flags() {
+        let legacy: ChromeVisibility =
+            serde_json::from_str(r#"{"menu":false,"toolbar":false,"address":false,"shortcuts":true}"#)
+                .unwrap();
+        assert!(legacy.window_controls);
+        assert!(legacy.has_top_row());
+        assert!(legacy.has_top_header());
+
+        let shortcuts_only = ChromeVisibility {
+            menu: false,
+            toolbar: false,
+            address: false,
+            shortcuts: true,
+            window_controls: false,
+        };
+        assert!(!shortcuts_only.has_top_row());
+        assert!(shortcuts_only.has_top_header());
+        assert!(shortcuts_only.any());
+
+        let all_hidden = ChromeVisibility {
+            menu: false,
+            toolbar: false,
+            address: false,
+            shortcuts: false,
+            window_controls: false,
+        };
+        assert!(!all_hidden.has_top_row());
+        assert!(!all_hidden.has_top_header());
+        assert!(!all_hidden.any());
     }
 
     #[test]

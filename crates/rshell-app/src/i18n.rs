@@ -193,6 +193,7 @@ const ENGLISH: &[(&str, &str)] = &[
     ("工具栏", "Toolbar"),
     ("地址栏", "Address bar"),
     ("快捷栏", "Shortcut bar"),
+    ("窗口控制", "Window controls"),
     ("显示全部栏", "Show all bars"),
     (
         "隐藏后可右键底部状态栏恢复；Ctrl+Shift+M 切换菜单栏。",

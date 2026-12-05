@@ -43,7 +43,7 @@ OutFile "${OUTPUT_DIR}\RShell-${APP_VERSION}-windows-x64${BUNDLE_SUFFIX}-setup.e
 InstallDir "$LOCALAPPDATA\Programs\RShell"
 InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RShell" "InstallLocation"
 RequestExecutionLevel user
-SetCompressor zlib
+SetCompressor /SOLID lzma
 Icon "${PROJECT_ROOT}\crates\rshell-app\assets\rshell-icon.ico"
 UninstallIcon "${PROJECT_ROOT}\crates\rshell-app\assets\rshell-icon.ico"
 
