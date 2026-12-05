@@ -262,6 +262,41 @@ pub fn divider(rgb: [u8; 3]) -> egui::Stroke {
     egui::Stroke::new(1.0, color(rgb).gamma_multiply(0.38))
 }
 
+#[derive(Clone, Copy)]
+pub struct ModernSurface {
+    pub canvas_bg: Color32,
+    pub card_bg: Color32,
+    pub card_header_bg: Color32,
+    pub pill_bg: Color32,
+    pub pill_active_bg: Color32,
+    pub border: egui::Stroke,
+    pub accent: Color32,
+}
+
+pub fn modern_surface(config: &Config, dark: bool) -> ModernSurface {
+    let c = colors(config, dark);
+    let canvas_bg = color(if dark {
+        mix(c.background, [0, 0, 0], 0.18)
+    } else {
+        mix(c.sidebar, c.border, 0.22)
+    });
+    let card_bg = color(c.background);
+    let card_header_bg = color(mix(c.background, c.sidebar, 0.65));
+    let pill_bg = color(mix(c.background, c.foreground, if dark { 0.08 } else { 0.06 }));
+    let pill_active_bg = color(mix(c.background, c.primary, if dark { 0.24 } else { 0.16 }));
+    let border = egui::Stroke::new(1.0, color(c.border).gamma_multiply(if dark { 0.55 } else { 0.65 }));
+    let accent = color(c.primary);
+    ModernSurface {
+        canvas_bg,
+        card_bg,
+        card_header_bg,
+        pill_bg,
+        pill_active_bg,
+        border,
+        accent,
+    }
+}
+
 #[cfg(windows)]
 pub fn apply_native_window_chrome(frame: &eframe::Frame, colors: Colors, dark: bool) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};

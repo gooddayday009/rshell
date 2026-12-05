@@ -586,7 +586,7 @@ impl App {
         }
         let mut open = true;
         let content_height = (ctx.content_rect().height() - 106.0).clamp(300.0, 520.0);
-        egui::Window::new("设置")
+        let window = egui::Window::new("设置")
             .id(egui::Id::unique("app_settings"))
             .open(&mut open)
             .collapsible(false)
@@ -607,10 +607,10 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.set_min_height(content_height - 16.0);
                         for (page, title) in [
-                            (SettingsPage::Appearance, "外观与终端"),
-                            (SettingsPage::Session, "会话"),
-                            (SettingsPage::Connection, "连接与保活"),
-                            (SettingsPage::Shortcuts, "快捷键"),
+                            (SettingsPage::Appearance, tr("外观与终端")),
+                            (SettingsPage::Session, tr("会话")),
+                            (SettingsPage::Connection, tr("连接与保活")),
+                            (SettingsPage::Shortcuts, tr("快捷键")),
                             (SettingsPage::Ai, "AI"),
                             #[cfg(windows)]
                             (SettingsPage::Mcp, "MCP"),
@@ -640,6 +640,28 @@ impl App {
                                 ui.heading("外观与终端");
                                 ui.weak("调整当前窗口的界面外观与全部终端标签的显示方式。修改后自动保存。");
                                 ui.add_space(12.0);
+                    {
+                        use crate::i18n::tr;
+                        use rshell_core::config::Language;
+                        ui.strong(tr("界面语言"));
+                        let mut language = self.config.language;
+                        egui::ComboBox::from_id_salt("ui_language")
+                            .selected_text(match language {
+                                Language::Zh => "简体中文",
+                                Language::En => "English",
+                            })
+                            .width(250.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut language, Language::Zh, "简体中文");
+                                ui.selectable_value(&mut language, Language::En, "English");
+                            });
+                        if language != self.config.language {
+                            crate::i18n::set_language(language);
+                            self.submit(Action::Language(language), Pending::Update);
+                        }
+                        ui.weak(tr("切换后立即生效；未收录翻译的文字保持简体中文。"));
+                        ui.add_space(12.0);
+                    }
                     ui.strong("界面显示");
                     ui.label("配色主题");
                     let palette_name = crate::ui_appearance::PALETTES.iter().find(|(palette, _, _)| *palette == self.config.ui_palette).unwrap().1;
@@ -831,6 +853,29 @@ impl App {
                     });
                 });
             });
+        // 未修改任何内容时，点击设置窗口以外的区域自动关闭。
+        if open
+            && self.settings_page != SettingsPage::Mcp
+            && let Some(window) = window
+        {
+            let dirty = self.scrollback_draft.is_some()
+                || self.keep_alive_draft.is_some()
+                || self.shortcut_capture.is_some()
+                || self.claude_draft.is_some()
+                || self.ai_blocklist_draft.is_some()
+                || self.ai_editor.is_some()
+                || self.ai_delete.is_some()
+                || !self.pending.is_empty();
+            let outside_click = ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|pos| !window.response.rect.contains(pos))
+            });
+            if outside_click && !dirty && !egui::Popup::is_any_open(ctx) {
+                open = false;
+            }
+        }
         self.settings = open;
         if !open {
             self.shortcut_capture = None;

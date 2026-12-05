@@ -1,6 +1,3 @@
-#[path = "split_view.rs"]
-mod split_view;
-use split_view::{PaneGroups, terminal_panes};
 #[path = "agent_view.rs"]
 mod agent_view;
 #[path = "ai_settings.rs"]
@@ -41,6 +38,7 @@ use std::{
 use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
+use crate::i18n::tr;
 
 pub(crate) fn shortcut_matches(
     binding: &rshell_core::config::KeyBinding,
@@ -609,7 +607,6 @@ impl Drop for Editor {
 #[derive(Clone, Copy)]
 enum CloseTabs {
     Current,
-    Right,
     Local,
     Disconnected,
     Others,
@@ -625,7 +622,6 @@ fn close_tabs(tabs: &mut Vec<Tab>, active: &mut usize, target: usize, mode: Clos
     tabs.retain(|tab| {
         let remove = match mode {
             CloseTabs::Current => index == target,
-            CloseTabs::Right => index > target,
             CloseTabs::Local => tab.local,
             CloseTabs::Disconnected => !tab.local && tab.finished && !tab.connected,
             CloseTabs::Others => index != target,
@@ -659,7 +655,6 @@ fn adjacent_tab(active: usize, count: usize, direction: isize) -> usize {
 
 enum TabAction {
     New,
-    ToggleShortcut,
     Duplicate,
     Channel,
     ClearScreen,
@@ -747,135 +742,6 @@ enum TerminalLayout {
     Grid,
 }
 
-#[derive(Clone)]
-struct PaneSplits {
-    layout: TerminalLayout,
-    count: usize,
-    columns: Vec<f32>,
-    rows: Vec<f32>,
-}
-
-impl TerminalLayout {
-    fn rects(self, ui: &mut egui::Ui, count: usize, allow_input: bool) -> (Vec<egui::Rect>, bool) {
-        if count == 0 {
-            return (vec![], false);
-        }
-        let area = ui.available_rect_before_wrap();
-        let columns = match self {
-            Self::Single | Self::Rows => 1,
-            Self::Columns => count,
-            Self::Grid => (count as f32).sqrt().ceil() as usize,
-        };
-        let rows = count.div_ceil(columns);
-        let id = ui.scope_id().with("terminal_split_sizes");
-        let mut sizes = ui
-            .data_mut(|data| data.get_temp::<PaneSplits>(id))
-            .filter(|sizes| sizes.layout == self && sizes.count == count)
-            .unwrap_or_else(|| PaneSplits {
-                layout: self,
-                count,
-                columns: (0..=columns).map(|n| n as f32 / columns as f32).collect(),
-                rows: (0..=rows).map(|n| n as f32 / rows as f32).collect(),
-            });
-        let mut resizing = false;
-        for (horizontal, boundaries) in [(true, &mut sizes.columns), (false, &mut sizes.rows)] {
-            let length = if horizontal {
-                area.width()
-            } else {
-                area.height()
-            };
-            if length <= 0.0 {
-                continue;
-            }
-            let minimum = (80.0 / length).min(0.5 / (boundaries.len() - 1) as f32);
-            for index in 1..boundaries.len() - 1 {
-                let coordinate =
-                    if horizontal { area.left() } else { area.top() } + length * boundaries[index];
-                let handle = if horizontal {
-                    egui::Rect::from_min_max(
-                        egui::pos2(coordinate - 4.0, area.top()),
-                        egui::pos2(coordinate + 4.0, area.bottom()),
-                    )
-                } else {
-                    egui::Rect::from_min_max(
-                        egui::pos2(area.left(), coordinate - 4.0),
-                        egui::pos2(area.right(), coordinate + 4.0),
-                    )
-                };
-                let response = ui.interact(
-                    handle,
-                    id.with((horizontal, index)),
-                    if allow_input {
-                        egui::Sense::drag()
-                    } else {
-                        egui::Sense::hover()
-                    },
-                );
-                if allow_input && (response.hovered() || response.dragged()) {
-                    ui.ctx().set_cursor_icon(if horizontal {
-                        egui::CursorIcon::ResizeHorizontal
-                    } else {
-                        egui::CursorIcon::ResizeVertical
-                    });
-                    resizing |=
-                        response.dragged() || ui.input(|input| input.pointer.primary_down());
-                }
-                if allow_input && response.dragged() {
-                    // Apply this frame's delta, preserving the pointer's grab offset.
-                    let delta = ui.input(|input| {
-                        if horizontal {
-                            input.pointer.delta().x
-                        } else {
-                            input.pointer.delta().y
-                        }
-                    });
-                    let minimum =
-                        minimum.min((boundaries[index + 1] - boundaries[index - 1]) * 0.5);
-                    boundaries[index] = (boundaries[index] + delta / length).clamp(
-                        boundaries[index - 1] + minimum,
-                        boundaries[index + 1] - minimum,
-                    );
-                }
-                let color = if response.hovered() || response.dragged() {
-                    ui.visuals().selection.bg_fill
-                } else {
-                    ui.visuals().widgets.noninteractive.bg_stroke.color
-                };
-                let coordinate =
-                    if horizontal { area.left() } else { area.top() } + length * boundaries[index];
-                if horizontal {
-                    ui.painter()
-                        .vline(coordinate, area.y_range(), egui::Stroke::new(2.0, color));
-                } else {
-                    ui.painter()
-                        .hline(area.x_range(), coordinate, egui::Stroke::new(2.0, color));
-                }
-            }
-        }
-        let rects = (0..count)
-            .map(|index| {
-                let col = index % columns;
-                let row = index / columns;
-                egui::Rect::from_min_max(
-                    area.min
-                        + egui::vec2(
-                            sizes.columns[col] * area.width(),
-                            sizes.rows[row] * area.height(),
-                        ),
-                    area.min
-                        + egui::vec2(
-                            sizes.columns[col + 1] * area.width(),
-                            sizes.rows[row + 1] * area.height(),
-                        ),
-                )
-                .shrink(4.0)
-            })
-            .collect();
-        ui.data_mut(|data| data.insert_temp(id, sizes));
-        (rects, resizing)
-    }
-}
-
 pub struct App {
     #[cfg(windows)]
     mcp: mcp_view::State,
@@ -896,12 +762,13 @@ pub struct App {
     runtime: tokio::runtime::Runtime,
     tabs: Vec<Tab>,
     terminal_layout: TerminalLayout,
-    pane_groups: PaneGroups,
+    dock: crate::dock_layout::DockWorkspace,
+    dock_collapse_candidate: Option<(crate::dock_layout::DockItem, crate::dock_layout::EdgeSide)>,
+    dock_tab_scroll: std::collections::HashMap<Uuid, f32>,
+    dock_tab_overflow: std::collections::HashMap<Uuid, bool>,
+    dock_last_active: std::collections::HashMap<Uuid, crate::dock_layout::DockItem>,
     startup_local_tab: Option<Uuid>,
     active: usize,
-    visible_tab: Option<Uuid>,
-    tab_strip_width: f32,
-    tab_scroll_offset: f32,
     shortcut_offset: f32,
     shortcut_manager: bool,
     shortcut_selection: Option<Uuid>,
@@ -909,7 +776,6 @@ pub struct App {
     filter: String,
     session_search: session_tree::Search,
     sessions_zoom: f32,
-    address: String,
     show_sessions: bool,
     folder_editor: Option<Folder>,
     editor: Option<Editor>,
@@ -1200,7 +1066,6 @@ impl App {
         let needs_confirmation = self.tabs.iter().enumerate().any(|(index, tab)| {
             let selected = match mode {
                 CloseTabs::Current => index == target,
-                CloseTabs::Right => index > target,
                 CloseTabs::Local => tab.local,
                 CloseTabs::Disconnected => !tab.local && tab.finished && !tab.connected,
                 CloseTabs::Others => index != target,
@@ -1440,6 +1305,11 @@ impl App {
         )?;
         let sessions_zoom = config.sidebar_zoom;
         let jumpserver = jumpserver_view::State::new(config.jumpserver.as_ref());
+        let dock = config
+            .workspace_layout
+            .as_ref()
+            .map(|layout| crate::dock_layout::DockWorkspace::from_config(layout, &[], None))
+            .unwrap_or_default();
         let mut app = Self {
             #[cfg(windows)]
             mcp: mcp_view::State::new(
@@ -1464,12 +1334,13 @@ impl App {
             runtime,
             tabs: vec![],
             terminal_layout: TerminalLayout::Single,
-            pane_groups: PaneGroups::default(),
+            dock,
+            dock_collapse_candidate: None,
+            dock_tab_scroll: std::collections::HashMap::new(),
+            dock_tab_overflow: std::collections::HashMap::new(),
+            dock_last_active: std::collections::HashMap::new(),
             startup_local_tab: None,
             active: 0,
-            visible_tab: None,
-            tab_strip_width: 0.0,
-            tab_scroll_offset: 0.0,
             shortcut_offset: 0.0,
             shortcut_manager: smoke_shortcut_manager,
             shortcut_selection,
@@ -1477,7 +1348,6 @@ impl App {
             filter: String::new(),
             session_search: Default::default(),
             sessions_zoom,
-            address: String::new(),
             show_sessions: true,
             folder_editor: None,
             editor: None,
@@ -1622,12 +1492,19 @@ impl App {
                 app.tabs.push(tab);
             }
         }
+        if smoke && std::env::args().any(|a| a == "--smoke-ai-chat") {
+            app.dock.ensure_tool_visible(crate::dock_layout::DockItem::AiChat);
+        }
         if smoke
             && std::env::args().any(|a| a == "--smoke-sftp")
             && let Some(tab) = app.tabs.first_mut()
         {
             tab.transfer.smoke_fixture();
+            app.dock.ensure_tool_visible(crate::dock_layout::DockItem::Sftp);
         }
+        app.show_sessions = app.dock.is_visible(crate::dock_layout::DockItem::Sessions);
+        app.show_ai_chat = app.dock.is_visible(crate::dock_layout::DockItem::AiChat);
+        app.dock.dirty = false;
         if smoke && std::env::args().any(|a| a == "--smoke-serial") {
             app.editor = Some(Editor::new(Profile {
                 protocol: Protocol::Serial,
@@ -1794,7 +1671,10 @@ impl App {
                     }
                 }
             }
-            7 => self.show_sessions = !self.show_sessions,
+            7 => {
+                self.dock.toggle_tool(crate::dock_layout::DockItem::Sessions);
+                self.show_sessions = self.dock.is_visible(crate::dock_layout::DockItem::Sessions);
+            }
             8 => {
                 if !self.tabs.is_empty() {
                     let target = self.active;
@@ -1802,18 +1682,50 @@ impl App {
                 }
             }
             9 => self.settings = true,
-            11 => self.show_ai_chat = !self.show_ai_chat,
-            12 => {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    if tab.jumpserver.is_some() {
-                        self.message =
-                            "JumpServer 会话的 SFTP 尚未验收，请使用 JumpServer 文件管理".into();
-                    } else if tab.connected && !tab.local && tab.profile.protocol == Protocol::Ssh {
-                        tab.transfer.open = true;
-                    } else {
-                        self.message = "请先连接 SSH 会话，再打开 SFTP".into();
-                    }
+            11 => {
+                self.dock.toggle_tool(crate::dock_layout::DockItem::AiChat);
+                self.show_ai_chat = self.dock.is_visible(crate::dock_layout::DockItem::AiChat);
+                if !self.show_ai_chat {
+                    self.ai_maximized = false;
                 }
+            }
+            12 => {
+                self.dock.remove_item(crate::dock_layout::DockItem::Sftp);
+                let active_is_js = self
+                    .tabs
+                    .get(self.active)
+                    .is_some_and(|t| t.jumpserver.is_some());
+                let target_index = self
+                    .tabs
+                    .get(self.active)
+                    .is_some_and(|t| {
+                        t.jumpserver.is_none()
+                            && !t.local
+                            && t.profile.protocol == Protocol::Ssh
+                            && (t.connected || t.transfer.open)
+                    })
+                    .then_some(self.active)
+                    .or_else(|| {
+                        self.tabs.iter().position(|t| {
+                            t.jumpserver.is_none()
+                                && !t.local
+                                && t.profile.protocol == Protocol::Ssh
+                                && (t.connected || t.transfer.open)
+                        })
+                    });
+                if let Some(index) = target_index {
+                    let tab = &mut self.tabs[index];
+                    tab.transfer.open = !tab.transfer.open;
+                } else if active_is_js {
+                    self.message =
+                        tr("JumpServer 会话的 SFTP 尚未验收，请使用 JumpServer 文件管理。")
+                            .into();
+                } else {
+                    self.message = tr("请先连接 SSH 会话，再在此处浏览与传输远程文件。").into();
+                }
+            }
+            17 => {
+                self.dock.toggle_tool(crate::dock_layout::DockItem::Sftp);
             }
             _ => {}
         }
@@ -1825,22 +1737,6 @@ impl App {
         };
         match action {
             TabAction::New => self.start_shell(ctx, None),
-            TabAction::ToggleShortcut => {
-                let id = tab.profile.id;
-                if tab.local
-                    || tab.jumpserver.is_some()
-                    || !self.config.profiles.iter().any(|profile| profile.id == id)
-                {
-                    return;
-                }
-                self.submit(
-                    Action::SetShortcut {
-                        id,
-                        enabled: !self.config.shortcut_profiles.contains(&id),
-                    },
-                    Pending::Update,
-                );
-            }
             TabAction::Duplicate => {
                 if tab.local {
                     self.start_shell(ctx, None);
@@ -1923,18 +1819,18 @@ impl App {
         let mut chrome = self.config.chrome;
         let mut changed = false;
         for (label, visible) in [
-            ("菜单栏", &mut chrome.menu),
-            ("工具栏", &mut chrome.toolbar),
-            ("地址栏", &mut chrome.address),
-            ("快捷栏", &mut chrome.shortcuts),
+            (tr("菜单栏"), &mut chrome.menu),
+            (tr("工具栏"), &mut chrome.toolbar),
+            (tr("地址栏"), &mut chrome.address),
+            (tr("快捷栏"), &mut chrome.shortcuts),
         ] {
             changed |= ui.checkbox(visible, label).changed();
         }
-        if ui.button("显示全部栏").clicked() {
+        if ui.button(tr("显示全部栏")).clicked() {
             chrome = Default::default();
             changed = true;
         }
-        ui.weak("隐藏后可右键底部状态栏恢复；Ctrl+Shift+M 切换菜单栏。");
+        ui.weak(tr("隐藏后可右键底部状态栏恢复；Ctrl+Shift+M 切换菜单栏。"));
         if changed {
             self.submit(Action::ChromeVisibility(chrome), Pending::Update);
         }
@@ -2328,19 +2224,68 @@ impl App {
     }
 
     fn switch_tab(&mut self, direction: isize, ctx: &egui::Context) {
-        if self.terminal_layout != TerminalLayout::Single {
-            self.pane_groups
-                .sync(&self.tabs, &mut self.active, self.terminal_layout);
-            self.pane_groups
-                .switch(&self.tabs, &mut self.active, direction);
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.focus = true;
+        let tab_ids: Vec<Uuid> = self.tabs.iter().map(|t| t.id).collect();
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        self.dock.sync_terminals(&tab_ids, active_id);
+        if self.dock.terminal_leaf_count() > 1 {
+            if let Some(next_id) = self.dock.switch_terminal_tab(direction)
+                && let Some(idx) = self.tabs.iter().position(|t| t.id == next_id)
+            {
+                self.active = idx;
+                self.tabs[idx].focus = true;
+                self.ai_command = None;
+                ctx.request_repaint();
             }
-            ctx.request_repaint();
         } else if self.tabs.len() > 1 {
             self.active = adjacent_tab(self.active, self.tabs.len(), direction);
             self.tabs[self.active].focus = true;
+            self.ai_command = None;
             ctx.request_repaint();
+        }
+    }
+
+    fn apply_terminal_layout(&mut self, layout: TerminalLayout) {
+        self.terminal_layout = layout;
+        let tab_ids: Vec<Uuid> = self.tabs.iter().map(|t| t.id).collect();
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        self.dock.sync_terminals(&tab_ids, active_id);
+        match layout {
+            TerminalLayout::Single => {
+                self.dock.merge_all_terminals(&tab_ids, active_id);
+            }
+            TerminalLayout::Columns => {
+                self.dock.merge_all_terminals(&tab_ids, active_id);
+                let second = self.tabs.iter().find(|t| Some(t.id) != active_id).map(|t| t.id);
+                self.dock
+                    .split_focused_terminal(crate::dock_layout::SplitAxis::Horizontal, second);
+            }
+            TerminalLayout::Rows => {
+                self.dock.merge_all_terminals(&tab_ids, active_id);
+                let second = self.tabs.iter().find(|t| Some(t.id) != active_id).map(|t| t.id);
+                self.dock
+                    .split_focused_terminal(crate::dock_layout::SplitAxis::Vertical, second);
+            }
+            TerminalLayout::Grid => {
+                self.dock.merge_all_terminals(&tab_ids, active_id);
+                let others: Vec<Uuid> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| Some(t.id) != active_id)
+                    .map(|t| t.id)
+                    .collect();
+                self.dock.split_focused_terminal(
+                    crate::dock_layout::SplitAxis::Horizontal,
+                    others.first().copied(),
+                );
+                self.dock.split_focused_terminal(
+                    crate::dock_layout::SplitAxis::Vertical,
+                    others.get(1).copied(),
+                );
+            }
+        }
+        self.ai_command = None;
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.focus = true;
         }
     }
 
@@ -2605,7 +2550,7 @@ impl App {
             self.submit(action, Pending::Update);
         }
         response.context_menu(|ui| {
-            if ui.button("新建会话").clicked() {
+            if ui.button(tr("新建会话")).clicked() {
                 self.open_profile_editor(
                     Profile {
                         folder_id: Some(folder.id),
@@ -2616,7 +2561,7 @@ impl App {
                 );
                 ui.close();
             }
-            if ui.button("新建子文件夹").clicked() {
+            if ui.button(tr("新建子文件夹")).clicked() {
                 self.folder_editor = Some(Folder {
                     id: Uuid::new_v4(),
                     name: String::new(),
@@ -2624,7 +2569,7 @@ impl App {
                 });
                 ui.close();
             }
-            if ui.button("重命名 / 移动文件夹").clicked() {
+            if ui.button(tr("重命名 / 移动文件夹")).clicked() {
                 self.folder_editor = Some(folder.clone());
                 ui.close();
             }
@@ -2639,8 +2584,8 @@ impl App {
                     .iter()
                     .any(|p| p.folder_id == Some(folder.id));
             if ui
-                .add_enabled(empty, egui::Button::new("删除空文件夹"))
-                .on_disabled_hover_text("请先移动会话和子文件夹")
+                .add_enabled(empty, egui::Button::new(tr("删除空文件夹")))
+                .on_disabled_hover_text(tr("请先移动会话和子文件夹"))
                 .clicked()
             {
                 self.submit(Action::DeleteFolder(folder.id), Pending::Update);
@@ -2682,9 +2627,9 @@ impl App {
             let pinned = self.config.shortcut_profiles.contains(&profile.id);
             if ui
                 .button(if pinned {
-                    "从快捷栏移除"
+                    tr("从快捷栏移除")
                 } else {
-                    "添加到快捷栏"
+                    tr("添加到快捷栏")
                 })
                 .clicked()
             {
@@ -2697,11 +2642,11 @@ impl App {
                 );
                 ui.close();
             }
-            if ui.button("编辑会话").clicked() {
+            if ui.button(tr("编辑会话")).clicked() {
                 self.open_profile_editor(profile.clone(), false, None);
                 ui.close();
             }
-            if ui.button("复制会话").clicked() {
+            if ui.button(tr("复制会话")).clicked() {
                 let mut copy = profile.clone();
                 copy.id = Uuid::new_v4();
                 copy.name.push_str(" 副本");
@@ -2709,7 +2654,7 @@ impl App {
                 self.open_profile_editor(copy, false, None);
                 ui.close();
             }
-            if ui.button("导出全部会话 (.rsh)…").clicked() {
+            if ui.button(tr("导出全部会话 (.rsh)…")).clicked() {
                 self.choose_session_file(ui.ctx(), Some(false));
                 ui.close();
             }
@@ -2719,14 +2664,14 @@ impl App {
                         .profiles
                         .iter()
                         .any(|p| p.protocol != Protocol::Serial),
-                    egui::Button::new("导出全部给 Xshell (.xts)…"),
+                    egui::Button::new(tr("导出全部给 Xshell (.xts)…")),
                 )
                 .clicked()
             {
                 self.choose_session_file(ui.ctx(), Some(true));
                 ui.close();
             }
-            ui.menu_button("移动到文件夹", |ui| {
+            ui.menu_button(tr("移动到文件夹"), |ui| {
                 let mut destination = profile.folder_id;
                 folder_picker(
                     ui,
@@ -2745,7 +2690,7 @@ impl App {
                     ui.close();
                 }
             });
-            if ui.button("删除会话配置").clicked() {
+            if ui.button(tr("删除会话配置")).clicked() {
                 self.delete = Some(profile.id);
                 ui.close();
             }
@@ -3373,6 +3318,2087 @@ fn text_edit_clipboard_shortcuts(ctx: &egui::Context, input: &mut egui::RawInput
     });
 }
 
+impl App {
+    fn draw_sessions_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        focus_session_search: bool,
+        allow_terminal_input: bool,
+    ) -> (bool, bool, bool, bool) {
+        let mut search_keys = (false, false, false, false);
+        if !self.settings
+            && self.editor.is_none()
+            && self.folder_editor.is_none()
+            && ui.rect_contains_pointer(ui.max_rect())
+        {
+            let steps = ui.input(|input| sidebar_zoom_steps(&input.events));
+            if steps != 0.0 {
+                let zoom = (self.sessions_zoom + steps * 0.1).clamp(0.75, 1.75);
+                if zoom != self.sessions_zoom
+                    && self.submit(Action::SidebarZoom(zoom), Pending::Update)
+                {
+                    self.sessions_zoom = zoom;
+                }
+                ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+            }
+        }
+        let zoom = self.sessions_zoom;
+        let mut style = (**ui.style()).clone();
+        for font in style.text_styles.values_mut() {
+            font.size *= zoom;
+        }
+        style.spacing.interact_size *= zoom;
+        style.spacing.button_padding *= zoom;
+        style.spacing.item_spacing *= zoom;
+        ui.set_style(style);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0 * zoom;
+            if toolbar_icon(ui, 0, zoom).on_hover_text(tr("新建会话")).clicked() {
+                self.open_profile_editor(self.new_profile(), false, None);
+            }
+            if toolbar_icon(ui, 10, zoom)
+                .on_hover_text(tr("新建文件夹"))
+                .clicked()
+            {
+                self.folder_editor = Some(Folder {
+                    id: Uuid::new_v4(),
+                    name: String::new(),
+                    parent_id: None,
+                });
+            }
+            if toolbar_icon(ui, 9, zoom).on_hover_text(tr("设置")).clicked() {
+                self.settings = true;
+            }
+        });
+        ui.add_space(4.0 * zoom);
+
+        let search_id = egui::Id::unique("session_search");
+        if focus_session_search {
+            ui.memory_mut(|m| m.request_focus(search_id));
+        }
+        if allow_terminal_input && ui.memory(|m| m.has_focus(search_id)) {
+            search_keys = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                )
+            });
+        }
+        ui.horizontal(|ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(12.0 * zoom, 20.0 * zoom), egui::Sense::hover());
+            let stroke = egui::Stroke::new(1.0, Color32::from_rgb(115, 149, 190));
+            let center = rect.center() - egui::vec2(zoom, 2.0 * zoom);
+            ui.painter().circle_stroke(center, 3.5 * zoom, stroke);
+            ui.painter().line_segment(
+                [
+                    center + egui::vec2(2.5 * zoom, 2.5 * zoom),
+                    center + egui::vec2(5.5 * zoom, 5.5 * zoom),
+                ],
+                stroke,
+            );
+            let has_filter = !self.filter.is_empty();
+            let search_response = ui.add_sized(
+                [
+                    (ui.available_width() - if has_filter { 26.0 * zoom } else { 0.0 }).max(40.0),
+                    24.0 * zoom,
+                ],
+                egui::TextEdit::singleline(&mut self.filter)
+                    .id(search_id)
+                    .hint_text(format!(
+                        "搜索… {}",
+                        settings_view::shortcut_label(&self.config.shortcuts.search_sessions)
+                    )),
+            );
+            if search_response.changed() {
+                self.session_search.selected = None;
+            }
+            if has_filter && ui.small_button("×").on_hover_text(tr("清除搜索")).clicked() {
+                self.filter.clear();
+                self.session_search.selected = None;
+            }
+        });
+        ui.add_space(4.0 * zoom);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().interact_size.y = 30.0 * zoom;
+        ui.spacing_mut().indent = 22.0 * zoom;
+        ui.visuals_mut().collapsing_header_frame = true;
+        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::NONE;
+        egui::ScrollArea::vertical()
+            .id_salt("dock_sessions_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                session_tree::auto_scroll(ui);
+                let root = egui::CollapsingHeader::new(tr("所有会话"))
+                    .id_salt(("all_sessions", !self.filter.is_empty()))
+                    .default_open(true)
+                    .open(if self.filter.is_empty() {
+                        None
+                    } else {
+                        Some(true)
+                    })
+                    .show(ui, |ui| self.folder_tree(ui, None));
+                self.jumpserver_tree(ui);
+                if let Some(action) =
+                    session_tree::drop_target(ui, &root.header_response, &self.config, None)
+                {
+                    self.submit(action, Pending::Update);
+                }
+                if self.config.profiles.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(tr("保存常用服务器")).strong());
+                    ui.label(
+                        RichText::new("新建会话可配置 SSH 或串口。\n内置 Shell 支持 Bash 兼容语法：")
+                            .weak(),
+                    );
+                    ui.code("ssh user@host");
+                }
+            });
+        search_keys
+    }
+
+    fn draw_sftp_body(&mut self, ui: &mut egui::Ui) {
+        let target_index = self
+            .tabs
+            .get(self.active)
+            .is_some_and(|t| {
+                t.jumpserver.is_none()
+                    && !t.local
+                    && t.profile.protocol == Protocol::Ssh
+                    && (t.connected || t.transfer.open)
+            })
+            .then_some(self.active)
+            .or_else(|| {
+                self.tabs.iter().position(|t| {
+                    t.jumpserver.is_none()
+                        && !t.local
+                        && t.profile.protocol == Protocol::Ssh
+                        && (t.connected || t.transfer.open)
+                })
+            });
+        if let Some(index) = target_index {
+            let runtime = self.runtime.handle().clone();
+            let tab = &mut self.tabs[index];
+            let title = tab.title.clone();
+            tab.transfer
+                .show_embedded(ui, &runtime, tab.connection.as_ref(), &title);
+            return;
+        }
+        ui.vertical_centered(|ui| {
+            ui.add_space(28.0);
+            ui.label(RichText::new(tr("SFTP 文件传输")).strong());
+            ui.add_space(6.0);
+            if self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.jumpserver.is_some())
+            {
+                ui.weak(tr("JumpServer 会话的 SFTP 尚未验收，请使用 JumpServer 文件管理。"));
+            } else {
+                ui.weak(tr("请先连接 SSH 会话，再在此处浏览与传输远程文件。"));
+                ui.add_space(10.0);
+                if ui.button(tr("新建 SSH 会话…")).clicked() {
+                    self.open_profile_editor(self.new_profile(), false, None);
+                }
+            }
+        });
+    }
+
+    fn draw_dock_workspace(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        allow_terminal_input: bool,
+        focus_session_search: bool,
+    ) -> ((bool, bool, bool, bool), bool, Option<(Uuid, String)>) {
+        use crate::composer_icons::{Icon, image};
+        use crate::dock_layout::{
+            DockDragPayload, DockItem, DockNode, DockWorkspace, DropSide, DropTarget,
+            EDGE_STRIP_WIDTH, EdgeSide, SplitAxis, draw_collapse_hint, draw_drop_overlay,
+            draw_edge_strip,
+        };
+
+        let mut search_keys = (false, false, false, false);
+        let mut local_reopen = false;
+        let mut selection_for_ai = None;
+
+        let tab_ids: Vec<Uuid> = self.tabs.iter().map(|t| t.id).collect();
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        self.dock.sync_terminals(&tab_ids, active_id);
+
+        let dark = ui.visuals().dark_mode;
+        let surface = crate::ui_appearance::modern_surface(&self.config, dark);
+
+        if self.show_ai_chat && self.ai_maximized {
+            egui::Frame::NONE
+                .fill(surface.card_bg)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    self.draw_ai_chat_body(ui);
+                });
+            if !self.show_ai_chat {
+                self.ai_maximized = false;
+                self.dock.remove_item(DockItem::AiChat);
+            }
+            return (search_keys, local_reopen, selection_for_ai);
+        }
+
+        let full_rect = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full_rect, 0.0, surface.canvas_bg);
+        let padded = full_rect.shrink(6.0);
+
+        let left_items: Vec<DockItem> = self
+            .dock
+            .collapsed
+            .iter()
+            .filter_map(|(item, side)| (*side == EdgeSide::Left).then_some(*item))
+            .collect();
+        let right_items: Vec<DockItem> = self
+            .dock
+            .collapsed
+            .iter()
+            .filter_map(|(item, side)| (*side == EdgeSide::Right).then_some(*item))
+            .collect();
+
+        let mut tree_rect = padded;
+        if !left_items.is_empty() {
+            let strip = egui::Rect::from_min_max(
+                tree_rect.min,
+                egui::pos2(tree_rect.left() + EDGE_STRIP_WIDTH, tree_rect.bottom()),
+            );
+            if let Some(item) = draw_edge_strip(
+                ui,
+                strip,
+                EdgeSide::Left,
+                &left_items,
+                surface.card_bg,
+                surface.border,
+                surface.accent,
+            ) {
+                self.dock.restore_from_edge(item);
+            }
+            tree_rect.min.x += EDGE_STRIP_WIDTH + 6.0;
+        }
+        if !right_items.is_empty() {
+            let strip = egui::Rect::from_min_max(
+                egui::pos2(tree_rect.right() - EDGE_STRIP_WIDTH, tree_rect.top()),
+                tree_rect.max,
+            );
+            if let Some(item) = draw_edge_strip(
+                ui,
+                strip,
+                EdgeSide::Right,
+                &right_items,
+                surface.card_bg,
+                surface.border,
+                surface.accent,
+            ) {
+                self.dock.restore_from_edge(item);
+            }
+            tree_rect.max.x -= EDGE_STRIP_WIDTH + 6.0;
+        }
+
+        let (leaf_rects, split_handles) = self.dock.compute_rects(tree_rect);
+        let mut resizing = false;
+
+        for handle in &split_handles {
+            let hit = handle.rect.expand(1.5);
+            let resp = ui.interact(
+                hit,
+                egui::Id::unique(("dock_split", handle.split_id)),
+                egui::Sense::drag(),
+            );
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(match handle.axis {
+                    SplitAxis::Horizontal => egui::CursorIcon::ResizeHorizontal,
+                    SplitAxis::Vertical => egui::CursorIcon::ResizeVertical,
+                });
+                let bar = match handle.axis {
+                    SplitAxis::Horizontal => egui::Rect::from_center_size(
+                        handle.rect.center(),
+                        egui::vec2(2.0, (handle.rect.height() - 16.0).max(16.0)),
+                    ),
+                    SplitAxis::Vertical => egui::Rect::from_center_size(
+                        handle.rect.center(),
+                        egui::vec2((handle.rect.width() - 16.0).max(16.0), 2.0),
+                    ),
+                };
+                ui.painter().rect_filled(bar, 1.0, surface.accent);
+            }
+            if resp.dragged() {
+                resizing = true;
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let raw_ratio = match handle.axis {
+                        SplitAxis::Horizontal => {
+                            (pos.x - handle.parent_rect.left())
+                                / handle.parent_rect.width().max(1.0)
+                        }
+                        SplitAxis::Vertical => {
+                            (pos.y - handle.parent_rect.top())
+                                / handle.parent_rect.height().max(1.0)
+                        }
+                    };
+                    if let Some((item, side)) =
+                        DockWorkspace::detect_edge_collapse(handle, raw_ratio)
+                    {
+                        self.dock_collapse_candidate = Some((item, side));
+                        draw_collapse_hint(ui, tree_rect, item, side, surface.accent);
+                    } else {
+                        self.dock_collapse_candidate = None;
+                        self.dock.set_split_ratio(handle.split_id, raw_ratio);
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                if let Some((item, side)) = self.dock_collapse_candidate.take() {
+                    self.dock.collapse_to_edge(item, side);
+                }
+            }
+        }
+
+        let drag_payload = egui::DragAndDrop::payload::<DockDragPayload>(ctx).map(|p| *p);
+        let dock_allow_input = allow_terminal_input && !resizing && drag_payload.is_none();
+
+        let mut pending_tab_action: Option<(usize, TabAction)> = None;
+        let mut pending_reconnect: Option<usize> = None;
+        let mut pending_disconnect: Option<usize> = None;
+        let mut pending_split: Option<(Uuid, DropSide)> = None;
+        let mut pending_remove: Option<DockItem> = None;
+        let mut pending_collapse: Option<(DockItem, EdgeSide)> = None;
+        let mut pending_float: Option<(DockItem, egui::Rect)> = None;
+        let mut pending_activate: Option<(Uuid, DockItem)> = None;
+        let mut header_drop_zones: Vec<(Uuid, egui::Rect, Vec<(DockItem, egui::Rect)>)> =
+            Vec::new();
+
+        let tab_count = self.tabs.len();
+        let has_local = self.tabs.iter().any(|tab| tab.local);
+        let has_disconnected = self
+            .tabs
+            .iter()
+            .any(|tab| !tab.local && tab.finished && !tab.connected);
+
+        for (leaf_id, rect) in &leaf_rects {
+            let Some(DockNode::Leaf { items, active, .. }) = self.dock.find_node(*leaf_id).cloned()
+            else {
+                continue;
+            };
+            let is_focused = self.dock.focused_leaf == Some(*leaf_id);
+            let card_stroke = if is_focused {
+                egui::Stroke::new(1.0, surface.accent.gamma_multiply(0.75))
+            } else {
+                surface.border
+            };
+            ui.painter().rect(
+                *rect,
+                egui::CornerRadius::same(8),
+                surface.card_bg,
+                card_stroke,
+                egui::StrokeKind::Inside,
+            );
+
+            // Track click focus on card
+            if dock_allow_input
+                && ui.input(|i| i.pointer.any_pressed())
+                && ui
+                    .input(|i| i.pointer.interact_pos())
+                    .is_some_and(|p| rect.contains(p))
+            {
+                self.dock.focused_leaf = Some(*leaf_id);
+                if let DockItem::Terminal(tid) = active
+                    && let Some(idx) = self.tabs.iter().position(|t| t.id == tid)
+                {
+                    if self.active != idx {
+                        self.ai_command = None;
+                    }
+                    self.active = idx;
+                    self.tabs[idx].focus = true;
+                }
+            }
+
+            let header_h = 30.0_f32.min(rect.height());
+            let header_rect = egui::Rect::from_min_max(
+                rect.min,
+                egui::pos2(rect.right(), rect.top() + header_h),
+            );
+            ui.painter().rect_filled(
+                header_rect.shrink(1.0),
+                egui::CornerRadius {
+                    nw: 7,
+                    ne: 7,
+                    sw: 0,
+                    se: 0,
+                },
+                surface.card_header_bg,
+            );
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.left() + 1.0, header_rect.bottom()),
+                    egui::pos2(rect.right() - 1.0, header_rect.bottom()),
+                ],
+                surface.border,
+            );
+
+            // Header bar UI
+            const TAB_LABEL_MAX_WIDTH: f32 = 160.0;
+            let has_terminal_item = items.iter().any(|i| i.is_terminal());
+            let controls_w = if active.is_tool() { 64.0 } else { 8.0 };
+            let strip_rect = egui::Rect::from_min_max(
+                egui::pos2(header_rect.left() + 6.0, header_rect.top() + 2.0),
+                egui::pos2(
+                    (header_rect.right() - controls_w).max(header_rect.left() + 24.0),
+                    header_rect.bottom() - 2.0,
+                ),
+            );
+
+            let was_overflow = self.dock_tab_overflow.get(leaf_id).copied().unwrap_or(false);
+            let mut tab_offset = self.dock_tab_scroll.get(leaf_id).copied().unwrap_or(0.0);
+            let tab_labels: Vec<(DockItem, String)> = items
+                .iter()
+                .map(|&item| {
+                    let label = match item {
+                        DockItem::Terminal(tid) => self
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == tid)
+                            .map(|t| t.title.clone())
+                            .unwrap_or_else(|| tr("终端").into()),
+                        other => other.title().into(),
+                    };
+                    (item, label)
+                })
+                .collect();
+
+            let mut leaf_tab_rects: Vec<(DockItem, egui::Rect)> = Vec::new();
+            let strip_used_right = ui
+                .scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("dock_header", leaf_id))
+                        .max_rect(strip_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.set_clip_rect(strip_rect);
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let plus_reserve = if has_terminal_item { 26.0 } else { 0.0 };
+                        let overflow_reserve = if was_overflow { 70.0 } else { 0.0 };
+                        let scroll_max_w =
+                            (strip_rect.width() - plus_reserve - overflow_reserve).max(40.0);
+                        let scroll = egui::ScrollArea::horizontal()
+                            .id_salt(("dock_tabs", leaf_id))
+                            .max_width(scroll_max_w)
+                            .auto_shrink([!was_overflow, true])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .horizontal_scroll_offset(tab_offset)
+                            .show(ui, |ui| {
+                                ui.horizontal_centered(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.set_height(24.0);
+                                    for (item, label) in &tab_labels {
+                                        let item = *item;
+                                        let selected = item == active;
+                                        let fill = if selected {
+                                            surface.pill_active_bg
+                                        } else {
+                                            surface.pill_bg
+                                        };
+                                        let text_color = if selected {
+                                            ui.visuals().strong_text_color()
+                                        } else {
+                                            ui.visuals().text_color()
+                                        };
+                                        let font_id = egui::FontId::proportional(12.5);
+                                        let natural_w = ui.fonts_mut(|f| {
+                                            f.layout_no_wrap(label.clone(), font_id, text_color)
+                                                .size()
+                                                .x
+                                        });
+                                        let label_w =
+                                            (natural_w + 2.0).clamp(16.0, TAB_LABEL_MAX_WIDTH);
+                                        let pill_frame = egui::Frame::NONE
+                                            .fill(fill)
+                                            .corner_radius(6)
+                                            .inner_margin(egui::Margin::symmetric(8, 0));
+                                        let pill_resp = pill_frame
+                                            .show(ui, |ui| {
+                                                ui.set_height(22.0);
+                                                ui.horizontal_centered(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    let resp = ui
+                                                        .add_sized(
+                                                            [label_w, 20.0],
+                                                            egui::Button::new(
+                                                                RichText::new(label)
+                                                                    .size(12.5)
+                                                                    .color(text_color),
+                                                            )
+                                                            .frame(false)
+                                                            .truncate()
+                                                            .sense(egui::Sense::click_and_drag()),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "{label}\n{}",
+                                                            tr("拖动可调整标签顺序、合并或分屏")
+                                                        ));
+                                                    if resp.drag_started() {
+                                                        egui::DragAndDrop::set_payload(
+                                                            ui.ctx(),
+                                                            DockDragPayload { item },
+                                                        );
+                                                    }
+                                                    if resp.clicked() {
+                                                        pending_activate = Some((*leaf_id, item));
+                                                    }
+                                                    if let DockItem::Terminal(tid) = item
+                                                        && let Some(tab_idx) = self
+                                                            .tabs
+                                                            .iter()
+                                                            .position(|t| t.id == tid)
+                                                    {
+                                                        let tab = &self.tabs[tab_idx];
+                                                        resp.context_menu(|ui| {
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !tab.local,
+                                                                    egui::Button::new(tr(
+                                                                        "重新连接",
+                                                                    )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                pending_reconnect = Some(tab_idx);
+                                                                ui.close();
+                                                            }
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !tab.local && tab.connected,
+                                                                    egui::Button::new(tr(
+                                                                        "断开连接",
+                                                                    )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                pending_disconnect = Some(tab_idx);
+                                                                ui.close();
+                                                            }
+                                                            ui.separator();
+                                                            if ui.button(tr("向右分屏")).clicked() {
+                                                                pending_split = Some((
+                                                                    *leaf_id,
+                                                                    DropSide::Right,
+                                                                ));
+                                                                ui.close();
+                                                            }
+                                                            if ui.button(tr("向下分屏")).clicked() {
+                                                                pending_split = Some((
+                                                                    *leaf_id,
+                                                                    DropSide::Bottom,
+                                                                ));
+                                                                ui.close();
+                                                            }
+                                                            ui.separator();
+                                                            for (menu_label, act, enabled) in [
+                                                                (
+                                                                    tr("新选项卡"),
+                                                                    TabAction::New,
+                                                                    true,
+                                                                ),
+                                                                (
+                                                                    tr("复制会话"),
+                                                                    TabAction::Duplicate,
+                                                                    true,
+                                                                ),
+                                                                (
+                                                                    tr("复制 SSH 渠道"),
+                                                                    TabAction::Channel,
+                                                                    !tab.local
+                                                                        && tab.profile.protocol
+                                                                            == Protocol::Ssh
+                                                                        && tab.connected
+                                                                        && !tab.profile.tunnel_only,
+                                                                ),
+                                                                (
+                                                                    tr("清屏"),
+                                                                    TabAction::ClearScreen,
+                                                                    true,
+                                                                ),
+                                                                (
+                                                                    tr("重命名…"),
+                                                                    TabAction::Rename,
+                                                                    true,
+                                                                ),
+                                                                (
+                                                                    tr("关闭当前标签"),
+                                                                    TabAction::Close(
+                                                                        CloseTabs::Current,
+                                                                    ),
+                                                                    true,
+                                                                ),
+                                                                (
+                                                                    tr("关闭其他标签"),
+                                                                    TabAction::Close(
+                                                                        CloseTabs::Others,
+                                                                    ),
+                                                                    tab_count > 1,
+                                                                ),
+                                                                (
+                                                                    tr("关闭所有本地标签"),
+                                                                    TabAction::Close(
+                                                                        CloseTabs::Local,
+                                                                    ),
+                                                                    has_local,
+                                                                ),
+                                                                (
+                                                                    tr("关闭断开的连接"),
+                                                                    TabAction::Close(
+                                                                        CloseTabs::Disconnected,
+                                                                    ),
+                                                                    has_disconnected,
+                                                                ),
+                                                                (
+                                                                    tr("关闭所有标签"),
+                                                                    TabAction::Close(
+                                                                        CloseTabs::All,
+                                                                    ),
+                                                                    true,
+                                                                ),
+                                                            ] {
+                                                                if ui
+                                                                    .add_enabled(
+                                                                        enabled,
+                                                                        egui::Button::new(
+                                                                            menu_label,
+                                                                        ),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    pending_tab_action =
+                                                                        Some((tab_idx, act));
+                                                                    ui.close();
+                                                                }
+                                                            }
+                                                        });
+                                                        let (x_rect, x_resp) = ui
+                                                            .allocate_exact_size(
+                                                                egui::vec2(16.0, 16.0),
+                                                                egui::Sense::click(),
+                                                            );
+                                                        if x_resp.hovered() {
+                                                            ui.painter().rect_filled(
+                                                                x_rect,
+                                                                4.0,
+                                                                surface.pill_bg,
+                                                            );
+                                                        }
+                                                        image(
+                                                            Icon::X,
+                                                            if x_resp.hovered() {
+                                                                ui.visuals().strong_text_color()
+                                                            } else {
+                                                                ui.visuals().weak_text_color()
+                                                            },
+                                                        )
+                                                        .paint_at(ui, x_rect.shrink(3.0));
+                                                        if x_resp
+                                                            .on_hover_text(tr("关闭标签"))
+                                                            .clicked()
+                                                        {
+                                                            pending_tab_action = Some((
+                                                                tab_idx,
+                                                                TabAction::Close(
+                                                                    CloseTabs::Current,
+                                                                ),
+                                                            ));
+                                                        }
+                                                    } else if item.is_tool() && items.len() > 1 {
+                                                        let (x_rect, x_resp) = ui
+                                                            .allocate_exact_size(
+                                                                egui::vec2(16.0, 16.0),
+                                                                egui::Sense::click(),
+                                                            );
+                                                        if x_resp.hovered() {
+                                                            ui.painter().rect_filled(
+                                                                x_rect,
+                                                                4.0,
+                                                                surface.pill_bg,
+                                                            );
+                                                        }
+                                                        image(
+                                                            Icon::X,
+                                                            ui.visuals().weak_text_color(),
+                                                        )
+                                                        .paint_at(ui, x_rect.shrink(3.0));
+                                                        if x_resp
+                                                            .on_hover_text(tr("隐藏组件"))
+                                                            .clicked()
+                                                        {
+                                                            pending_remove = Some(item);
+                                                        }
+                                                    }
+                                                });
+                                            })
+                                            .response;
+                                        leaf_tab_rects.push((item, pill_resp.rect));
+                                    }
+                                });
+                            });
+                        let max_offset =
+                            (scroll.content_size.x - scroll.inner_rect.width()).max(0.0);
+                        let is_overflow = max_offset > 1.0;
+                        if is_overflow != was_overflow {
+                            self.dock_tab_overflow.insert(*leaf_id, is_overflow);
+                            ctx.request_repaint();
+                        }
+                        tab_offset = scroll.state.clamped_offset().x.clamp(0.0, max_offset);
+                        if is_overflow
+                            && ui.rect_contains_pointer(scroll.inner_rect)
+                            && !egui::Popup::is_any_open(ctx)
+                        {
+                            let wheel = ui.input(|i| i.smooth_scroll_delta);
+                            if wheel.x.abs() < 0.1 && wheel.y.abs() > 0.1 {
+                                tab_offset = (tab_offset - wheel.y).clamp(0.0, max_offset);
+                                ctx.request_repaint();
+                            }
+                        }
+                        if self.dock_last_active.get(leaf_id) != Some(&active) {
+                            self.dock_last_active.insert(*leaf_id, active);
+                            if let Some((_, active_rect)) =
+                                leaf_tab_rects.iter().find(|(it, _)| *it == active)
+                            {
+                                let view = scroll.inner_rect;
+                                if active_rect.left() < view.left() {
+                                    tab_offset = (tab_offset
+                                        - (view.left() - active_rect.left() + 4.0))
+                                        .clamp(0.0, max_offset);
+                                    ctx.request_repaint();
+                                } else if active_rect.right() > view.right() {
+                                    tab_offset = (tab_offset
+                                        + (active_rect.right() - view.right() + 4.0))
+                                        .clamp(0.0, max_offset);
+                                    ctx.request_repaint();
+                                }
+                            }
+                        }
+                        let mut end_x = scroll.inner_rect.right();
+                        if was_overflow {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let step = (scroll_max_w * 0.7).max(80.0);
+
+                            let can_left = tab_offset > 1.0;
+                            let (left_rect, left_resp) = ui.allocate_exact_size(
+                                egui::vec2(20.0, 22.0),
+                                if can_left {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
+                            );
+                            if can_left && left_resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(left_rect, 5.0, surface.pill_bg);
+                            }
+                            image(
+                                Icon::ChevronRight,
+                                if !can_left {
+                                    ui.visuals().weak_text_color().gamma_multiply(0.45)
+                                } else if left_resp.hovered() {
+                                    ui.visuals().strong_text_color()
+                                } else {
+                                    ui.visuals().text_color()
+                                },
+                            )
+                            .rotate(std::f32::consts::PI, egui::vec2(0.5, 0.5))
+                            .paint_at(ui, left_rect.shrink2(egui::vec2(4.0, 5.0)));
+                            if left_resp
+                                .on_hover_text(tr("向左滚动标签"))
+                                .clicked()
+                                && can_left
+                            {
+                                tab_offset = (tab_offset - step).max(0.0);
+                                ctx.request_repaint();
+                            }
+
+                            let can_right = tab_offset < max_offset - 1.0;
+                            let (right_rect, right_resp) = ui.allocate_exact_size(
+                                egui::vec2(20.0, 22.0),
+                                if can_right {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
+                            );
+                            if can_right && right_resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(right_rect, 5.0, surface.pill_bg);
+                            }
+                            image(
+                                Icon::ChevronRight,
+                                if !can_right {
+                                    ui.visuals().weak_text_color().gamma_multiply(0.45)
+                                } else if right_resp.hovered() {
+                                    ui.visuals().strong_text_color()
+                                } else {
+                                    ui.visuals().text_color()
+                                },
+                            )
+                            .paint_at(ui, right_rect.shrink2(egui::vec2(4.0, 5.0)));
+                            if right_resp
+                                .on_hover_text(tr("向右滚动标签"))
+                                .clicked()
+                                && can_right
+                            {
+                                tab_offset = (tab_offset + step).min(max_offset);
+                                ctx.request_repaint();
+                            }
+
+                            let (list_rect, list_resp) = ui.allocate_exact_size(
+                                egui::vec2(20.0, 22.0),
+                                egui::Sense::click(),
+                            );
+                            if list_resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(list_rect, 5.0, surface.pill_bg);
+                            }
+                            image(
+                                Icon::ChevronDown,
+                                if list_resp.hovered() {
+                                    ui.visuals().strong_text_color()
+                                } else {
+                                    ui.visuals().text_color()
+                                },
+                            )
+                            .paint_at(ui, list_rect.shrink2(egui::vec2(4.0, 5.0)));
+                            let list_resp = list_resp.on_hover_text(tr("全部标签"));
+                            egui::Popup::menu(&list_resp).show(|ui| {
+                                ui.set_min_width(200.0);
+                                ui.set_max_width(320.0);
+                                egui::ScrollArea::vertical()
+                                    .max_height(320.0)
+                                    .show(ui, |ui| {
+                                        for (item, label) in &tab_labels {
+                                            let selected = *item == active;
+                                            let btn = egui::Button::new(
+                                                RichText::new(label).color(if selected {
+                                                    ui.visuals().strong_text_color()
+                                                } else {
+                                                    ui.visuals().text_color()
+                                                }),
+                                            )
+                                            .fill(if selected {
+                                                surface.pill_active_bg
+                                            } else {
+                                                egui::Color32::TRANSPARENT
+                                            })
+                                            .min_size(egui::vec2(ui.available_width(), 24.0))
+                                            .truncate();
+                                            if ui.add(btn).clicked() {
+                                                pending_activate = Some((*leaf_id, *item));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                            });
+                            end_x = list_rect.right();
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                        }
+                        self.dock_tab_scroll.insert(*leaf_id, tab_offset);
+                        if has_terminal_item {
+                            let (plus_rect, plus_resp) = ui.allocate_exact_size(
+                                egui::vec2(22.0, 22.0),
+                                egui::Sense::click(),
+                            );
+                            if plus_resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(plus_rect, 5.0, surface.pill_bg);
+                            }
+                            image(
+                                Icon::Plus,
+                                if plus_resp.hovered() {
+                                    ui.visuals().strong_text_color()
+                                } else {
+                                    ui.visuals().text_color()
+                                },
+                            )
+                            .paint_at(ui, plus_rect.shrink(4.5));
+                            end_x = plus_rect.right();
+                            if plus_resp
+                                .on_hover_text(tr("在此分屏新建默认 Shell"))
+                                .clicked()
+                            {
+                                self.dock.focused_leaf = Some(*leaf_id);
+                                local_reopen = true;
+                            }
+                        }
+                        end_x
+                    },
+                )
+                .inner;
+            header_drop_zones.push((*leaf_id, header_rect, leaf_tab_rects));
+
+            // Drag ONLY the empty header space to the right of tabs/+ so it never steals clicks
+            let blank_left = (strip_used_right + 4.0).min(header_rect.right() - controls_w);
+            let blank_right = header_rect.right() - controls_w;
+            if blank_right - blank_left > 8.0 {
+                let blank_rect = egui::Rect::from_min_max(
+                    egui::pos2(blank_left, header_rect.top()),
+                    egui::pos2(blank_right, header_rect.bottom()),
+                );
+                let drag_blank = ui.interact(
+                    blank_rect,
+                    egui::Id::unique(("dock_header_drag", leaf_id)),
+                    egui::Sense::drag(),
+                );
+                if drag_blank.drag_started() {
+                    egui::DragAndDrop::set_payload(ui.ctx(), DockDragPayload { item: active });
+                }
+            }
+
+            // Right-side header controls for tool panels
+            if active.is_tool() {
+                let ctrl_rect = egui::Rect::from_min_max(
+                    egui::pos2(header_rect.right() - controls_w, header_rect.top() + 3.0),
+                    egui::pos2(header_rect.right() - 4.0, header_rect.bottom() - 3.0),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("dock_ctrl", leaf_id))
+                        .max_rect(ctrl_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if ui
+                            .add_sized(
+                                [18.0, 20.0],
+                                egui::Button::image(
+                                    image(Icon::X, ui.visuals().weak_text_color())
+                                        .fit_to_exact_size(egui::vec2(12.0, 12.0)),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text(tr("关闭组件"))
+                            .clicked()
+                        {
+                            pending_remove = Some(active);
+                        }
+                        if ui
+                            .add_sized(
+                                [18.0, 20.0],
+                                egui::Button::image(
+                                    image(Icon::GripVertical, ui.visuals().weak_text_color())
+                                        .fit_to_exact_size(egui::vec2(12.0, 12.0)),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text(tr("弹出为浮窗"))
+                            .clicked()
+                        {
+                            let float_rect = egui::Rect::from_center_size(
+                                tree_rect.center(),
+                                egui::vec2(
+                                    rect.width().clamp(300.0, 520.0),
+                                    rect.height().clamp(360.0, 560.0),
+                                ),
+                            );
+                            pending_float = Some((active, float_rect));
+                        }
+                        let edge_side = if rect.center().x <= tree_rect.center().x {
+                            EdgeSide::Left
+                        } else {
+                            EdgeSide::Right
+                        };
+                        let chevron = if edge_side == EdgeSide::Left {
+                            image(Icon::ChevronRight, ui.visuals().weak_text_color())
+                                .rotate(std::f32::consts::PI, egui::vec2(0.5, 0.5))
+                                .fit_to_exact_size(egui::vec2(12.0, 12.0))
+                        } else {
+                            image(Icon::ChevronRight, ui.visuals().weak_text_color())
+                                .fit_to_exact_size(egui::vec2(12.0, 12.0))
+                        };
+                        if ui
+                            .add_sized([18.0, 20.0], egui::Button::image(chevron).frame(false))
+                            .on_hover_text(tr("折叠到侧边栏"))
+                            .clicked()
+                        {
+                            pending_collapse = Some((active, edge_side));
+                        }
+                    },
+                );
+            }
+
+            // Leaf body
+            let body_margin = if active.is_terminal() { 2.0 } else { 6.0 };
+            let body_rect = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + body_margin, header_rect.bottom() + body_margin),
+                egui::pos2(rect.right() - body_margin, rect.bottom() - body_margin),
+            );
+            if body_rect.width() > 8.0 && body_rect.height() > 8.0 {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("dock_body", leaf_id))
+                        .max_rect(body_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+                        match active {
+                            DockItem::Sessions => {
+                                search_keys = self.draw_sessions_body(
+                                    ui,
+                                    focus_session_search,
+                                    allow_terminal_input,
+                                );
+                            }
+                            DockItem::Sftp => {
+                                self.draw_sftp_body(ui);
+                            }
+                            DockItem::AiChat => {
+                                self.show_ai_chat = true;
+                                self.draw_ai_chat_body(ui);
+                                if !self.show_ai_chat {
+                                    pending_remove = Some(DockItem::AiChat);
+                                }
+                            }
+                            DockItem::EmptyTerminal => {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space((body_rect.height() * 0.25).min(90.0));
+                                    ui.heading(tr("打开一个终端"));
+                                    ui.add_space(10.0);
+                                    ui.weak(tr("原生 Rust 桌面终端 · SSH 2 · 自由停靠分屏"));
+                                    ui.add_space(18.0);
+                                    if ui.button(tr("+ 打开默认 Shell")).clicked() {
+                                        self.dock.focused_leaf = Some(*leaf_id);
+                                        local_reopen = true;
+                                    }
+                                });
+                            }
+                            DockItem::Terminal(tid) => {
+                                if let Some(idx) = self.tabs.iter().position(|t| t.id == tid) {
+                                    let is_active_tab = idx == self.active;
+                                    let tab = &mut self.tabs[idx];
+                                    if !tab.connected {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.colored_label(
+                                                if tab.finished {
+                                                    Color32::LIGHT_RED
+                                                } else {
+                                                    Color32::GRAY
+                                                },
+                                                &tab.status,
+                                            );
+                                            if !tab.local
+                                                && ui
+                                                    .small_button(tr("重新连接"))
+                                                    .on_hover_text(tr("重新连接当前会话"))
+                                                    .clicked()
+                                            {
+                                                pending_reconnect = Some(idx);
+                                            }
+                                        });
+                                    }
+                                    let can_type = dock_allow_input
+                                        && is_active_tab
+                                        && self.ai_command.is_none()
+                                        && !self.keys.open
+                                        && !self.keys.hosts_open
+                                        && !self.settings
+                                        && self.rename.is_none()
+                                        && self.editor.is_none()
+                                        && self.folder_editor.is_none();
+                                    if let Some(text) = crate::terminal_view::show(
+                                        ui,
+                                        tab,
+                                        &self.config,
+                                        can_type,
+                                    ) {
+                                        selection_for_ai = Some((tab.id, text));
+                                    }
+                                }
+                            }
+                        }
+                    },
+                );
+            }
+        }
+
+        // Apply deferred leaf actions
+        if let Some((leaf_id, item)) = pending_activate {
+            self.dock.activate_in_leaf(leaf_id, item);
+            if let DockItem::Terminal(tid) = item
+                && let Some(idx) = self.tabs.iter().position(|t| t.id == tid)
+            {
+                if self.active != idx {
+                    self.ai_command = None;
+                }
+                self.active = idx;
+                self.tabs[idx].focus = true;
+            }
+        }
+        if let Some((idx, act)) = pending_tab_action {
+            self.tab_action(idx, act, ctx);
+        }
+        if let Some(idx) = pending_reconnect {
+            self.active = idx;
+            self.chrome_action(2, ctx);
+        }
+        if let Some(idx) = pending_disconnect {
+            self.active = idx;
+            self.chrome_action(3, ctx);
+        }
+        if let Some((leaf_id, side)) = pending_split {
+            self.dock
+                .dock_item(DockItem::EmptyTerminal, DropTarget::LeafEdge { leaf_id, side });
+        }
+        if let Some(item) = pending_remove {
+            self.dock.remove_item(item);
+        }
+        if let Some((item, side)) = pending_collapse {
+            self.dock.collapse_to_edge(item, side);
+        }
+        if let Some((item, rect)) = pending_float {
+            self.dock.float_item(item, rect);
+        }
+
+        // Render floating panels
+        let floating_snapshot = self.dock.floating.clone();
+        let mut float_redock = None;
+        let mut float_close = None;
+        for panel in floating_snapshot {
+            let item = panel.item;
+            let area_resp = egui::Area::new(egui::Id::unique(("dock_float", item)))
+                .order(egui::Order::Middle)
+                .default_pos(panel.rect.min)
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(surface.card_bg)
+                        .stroke(egui::Stroke::new(1.0, surface.accent.gamma_multiply(0.7)))
+                        .corner_radius(8)
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 6],
+                            blur: 18,
+                            spread: 0,
+                            color: Color32::from_black_alpha(90),
+                        })
+                        .show(ui, |ui| {
+                            ui.set_min_size(egui::vec2(300.0, 320.0));
+                            ui.set_max_size(panel.rect.size());
+                            egui::Frame::NONE
+                                .fill(surface.card_header_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let drag_handle = ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(item.title()).strong().size(12.5),
+                                                )
+                                                .frame(false)
+                                                .sense(egui::Sense::click_and_drag()),
+                                            )
+                                            .on_hover_text(tr("拖放回工作区以重新停靠"));
+                                        if drag_handle.drag_started() {
+                                            egui::DragAndDrop::set_payload(
+                                                ui.ctx(),
+                                                DockDragPayload { item },
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("×").on_hover_text(tr("关闭浮窗")).clicked() {
+                                                    float_close = Some(item);
+                                                }
+                                                if ui.small_button(tr("停靠")).on_hover_text(tr("停靠回主工作区")).clicked() {
+                                                    float_redock = Some(item);
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.separator();
+                            egui::Frame::NONE.inner_margin(6.0).show(ui, |ui| match item {
+                                DockItem::Sessions => {
+                                    search_keys = self.draw_sessions_body(
+                                        ui,
+                                        focus_session_search,
+                                        allow_terminal_input,
+                                    );
+                                }
+                                DockItem::Sftp => self.draw_sftp_body(ui),
+                                DockItem::AiChat => {
+                                    self.show_ai_chat = true;
+                                    self.draw_ai_chat_body(ui);
+                                    if !self.show_ai_chat {
+                                        float_close = Some(DockItem::AiChat);
+                                    }
+                                }
+                                _ => {}
+                            });
+                        });
+                });
+            if let Some(fp) = self.dock.floating.iter_mut().find(|p| p.item == item) {
+                fp.rect = area_resp.response.rect;
+            }
+        }
+        if let Some(item) = float_redock {
+            self.dock.dock_item(item, DropTarget::RootEdge(DropSide::Right));
+        }
+        if let Some(item) = float_close {
+            self.dock.remove_item(item);
+        }
+
+        // Drag & drop hit-testing and release
+        if let Some(payload) = drag_payload
+            && let Some(pointer) = ctx.pointer_latest_pos()
+        {
+            // Priority 1: Dropping onto ANY leaf's header bar -> reorder within same leaf or merge into target leaf at exact position
+            if let Some((target_leaf, hdr_rect, tab_rects)) = header_drop_zones
+                .iter()
+                .find(|(_, hdr, _)| hdr.contains(pointer))
+            {
+                let insert_index = tab_rects
+                    .iter()
+                    .take_while(|(_, r)| r.center().x < pointer.x)
+                    .count();
+                let bar_x = if let Some((_, r)) = tab_rects.get(insert_index) {
+                    r.left() - 2.0
+                } else if let Some((_, r)) = tab_rects.last() {
+                    r.right() + 2.0
+                } else {
+                    hdr_rect.left() + 8.0
+                }
+                .clamp(hdr_rect.left() + 6.0, (hdr_rect.right() - 6.0).max(hdr_rect.left() + 6.0));
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("dock_tab_insert_indicator"),
+                ));
+                painter.rect_stroke(
+                    hdr_rect.shrink(1.0),
+                    6.0,
+                    egui::Stroke::new(1.5, surface.accent.gamma_multiply(0.8)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment(
+                    [
+                        egui::pos2(bar_x, hdr_rect.top() + 4.0),
+                        egui::pos2(bar_x, hdr_rect.bottom() - 4.0),
+                    ],
+                    egui::Stroke::new(2.5, surface.accent),
+                );
+                if ctx.input(|i| i.pointer.any_released()) {
+                    self.dock
+                        .reorder_or_insert_in_leaf(payload.item, *target_leaf, insert_index);
+                    egui::DragAndDrop::clear_payload(ctx);
+                }
+            } else if let Some((target, preview_rect)) =
+                DockWorkspace::hit_test_drop(tree_rect, &leaf_rects, pointer)
+            {
+                draw_drop_overlay(ui, target, preview_rect, surface.accent);
+                if ctx.input(|i| i.pointer.any_released()) {
+                    self.dock.dock_item(payload.item, target);
+                    egui::DragAndDrop::clear_payload(ctx);
+                }
+            }
+        }
+
+        self.dock_tab_scroll
+            .retain(|id, _| leaf_rects.iter().any(|(lid, _)| lid == id));
+        self.dock_tab_overflow
+            .retain(|id, _| leaf_rects.iter().any(|(lid, _)| lid == id));
+        self.dock_last_active
+            .retain(|id, _| leaf_rects.iter().any(|(lid, _)| lid == id));
+
+        self.show_sessions = self.dock.is_visible(DockItem::Sessions);
+        self.show_ai_chat = self.dock.is_visible(DockItem::AiChat);
+        if self.dock.dirty && !ctx.input(|i| i.pointer.any_down()) {
+            let cfg = self.dock.to_config();
+            if self.submit(Action::WorkspaceLayout(Some(cfg)), Pending::Update) {
+                self.dock.dirty = false;
+            }
+        }
+
+        (search_keys, local_reopen, selection_for_ai)
+    }
+
+    /// 无边框窗口的边缘缩放：鼠标靠近窗口边缘 6px 时显示缩放光标，按下即开始系统缩放。
+    fn handle_window_resize(ctx: &egui::Context) {
+        use egui::viewport::ResizeDirection as D;
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)
+            || i.viewport().fullscreen.unwrap_or(false))
+        {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+        if !screen.contains(pos) {
+            return;
+        }
+        let m = 6.0;
+        let left = pos.x - screen.left() < m;
+        let right = screen.right() - pos.x < m;
+        let top = pos.y - screen.top() < m;
+        let bottom = screen.bottom() - pos.y < m;
+        let direction = match (left, right, top, bottom) {
+            (true, _, true, _) => Some(D::NorthWest),
+            (_, true, true, _) => Some(D::NorthEast),
+            (true, _, _, true) => Some(D::SouthWest),
+            (_, true, _, true) => Some(D::SouthEast),
+            (true, ..) => Some(D::West),
+            (_, true, ..) => Some(D::East),
+            (_, _, true, _) => Some(D::North),
+            (_, _, _, true) => Some(D::South),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            ctx.set_cursor_icon(match direction {
+                D::North | D::South => egui::CursorIcon::ResizeVertical,
+                D::East | D::West => egui::CursorIcon::ResizeHorizontal,
+                D::NorthWest | D::SouthEast => egui::CursorIcon::ResizeNwSe,
+                D::NorthEast | D::SouthWest => egui::CursorIcon::ResizeNeSw,
+            });
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+            }
+        }
+    }
+
+    fn draw_modern_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::composer_icons::{Icon, image};
+        use crate::dock_layout::{DockItem, LayoutPreset, SplitAxis};
+
+        // 无边框窗口：标题栏始终显示（承载拖动区与窗口控制），界面栏开关仅控制菜单/工具/快捷栏。
+        Self::handle_window_resize(ctx);
+        let dark = ui.visuals().dark_mode;
+        let surface = crate::ui_appearance::modern_surface(&self.config, dark);
+
+        egui::Panel::top("header")
+            .frame(
+                egui::Frame::NONE
+                    .fill(surface.card_bg)
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .stroke(surface.border),
+            )
+            .show(ui, |ui| {
+                let mut action = None;
+                let mut recent_profile = None;
+                let mut export_profile = None;
+                for text_style in [egui::TextStyle::Button, egui::TextStyle::Body] {
+                    ui.style_mut()
+                        .text_styles
+                        .insert(text_style, egui::FontId::proportional(12.5));
+                }
+
+                // Row 1: Unified top bar (Brand + 7 Menus | Tool toggles + Reconnect/Disconnect + Split + Settings)
+                {
+                    let (row1_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 28.0),
+                        egui::Sense::hover(),
+                    );
+                    // 空白处拖动窗口、双击最大化/还原（先注册，后绘制的控件优先响应）
+                    let drag = ui.interact(
+                        row1_rect,
+                        ui.scope_id().with("titlebar_drag"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if drag.double_clicked() {
+                        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    } else if drag.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    let controls_w = 126.0_f32;
+                    let toolbar_w = if self.config.chrome.toolbar {
+                        296.0_f32.min(row1_rect.width() * 0.45)
+                    } else {
+                        0.0
+                    };
+                    let right_w = toolbar_w + controls_w;
+
+                    // Left: Brand + 7 Menus
+                    if self.config.chrome.menu {
+                        let left_rect = egui::Rect::from_min_max(
+                            row1_rect.min,
+                            egui::pos2(
+                                (row1_rect.right() - right_w - 8.0).max(row1_rect.left() + 40.0),
+                                row1_rect.bottom(),
+                            ),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .id_salt("modern_header_left")
+                                .max_rect(left_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            |ui| {
+                                ui.set_clip_rect(left_rect);
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.add(crate::brand::logo_image(ui.ctx()));
+                                ui.label(
+                                    RichText::new("RShell")
+                                        .strong()
+                                        .size(14.5)
+                                        .color(ui.visuals().strong_text_color()),
+                                );
+                                ui.add_space(4.0);
+                                let menu_style = |style: &mut egui::Style| {
+                                    egui::containers::menu::menu_style(style);
+                                    style.spacing.item_spacing.x = 2.0;
+                                    style.spacing.button_padding = egui::vec2(6.0, 3.0);
+                                };
+                                menu_style(ui.style_mut());
+                                for (title, entries) in [
+                                    (
+                                        tr("文件(F)"),
+                                        vec![
+                                            (tr("新建 SSH / Telnet / 串口会话…"), 0),
+                                            (tr("新建 SSH 隧道连接…"), 16),
+                                            (tr("默认 Shell"), 1),
+                                            (tr("关闭当前标签"), 8),
+                                        ],
+                                    ),
+                                    (tr("编辑(E)"), vec![(tr("复制选区"), 4), (tr("查找…"), 5)]),
+                                    (
+                                        tr("查看(V)"),
+                                        vec![
+                                            (tr("显示 / 隐藏会话管理器"), 7),
+                                            (tr("显示 / 隐藏 AI 对话"), 11),
+                                            (tr("显示 / 隐藏 SFTP 文件"), 17),
+                                            (tr("回到底部"), 6),
+                                        ],
+                                    ),
+                                    (
+                                        tr("工具(T)"),
+                                        vec![
+                                            (tr("重新连接"), 2),
+                                            (tr("断开连接"), 3),
+                                            (tr("SFTP 文件传输…"), 12),
+                                        ],
+                                    ),
+                                    (
+                                        tr("选项(O)"),
+                                        vec![(tr("设置…"), 9), (tr("JumpServer 堡垒机配置…"), 15)],
+                                    ),
+                                ] {
+                                    ui.menu_button(title, |ui| {
+                                        if title == tr("查看(V)") {
+                                            ui.menu_button(tr("组件查看模式"), |ui| {
+                                                let active_preset = self.dock.active_preset();
+                                                let tab_ids: Vec<Uuid> =
+                                                    self.tabs.iter().map(|t| t.id).collect();
+                                                let active_id =
+                                                    self.tabs.get(self.active).map(|t| t.id);
+                                                for preset in LayoutPreset::ALL {
+                                                    if ui
+                                                        .selectable_label(
+                                                            active_preset == Some(preset),
+                                                            preset.label(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.dock.apply_preset(
+                                                            preset, &tab_ids, active_id,
+                                                        );
+                                                        self.show_sessions = self
+                                                            .dock
+                                                            .is_visible(DockItem::Sessions);
+                                                        self.show_ai_chat = self
+                                                            .dock
+                                                            .is_visible(DockItem::AiChat);
+                                                        self.ai_maximized = false;
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
+                                            ui.menu_button(tr("界面栏显示"), |ui| {
+                                                self.draw_chrome_options(ui)
+                                            });
+                                            ui.separator();
+                                        }
+                                        if title == tr("工具(T)") {
+                                            if ui.button(tr("主机密钥管理器(H)…")).clicked() {
+                                                self.keys.hosts_open = true;
+                                                ui.close();
+                                            }
+                                            if ui.button(tr("用户密钥管理器(U)…")).clicked() {
+                                                self.keys.open = true;
+                                                self.refresh_user_keys(ctx.clone());
+                                                ui.close();
+                                            }
+                                            ui.separator();
+                                        }
+                                        for (label, id) in entries {
+                                            if ui.button(label).clicked() {
+                                                action = Some(id);
+                                                ui.close();
+                                            }
+                                            if title == tr("文件(F)") && id == 0 {
+                                                ui.menu_button(tr("导入/导出"), |ui| {
+                                                    for (label, action_id) in [
+                                                        (tr("导入 Xshell 会话 (.xts)…"), 13),
+                                                        (tr("导入 RShell 会话 (.rsh)…"), 14),
+                                                    ] {
+                                                        if ui.button(label).clicked() {
+                                                            action = Some(action_id);
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                    ui.separator();
+                                                    for (label, xshell) in [
+                                                        (tr("导出全部 RShell 会话 (.rsh)…"), false),
+                                                        (tr("导出全部给 Xshell (.xts)…"), true),
+                                                    ] {
+                                                        let available = self
+                                                            .config
+                                                            .profiles
+                                                            .iter()
+                                                            .any(|profile| {
+                                                                !xshell
+                                                                    || profile.protocol
+                                                                        != Protocol::Serial
+                                                            });
+                                                        if ui
+                                                            .add_enabled(
+                                                                available,
+                                                                egui::Button::new(label),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            export_profile = Some(xshell);
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        #[cfg(windows)]
+                                        if title == tr("选项(O)") && ui.button(tr("MCP 设置…")).clicked()
+                                        {
+                                            self.settings = true;
+                                            self.settings_page = settings_view::SettingsPage::Mcp;
+                                            ui.close();
+                                        }
+                                        if title == tr("文件(F)") {
+                                            ui.menu_button(tr("最近连接"), |ui| {
+                                                let recent: Vec<_> = self
+                                                    .config
+                                                    .recent
+                                                    .iter()
+                                                    .filter_map(|id| {
+                                                        self.config
+                                                            .profiles
+                                                            .iter()
+                                                            .find(|p| p.id == *id)
+                                                    })
+                                                    .collect();
+                                                if recent.is_empty()
+                                                    && self.jumpserver.recent.is_empty()
+                                                {
+                                                    ui.add_enabled(
+                                                        false,
+                                                        egui::Button::new(tr("暂无最近连接")),
+                                                    );
+                                                }
+                                                for profile in recent {
+                                                    if ui.button(&profile.name).clicked() {
+                                                        recent_profile = Some(profile.clone());
+                                                        ui.close();
+                                                    }
+                                                }
+                                                if !self.jumpserver.recent.is_empty() {
+                                                    ui.separator();
+                                                    let mut selected = None;
+                                                    for asset in &self.jumpserver.recent {
+                                                        if ui
+                                                            .button(format!(
+                                                                "JumpServer · {}",
+                                                                asset.name
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            selected = Some(asset.clone());
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                    if let Some(asset) = selected {
+                                                        self.open_jump_asset(ctx, asset);
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+                                ui.menu_button(tr("窗口(W)"), |ui| {
+                                    for (layout, label) in [
+                                        (TerminalLayout::Single, tr("单终端（合并分屏）")),
+                                        (TerminalLayout::Columns, tr("左右分屏")),
+                                        (TerminalLayout::Rows, tr("上下分屏")),
+                                        (TerminalLayout::Grid, tr("网格分屏")),
+                                    ] {
+                                        if ui
+                                            .selectable_label(self.terminal_layout == layout, label)
+                                            .clicked()
+                                        {
+                                            self.apply_terminal_layout(layout);
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    let mut selected_tab = None;
+                                    for (index, tab) in self.tabs.iter().enumerate() {
+                                        if ui
+                                            .selectable_label(index == self.active, &tab.title)
+                                            .clicked()
+                                        {
+                                            selected_tab = Some(index);
+                                            ui.close();
+                                        }
+                                    }
+                                    if let Some(index) = selected_tab {
+                                        self.active = index;
+                                        self.tabs[index].focus = true;
+                                    }
+                                });
+                                ui.menu_button(tr("帮助(H)"), |ui| {
+                                    if ui.button(tr("关于 RShell…")).clicked() {
+                                        self.about_open = true;
+                                        ui.close();
+                                    }
+                                    if ui.button(tr("检查更新…")).clicked() {
+                                        self.check_updates(ctx.clone());
+                                        ui.close();
+                                    }
+                                });
+                            },
+                        );
+                    }
+
+                    // Right: Reconnect/Disconnect + Tool toggles + Quick Split + Settings (strictly bounded inside row1_rect)
+                    if self.config.chrome.toolbar {
+                        let right_rect = egui::Rect::from_min_max(
+                            egui::pos2(row1_rect.right() - right_w, row1_rect.top()),
+                            egui::pos2(row1_rect.right() - controls_w, row1_rect.bottom()),
+                        );
+                        let can_reconnect = self.tabs.get(self.active).is_some_and(|t| !t.local);
+                        let can_disconnect =
+                            self.tabs.get(self.active).is_some_and(|t| !t.local && t.connected);
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .id_salt("modern_header_right")
+                                .max_rect(right_rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                            |ui| {
+                                ui.set_clip_rect(right_rect);
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if toolbar_icon(ui, 9, 0.92).on_hover_text(tr("设置")).clicked() {
+                                    action = Some(9);
+                                }
+                                ui.menu_button(tr("分屏"), |ui| {
+                                    if ui.button(tr("向右分屏")).clicked() {
+                                        self.dock.split_focused_terminal(
+                                            SplitAxis::Horizontal,
+                                            None,
+                                        );
+                                        ui.close();
+                                    }
+                                    if ui.button(tr("向下分屏")).clicked() {
+                                        self.dock
+                                            .split_focused_terminal(SplitAxis::Vertical, None);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button(tr("合并终端分屏")).clicked() {
+                                        self.apply_terminal_layout(TerminalLayout::Single);
+                                        ui.close();
+                                    }
+                                });
+                                for (item, label, id) in [
+                                    (DockItem::AiChat, "AI", 11),
+                                    (DockItem::Sftp, "SFTP", 12),
+                                    (DockItem::Sessions, tr("会话"), 7),
+                                ] {
+                                    let active = if item == DockItem::Sftp {
+                                        self.tabs.iter().any(|t| t.transfer.open)
+                                    } else {
+                                        self.dock.is_visible(item)
+                                    };
+                                    let btn = egui::Button::new(
+                                        RichText::new(label).size(12.5).color(if active {
+                                            surface.accent
+                                        } else {
+                                            ui.visuals().text_color()
+                                        }),
+                                    )
+                                    .fill(if active {
+                                        surface.pill_active_bg
+                                    } else {
+                                        surface.pill_bg
+                                    })
+                                    .corner_radius(6);
+                                    let tooltip = if item == DockItem::Sftp {
+                                        tr("SFTP 文件传输…").to_string()
+                                    } else {
+                                        format!("{}{}", tr("显示 / 隐藏"), item.title())
+                                    };
+                                    if ui
+                                        .add(btn)
+                                        .on_hover_text(tooltip)
+                                        .clicked()
+                                    {
+                                        action = Some(id);
+                                    }
+                                }
+                                ui.separator();
+                                if ui
+                                    .add_enabled_ui(can_disconnect, |ui| {
+                                        toolbar_icon(ui, 3, 0.92).on_hover_text(tr("断开连接"))
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    action = Some(3);
+                                }
+                                if ui
+                                    .add_enabled_ui(can_reconnect, |ui| {
+                                        toolbar_icon(ui, 2, 0.92).on_hover_text(tr("重新连接"))
+                                    })
+                                    .inner
+                                    .clicked()
+                                {
+                                    action = Some(2);
+                                }
+                                if !self.pending.is_empty() {
+                                    ui.spinner();
+                                }
+                            },
+                        );
+                    }
+
+                    // Window controls (minimize / maximize-restore / close)
+                    let controls_rect = egui::Rect::from_min_max(
+                        egui::pos2(row1_rect.right() - controls_w, row1_rect.top()),
+                        row1_rect.max,
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt("modern_window_controls")
+                            .max_rect(controls_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            for kind in 0..3 {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(controls_w / 3.0, 26.0),
+                                    egui::Sense::click(),
+                                );
+                                let hovered = resp.hovered();
+                                if hovered {
+                                    let fill = if kind == 2 {
+                                        Color32::from_rgb(220, 53, 69)
+                                    } else {
+                                        surface.pill_bg
+                                    };
+                                    ui.painter().rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 6.0, fill);
+                                }
+                                let ink = if hovered && kind == 2 {
+                                    Color32::WHITE
+                                } else {
+                                    ui.visuals().text_color()
+                                };
+                                let stroke = egui::Stroke::new(1.2, ink);
+                                let c = rect.center();
+                                let p = ui.painter();
+                                match kind {
+                                    0 => {
+                                        p.line_segment(
+                                            [c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)],
+                                            stroke,
+                                        );
+                                    }
+                                    1 => {
+                                        let r = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
+                                        if maximized {
+                                            let back = r.translate(egui::vec2(2.0, -2.0)).shrink(1.0);
+                                            p.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
+                                            p.rect_filled(r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)), 1.0, surface.card_bg);
+                                            p.rect_stroke(r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)), 1.0, stroke, egui::StrokeKind::Inside);
+                                        } else {
+                                            p.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
+                                        }
+                                    }
+                                    _ => {
+                                        p.line_segment(
+                                            [c + egui::vec2(-5.0, -5.0), c + egui::vec2(5.0, 5.0)],
+                                            stroke,
+                                        );
+                                        p.line_segment(
+                                            [c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, -5.0)],
+                                            stroke,
+                                        );
+                                    }
+                                }
+                                let resp = resp.on_hover_text(match kind {
+                                    0 => tr("最小化"),
+                                    1 => {
+                                        if maximized {
+                                            tr("还原")
+                                        } else {
+                                            tr("最大化")
+                                        }
+                                    }
+                                    _ => tr("关闭"),
+                                });
+                                if resp.clicked() {
+                                    ctx.send_viewport_cmd(match kind {
+                                        0 => egui::ViewportCommand::Minimized(true),
+                                        1 => egui::ViewportCommand::Maximized(!maximized),
+                                        _ => egui::ViewportCommand::Close,
+                                    });
+                                }
+                            }
+                        },
+                    );
+                }
+
+                // Row 2: Full-width left-aligned Quick Session Capsules
+                if self.config.chrome.shortcuts {
+                    if self.config.chrome.menu || self.config.chrome.toolbar {
+                        ui.add_space(2.0);
+                    }
+                    let (row2_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 26.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt("modern_shortcuts_left")
+                            .max_rect(row2_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            ui.set_clip_rect(row2_rect);
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(tr("快捷管理")).size(12.5))
+                                        .fill(surface.pill_bg)
+                                        .corner_radius(6),
+                                )
+                                .on_hover_text(tr("管理快捷栏"))
+                                .clicked()
+                            {
+                                self.shortcut_manager = true;
+                            }
+
+                            let strip_width = (ui.available_width() - 36.0).max(40.0);
+                            let shortcuts = egui::ScrollArea::horizontal()
+                                .id_salt("session_shortcuts")
+                                .max_width(strip_width)
+                                .auto_shrink([false, true])
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .horizontal_scroll_offset(self.shortcut_offset)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let shortcuts: Vec<_> =
+                                            self.pinned_sessions().cloned().collect();
+                                        if shortcuts.is_empty() {
+                                            ui.weak(tr("拖入会话或点「快捷管理」固定到快捷栏"));
+                                        }
+                                        for profile in shortcuts {
+                                            let response = ui
+                                                .push_id(profile.id, |ui| {
+                                                    ui.add(
+                                                        egui::Button::new(
+                                                            RichText::new(&profile.name).size(12.5),
+                                                        )
+                                                        .fill(surface.pill_bg)
+                                                        .corner_radius(10),
+                                                    )
+                                                })
+                                                .inner
+                                                .on_hover_text(profile.endpoint());
+                                            response.context_menu(|ui| {
+                                                if ui.button(tr("查看信息")).clicked() {
+                                                    self.shortcut_info = Some(profile.id);
+                                                    ui.close();
+                                                }
+                                                if ui.button(tr("管理快捷栏")).clicked() {
+                                                    self.shortcut_selection = Some(profile.id);
+                                                    self.shortcut_manager = true;
+                                                    ui.close();
+                                                }
+                                                ui.separator();
+                                                if ui.button(tr("从快捷栏移除")).clicked() {
+                                                    self.submit(
+                                                        Action::SetShortcut {
+                                                            id: profile.id,
+                                                            enabled: false,
+                                                        },
+                                                        Pending::Update,
+                                                    );
+                                                    ui.close();
+                                                }
+                                            });
+                                            if response.clicked() {
+                                                self.open_profile(profile);
+                                            }
+                                        }
+                                    });
+                                });
+                            let max_offset =
+                                (shortcuts.content_size.x - shortcuts.inner_rect.width()).max(0.0);
+                            self.shortcut_offset =
+                                shortcuts.state.clamped_offset().x.clamp(0.0, max_offset);
+                            if max_offset > 1.0 {
+                                if ui
+                                    .add_enabled(
+                                        self.shortcut_offset > 1.0,
+                                        egui::Button::image(
+                                            image(Icon::ChevronRight, ui.visuals().text_color())
+                                                .rotate(std::f32::consts::PI, egui::vec2(0.5, 0.5))
+                                                .fit_to_exact_size(egui::vec2(11.0, 11.0)),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(tr("快捷栏向左翻页"))
+                                    .clicked()
+                                {
+                                    self.shortcut_offset =
+                                        (self.shortcut_offset - strip_width).max(0.0);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.shortcut_offset < max_offset - 1.0,
+                                        egui::Button::image(
+                                            image(Icon::ChevronRight, ui.visuals().text_color())
+                                                .fit_to_exact_size(egui::vec2(11.0, 11.0)),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(tr("快捷栏向右翻页"))
+                                    .clicked()
+                                {
+                                    self.shortcut_offset =
+                                        (self.shortcut_offset + strip_width).min(max_offset);
+                                }
+                            }
+                            let shortcut_target = ui.interact(
+                                shortcuts.inner_rect,
+                                ui.scope_id().with("shortcut_drop"),
+                                egui::Sense::hover(),
+                            );
+                            if let Some(payload) = shortcut_target.dnd_hover_payload::<SessionDrag>()
+                                && let SessionDrag::Profile(id) = *payload
+                                && self.config.profiles.iter().any(|p| p.id == id)
+                            {
+                                ui.painter().rect_stroke(
+                                    shortcuts.inner_rect.shrink(1.0),
+                                    6.0,
+                                    egui::Stroke::new(2.0, surface.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if shortcut_target
+                                    .dnd_release_payload::<SessionDrag>()
+                                    .is_some()
+                                    && !self.config.shortcut_profiles.contains(&id)
+                                {
+                                    self.submit(
+                                        Action::SetShortcut { id, enabled: true },
+                                        Pending::Update,
+                                    );
+                                }
+                            }
+                        },
+                    );
+                }
+
+                if let Some(action) = action {
+                    self.chrome_action(action, ctx);
+                }
+                if let Some(profile) = recent_profile {
+                    self.open_profile(profile);
+                }
+                if let Some(export) = export_profile {
+                    self.choose_session_file(ctx, Some(export));
+                }
+            });
+    }
+
+    fn draw_modern_status(&mut self, ui: &mut egui::Ui) {
+        let dark = ui.visuals().dark_mode;
+        let surface = crate::ui_appearance::modern_surface(&self.config, dark);
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::NONE
+                    .fill(surface.card_bg)
+                    .inner_margin(egui::Margin::symmetric(10, 3))
+                    .stroke(surface.border),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        let dot_color = if tab.connected {
+                            Color32::from_rgb(34, 197, 94)
+                        } else {
+                            Color32::GRAY
+                        };
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 3.5, dot_color);
+                        ui.label(RichText::new(&tab.status).size(12.5).color(dot_color));
+                        ui.separator();
+                        ui.label(
+                            RichText::new(if tab.local {
+                                tab.local_shell.label().into()
+                            } else {
+                                tab.profile.endpoint()
+                            })
+                            .size(12.5),
+                        );
+                    } else {
+                        ui.label(RichText::new(tr("就绪 · 配置保存在本机")).size(12.5).weak());
+                    }
+                    if self.session_file_busy() {
+                        ui.spinner();
+                        ui.label(RichText::new(tr("正在处理会话文件…")).size(12.5));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let term_panes = self.dock.terminal_leaf_count();
+                        let collapsed = self.dock.collapsed.len();
+                        let summary = if collapsed > 0 {
+                            format!("{term_panes} 终端屏 · {collapsed} 已折叠")
+                        } else {
+                            format!("{term_panes} 终端屏")
+                        };
+                        ui.label(RichText::new(summary).size(12.5).weak());
+                        if let Some(tab) = self.tabs.get(self.active) {
+                            ui.separator();
+                            ui.label(
+                                RichText::new(format!("UTF-8  {} × {}", tab.size.0, tab.size.1))
+                                    .size(12.5)
+                                    .weak(),
+                            );
+                        }
+                    });
+                });
+                ui.interact(
+                    ui.max_rect(),
+                    ui.scope_id().with("status_chrome_menu"),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(tr("右键可隐藏或恢复界面栏"))
+                .context_menu(|ui| self.draw_chrome_options(ui));
+            });
+    }
+}
+
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         text_edit_clipboard_shortcuts(ctx, input);
@@ -3463,19 +5489,18 @@ impl eframe::App for App {
             }
             self.screenshot_requested = true;
         }
-        for tab in &mut self.tabs {
-            tab.transfer.show(
-                &ctx,
-                self.runtime.handle(),
-                tab.connection.as_ref(),
-                tab.id,
-                &tab.title,
-            );
+        if !self.dock.is_visible(crate::dock_layout::DockItem::Sftp) {
+            for tab in &mut self.tabs {
+                tab.transfer.show(
+                    &ctx,
+                    self.runtime.handle(),
+                    tab.connection.as_ref(),
+                    tab.id,
+                    &tab.title,
+                );
+            }
         }
-        if self.terminal_layout != TerminalLayout::Single {
-            self.pane_groups
-                .sync(&self.tabs, &mut self.active, self.terminal_layout);
-        } else if self.active >= self.tabs.len() {
+        if self.active >= self.tabs.len() {
             self.active = 0;
         }
         let mut allow_terminal_input = !self.updates.open
@@ -3510,6 +5535,8 @@ impl eframe::App for App {
         let focus_session_search =
             allow_terminal_input && consume_shortcut(&ctx, &self.config.shortcuts.search_sessions);
         if focus_session_search {
+            self.dock
+                .ensure_tool_visible(crate::dock_layout::DockItem::Sessions);
             self.show_sessions = true;
             self.ai_maximized = false;
             self.session_search.selected = None;
@@ -3546,645 +5573,9 @@ impl eframe::App for App {
                 allow_terminal_input = false;
             }
         }
-        if self.config.chrome.any() {
-            egui::Panel::top("header").show(ui, |ui| {
-                let mut action = None;
-                let mut recent_profile = None;
-                let mut export_profile = None;
-                if self.config.chrome.menu {
-                    egui::MenuBar::new()
-                        .style(|style: &mut egui::Style| {
-                            egui::containers::menu::menu_style(style);
-                            style.spacing.item_spacing.x = 6.0;
-                            style.spacing.button_padding = egui::vec2(8.0, 4.0);
-                        })
-                        .config(egui::containers::menu::MenuConfig::new().style(
-                            |style: &mut egui::Style| {
-                                egui::containers::menu::menu_style(style);
-                                style.spacing.item_spacing.y = 4.0;
-                                style.spacing.button_padding = egui::vec2(10.0, 5.0);
-                                style.spacing.interact_size.y = 28.0;
-                            },
-                        ))
-                        .ui(ui, |ui| {
-                            for (title, entries) in [
-                                (
-                                    "文件(F)",
-                                    vec![
-                                        ("新建 SSH / Telnet / 串口会话…", 0),
-                                        ("新建 SSH 隧道连接…", 16),
-                                        ("默认 Shell", 1),
-                                        ("关闭当前标签", 8),
-                                    ],
-                                ),
-                                ("编辑(E)", vec![("复制选区", 4), ("查找…", 5)]),
-                                (
-                                    "查看(V)",
-                                    vec![
-                                        ("显示 / 隐藏会话管理器", 7),
-                                        ("显示 / 隐藏 AI 对话", 11),
-                                        ("回到底部", 6),
-                                    ],
-                                ),
-                                (
-                                    "工具(T)",
-                                    vec![("重新连接", 2), ("断开连接", 3), ("SFTP 文件传输…", 12)],
-                                ),
-                                (
-                                    "选项(O)",
-                                    vec![("设置…", 9), ("JumpServer 堡垒机配置…", 15)],
-                                ),
-                            ] {
-                                ui.menu_button(title, |ui| {
-                                    if title == "查看(V)" {
-                                        ui.menu_button("界面栏显示", |ui| {
-                                            self.draw_chrome_options(ui)
-                                        });
-                                        ui.separator();
-                                    }
-                                    if title == "工具(T)" {
-                                        if ui.button("主机密钥管理器(H)…").clicked() {
-                                            self.keys.hosts_open = true;
-                                            ui.close();
-                                        }
-                                        if ui.button("用户密钥管理器(U)…").clicked() {
-                                            self.keys.open = true;
-                                            self.refresh_user_keys(ctx.clone());
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                    }
-                                    for (label, id) in entries {
-                                        if ui.button(label).clicked() {
-                                            action = Some(id);
-                                            ui.close();
-                                        }
-                                        if title == "文件(F)" && id == 0 {
-                                            ui.menu_button("导入/导出", |ui| {
-                                                for (label, action_id) in [
-                                                    ("导入 Xshell 会话 (.xts)…", 13),
-                                                    ("导入 RShell 会话 (.rsh)…", 14),
-                                                ] {
-                                                    if ui.button(label).clicked() {
-                                                        action = Some(action_id);
-                                                        ui.close();
-                                                    }
-                                                }
-                                                ui.separator();
-                                                for (label, xshell) in [
-                                                    ("导出全部 RShell 会话 (.rsh)…", false),
-                                                    ("导出全部给 Xshell (.xts)…", true),
-                                                ] {
-                                                    let available =
-                                                        self.config.profiles.iter().any(
-                                                            |profile| {
-                                                                !xshell
-                                                                    || profile.protocol
-                                                                        != Protocol::Serial
-                                                            },
-                                                        );
-                                                    if ui
-                                                        .add_enabled(
-                                                            available,
-                                                            egui::Button::new(label),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        export_profile = Some(xshell);
-                                                        ui.close();
-                                                    }
-                                                }
-                                            });
-                                        }
-                                    }
-                                    #[cfg(windows)]
-                                    if title == "选项(O)" && ui.button("MCP 设置…").clicked()
-                                    {
-                                        self.settings = true;
-                                        self.settings_page = settings_view::SettingsPage::Mcp;
-                                        ui.close();
-                                    }
-                                    if title == "文件(F)" {
-                                        ui.menu_button("最近连接", |ui| {
-                                            let recent: Vec<_> = self
-                                                .config
-                                                .recent
-                                                .iter()
-                                                .filter_map(|id| {
-                                                    self.config
-                                                        .profiles
-                                                        .iter()
-                                                        .find(|p| p.id == *id)
-                                                })
-                                                .collect();
-                                            if recent.is_empty()
-                                                && self.jumpserver.recent.is_empty()
-                                            {
-                                                ui.add_enabled(
-                                                    false,
-                                                    egui::Button::new("暂无最近连接"),
-                                                );
-                                            }
-                                            for profile in recent {
-                                                if ui.button(&profile.name).clicked() {
-                                                    recent_profile = Some(profile.clone());
-                                                    ui.close();
-                                                }
-                                            }
-                                            if !self.jumpserver.recent.is_empty() {
-                                                ui.separator();
-                                                let mut selected = None;
-                                                for asset in &self.jumpserver.recent {
-                                                    if ui
-                                                        .button(format!(
-                                                            "JumpServer · {}",
-                                                            asset.name
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        selected = Some(asset.clone());
-                                                        ui.close();
-                                                    }
-                                                }
-                                                if let Some(asset) = selected {
-                                                    self.open_jump_asset(&ctx, asset);
-                                                }
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                            ui.menu_button("窗口(W)", |ui| {
-                                for (layout, label) in [
-                                    (TerminalLayout::Single, "单终端（标签切换）"),
-                                    (TerminalLayout::Columns, "左右分屏"),
-                                    (TerminalLayout::Rows, "上下分屏"),
-                                    (TerminalLayout::Grid, "网格分屏"),
-                                ] {
-                                    if ui
-                                        .selectable_value(&mut self.terminal_layout, layout, label)
-                                        .clicked()
-                                    {
-                                        self.ai_command = None;
-                                        if let Some(tab) = self.tabs.get_mut(self.active) {
-                                            tab.focus = true;
-                                        }
-                                        ui.close();
-                                    }
-                                }
-                                ui.separator();
-
-                                let mut selected_tab = None;
-                                for (index, tab) in self.tabs.iter().enumerate() {
-                                    if ui
-                                        .selectable_label(index == self.active, &tab.title)
-                                        .clicked()
-                                    {
-                                        selected_tab = Some(index);
-                                        ui.close();
-                                    }
-                                }
-                                if let Some(index) = selected_tab {
-                                    self.active = index;
-                                    self.tabs[index].focus = true;
-                                }
-                            });
-                            ui.menu_button("帮助(H)", |ui| {
-                                if ui.button("关于 RShell…").clicked() {
-                                    self.about_open = true;
-                                    ui.close();
-                                }
-                                if ui.button("检查更新…").clicked() {
-                                    self.check_updates(ctx.clone());
-                                    ui.close();
-                                }
-                            });
-                        });
-                }
-                if self.config.chrome.toolbar {
-                    ui.horizontal(|ui| {
-                        for (tip, id) in [
-                            ("新建 SSH / Telnet / 串口会话", 0),
-                            ("默认 Shell", 1),
-                            ("重新连接", 2),
-                            ("断开连接", 3),
-                            ("复制选区", 4),
-                            ("回到底部", 6),
-                            ("会话管理器", 7),
-                            ("设置", 9),
-                        ] {
-                            if toolbar_icon(ui, id, 1.0).on_hover_text(tip).clicked() {
-                                action = Some(id);
-                            }
-                            if id == 1 || id == 3 || id == 6 {
-                                ui.separator();
-                            }
-                        }
-                        if ui.button("SFTP").clicked() {
-                            action = Some(12);
-                        }
-                        if ui.selectable_label(self.show_ai_chat, "AI 对话").clicked() {
-                            self.show_ai_chat = !self.show_ai_chat;
-                        }
-                        if !self.pending.is_empty() {
-                            ui.spinner();
-                            ui.label("正在处理本地配置…");
-                        }
-                    });
-                }
-                if self.config.chrome.address {
-                    ui.horizontal(|ui| {
-                        ui.label("◇");
-                        let address = ui.add_sized(
-                            [ui.available_width() - 48.0, 23.0],
-                            egui::TextEdit::singleline(&mut self.address)
-                                .hint_text("主机、IP 地址或会话名称"),
-                        );
-                        let enter =
-                            address.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.button("连接").clicked() || enter) && !self.address.trim().is_empty()
-                        {
-                            let value = self.address.trim();
-                            let profile = self
-                                .config
-                                .profiles
-                                .iter()
-                                .find(|p| p.name == value || p.host == value)
-                                .cloned()
-                                .unwrap_or_else(|| Profile {
-                                    name: value.into(),
-                                    host: value.into(),
-                                    ..self.new_profile()
-                                });
-                            self.open_profile(profile);
-                        }
-                    });
-                }
-                if self.config.chrome.shortcuts {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        ui.menu_button("+", |ui| {
-                            if ui.button("新建会话").clicked() {
-                                action = Some(0);
-                                ui.close();
-                            }
-                            if self.has_unpinned_sessions() {
-                                ui.separator();
-                                ui.label("添加会话到快捷栏");
-                                self.shortcut_picker(ui);
-                            }
-                        });
-                        if ui.button("管理").on_hover_text("管理快捷栏").clicked() {
-                            self.shortcut_manager = true;
-                        }
-                        let strip_width = (ui.available_width() - 52.0).max(64.0);
-                        if ui
-                            .add_enabled(
-                                self.shortcut_offset > 1.0,
-                                egui::Button::new("◀").min_size(egui::vec2(22.0, 22.0)),
-                            )
-                            .on_hover_text("快捷栏向左翻页")
-                            .clicked()
-                        {
-                            self.shortcut_offset = (self.shortcut_offset - strip_width).max(0.0);
-                        }
-                        let shortcuts = egui::ScrollArea::horizontal()
-                            .id_salt("session_shortcuts")
-                            .max_width(strip_width)
-                            .auto_shrink([false, true])
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                            )
-                            .horizontal_scroll_offset(self.shortcut_offset)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 12.0;
-                                    let shortcuts: Vec<_> =
-                                        self.pinned_sessions().cloned().collect();
-                                    if shortcuts.is_empty() {
-                                        ui.weak("点击 + 或拖入会话，添加到快捷栏");
-                                    }
-                                    for profile in shortcuts {
-                                        let response = ui
-                                            .push_id(profile.id, |ui| {
-                                                ui.add(
-                                                    egui::Button::new(format!(
-                                                        "↗ {}",
-                                                        profile.name
-                                                    ))
-                                                    .frame(false),
-                                                )
-                                            })
-                                            .inner
-                                            .on_hover_text(profile.endpoint());
-                                        response.context_menu(|ui| {
-                                            if ui.button("查看信息").clicked() {
-                                                self.shortcut_info = Some(profile.id);
-                                                ui.close();
-                                            }
-                                            if ui.button("管理快捷栏").clicked() {
-                                                self.shortcut_selection = Some(profile.id);
-                                                self.shortcut_manager = true;
-                                                ui.close();
-                                            }
-                                            ui.separator();
-                                            if ui.button("从快捷栏移除").clicked() {
-                                                self.submit(
-                                                    Action::SetShortcut {
-                                                        id: profile.id,
-                                                        enabled: false,
-                                                    },
-                                                    Pending::Update,
-                                                );
-                                                ui.close();
-                                            }
-                                        });
-                                        if response.clicked() {
-                                            self.open_profile(profile);
-                                        }
-                                    }
-                                });
-                            });
-                        let max_offset =
-                            (shortcuts.content_size.x - shortcuts.inner_rect.width()).max(0.0);
-                        self.shortcut_offset =
-                            shortcuts.state.clamped_offset().x.clamp(0.0, max_offset);
-                        if ui
-                            .add_enabled(
-                                self.shortcut_offset < max_offset - 1.0,
-                                egui::Button::new("▶").min_size(egui::vec2(22.0, 22.0)),
-                            )
-                            .on_hover_text("快捷栏向右翻页")
-                            .clicked()
-                        {
-                            self.shortcut_offset =
-                                (self.shortcut_offset + strip_width).min(max_offset);
-                        }
-                        let shortcut_target = ui.interact(
-                            shortcuts.inner_rect,
-                            ui.scope_id().with("shortcut_drop"),
-                            egui::Sense::hover(),
-                        );
-                        if let Some(payload) = shortcut_target.dnd_hover_payload::<SessionDrag>()
-                            && let SessionDrag::Profile(id) = *payload
-                            && self.config.profiles.iter().any(|p| p.id == id)
-                        {
-                            ui.painter().rect_stroke(
-                                shortcuts.inner_rect.shrink(1.0),
-                                3.0,
-                                egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
-                                egui::StrokeKind::Inside,
-                            );
-                            if shortcut_target
-                                .dnd_release_payload::<SessionDrag>()
-                                .is_some()
-                                && !self.config.shortcut_profiles.contains(&id)
-                            {
-                                self.submit(
-                                    Action::SetShortcut { id, enabled: true },
-                                    Pending::Update,
-                                );
-                            }
-                        }
-                    });
-                }
-                if let Some(action) = action {
-                    self.chrome_action(action, &ctx);
-                }
-                if let Some(profile) = recent_profile {
-                    self.open_profile(profile);
-                }
-                if let Some(export) = export_profile {
-                    self.choose_session_file(&ctx, Some(export));
-                }
-            });
-        }
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if let Some(tab) = self.tabs.get(self.active) {
-                    ui.colored_label(
-                        if tab.connected {
-                            Color32::from_rgb(0, 145, 40)
-                        } else {
-                            Color32::GRAY
-                        },
-                        &tab.status,
-                    );
-                    ui.separator();
-                    ui.label(if tab.local {
-                        tab.local_shell.label().into()
-                    } else {
-                        tab.profile.endpoint()
-                    });
-                    ui.separator();
-                    ui.label(format!("UTF-8  {} × {}", tab.size.0, tab.size.1));
-                } else {
-                    ui.label("就绪 · 配置保存在本机");
-                }
-                if self.session_file_busy() {
-                    ui.spinner();
-                    ui.label("正在处理会话文件…");
-                }
-            });
-            ui.interact(
-                ui.max_rect(),
-                ui.scope_id().with("status_chrome_menu"),
-                egui::Sense::click(),
-            )
-            .on_hover_text("右键可隐藏或恢复界面栏")
-            .context_menu(|ui| self.draw_chrome_options(ui));
-        });
+        self.draw_modern_header(ui, &ctx);
+        self.draw_modern_status(ui);
         self.session_search.rows.clear();
-        let mut search_keys = (false, false, false, false);
-        if self.show_sessions && !(self.show_ai_chat && self.ai_maximized) {
-            egui::Panel::left("sessions")
-                .frame(
-                    egui::Frame::side_top_panel(ui.style()).fill(crate::ui_appearance::color(
-                        crate::ui_appearance::colors(&self.config, !self.config.light_theme)
-                            .sidebar,
-                    )),
-                )
-                .default_size(
-                    if self.smoke
-                        && std::env::args()
-                            .any(|a| a == "--smoke-tunnel-status" || a == "--smoke-tree-narrow")
-                    {
-                        180.0
-                    } else {
-                        280.0
-                    },
-                )
-                .min_size((180.0 * self.sessions_zoom).max(180.0))
-                .show(ui, |ui| {
-                    if !self.settings
-                        && self.editor.is_none()
-                        && self.folder_editor.is_none()
-                        && ui.rect_contains_pointer(ui.max_rect())
-                    {
-                        let steps = ui.input(|input| sidebar_zoom_steps(&input.events));
-                        if steps != 0.0 {
-                            let zoom = (self.sessions_zoom + steps * 0.1).clamp(0.75, 1.75);
-                            if zoom != self.sessions_zoom
-                                && self.submit(Action::SidebarZoom(zoom), Pending::Update)
-                            {
-                                self.sessions_zoom = zoom;
-                            }
-                            ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
-                        }
-                    }
-                    let zoom = self.sessions_zoom;
-                    let mut style = (**ui.style()).clone();
-                    for font in style.text_styles.values_mut() {
-                        font.size *= zoom;
-                    }
-                    style.spacing.interact_size *= zoom;
-                    style.spacing.button_padding *= zoom;
-                    style.spacing.item_spacing *= zoom;
-                    ui.set_style(style);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("会话管理器").size(12.0 * zoom));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new("«").frame(false))
-                                .on_hover_text("隐藏会话管理器")
-                                .clicked()
-                            {
-                                self.show_sessions = false;
-                            }
-                            if toolbar_icon(ui, 9, zoom).on_hover_text("设置").clicked() {
-                                self.settings = true;
-                            }
-                            if toolbar_icon(ui, 10, zoom)
-                                .on_hover_text("新建文件夹")
-                                .clicked()
-                            {
-                                self.folder_editor = Some(Folder {
-                                    id: Uuid::new_v4(),
-                                    name: String::new(),
-                                    parent_id: None,
-                                });
-                            }
-                            if toolbar_icon(ui, 0, zoom)
-                                .on_hover_text("新建会话")
-                                .clicked()
-                            {
-                                self.open_profile_editor(self.new_profile(), false, None);
-                            }
-                        });
-                    });
-                    ui.separator();
-                    let search_id = egui::Id::unique("session_search");
-                    if focus_session_search {
-                        ui.memory_mut(|m| m.request_focus(search_id));
-                    }
-                    if allow_terminal_input && ui.memory(|m| m.has_focus(search_id)) {
-                        search_keys = ui.input_mut(|i| {
-                            (
-                                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-                            )
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(12.0 * zoom, 20.0 * zoom),
-                            egui::Sense::hover(),
-                        );
-                        let stroke = egui::Stroke::new(1.0, Color32::from_rgb(115, 149, 190));
-                        let center = rect.center() - egui::vec2(zoom, 2.0 * zoom);
-                        ui.painter().circle_stroke(center, 3.5 * zoom, stroke);
-                        ui.painter().line_segment(
-                            [
-                                center + egui::vec2(2.5 * zoom, 2.5 * zoom),
-                                center + egui::vec2(5.5 * zoom, 5.5 * zoom),
-                            ],
-                            stroke,
-                        );
-                        let has_filter = !self.filter.is_empty();
-                        let search_response = ui.add_sized(
-                            [
-                                ui.available_width() - if has_filter { 26.0 * zoom } else { 0.0 },
-                                25.0 * zoom,
-                            ],
-                            egui::TextEdit::singleline(&mut self.filter)
-                                .id(search_id)
-                                .hint_text(format!(
-                                    "搜索… {}",
-                                    settings_view::shortcut_label(
-                                        &self.config.shortcuts.search_sessions
-                                    )
-                                )),
-                        );
-                        if search_response.changed() {
-                            self.session_search.selected = None;
-                        }
-                        if has_filter && ui.small_button("×").on_hover_text("清除搜索").clicked()
-                        {
-                            self.filter.clear();
-                            self.session_search.selected = None;
-                        }
-                    });
-                    ui.add_space(4.0 * zoom);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.spacing_mut().interact_size.y = 32.0 * zoom;
-                    ui.spacing_mut().indent = 26.0 * zoom;
-                    ui.visuals_mut().collapsing_header_frame = true;
-                    ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                    ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
-                    ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::NONE;
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        session_tree::auto_scroll(ui);
-                        let root = egui::CollapsingHeader::new("所有会话")
-                            .id_salt(("all_sessions", !self.filter.is_empty()))
-                            .default_open(true)
-                            .open(if self.filter.is_empty() {
-                                None
-                            } else {
-                                Some(true)
-                            })
-                            .show(ui, |ui| self.folder_tree(ui, None));
-                        self.jumpserver_tree(ui);
-                        if let Some(action) =
-                            session_tree::drop_target(ui, &root.header_response, &self.config, None)
-                        {
-                            self.submit(action, Pending::Update);
-                        }
-                        if self.config.profiles.is_empty() {
-                            ui.add_space(20.0);
-                            ui.label(RichText::new("保存常用服务器").strong());
-                            ui.label(
-                                RichText::new(
-                                    "新建会话可配置 SSH 或串口。\n内置 Shell 支持 Bash 兼容语法：",
-                                )
-                                .weak(),
-                            );
-                            ui.code("ssh user@host");
-                        }
-                    });
-                });
-        }
-        if let Some(target) = self.session_search.navigate(search_keys) {
-            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("session_search")));
-            match target {
-                session_tree::SearchTarget::Profile(id) => {
-                    if let Some(profile) = self.config.profiles.iter().find(|p| p.id == id).cloned()
-                    {
-                        self.open_profile(profile);
-                    }
-                }
-                session_tree::SearchTarget::Asset(asset) => self.open_jump_asset(&ctx, asset),
-            }
-            allow_terminal_input = false;
-        }
-        if search_keys.3 {
-            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("session_search")));
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.focus = true;
-            }
-        }
-        self.draw_ai_chat(ui);
         let dialog_blocks_terminal = !allow_terminal_input || self.ai_command.is_some();
         restore_terminal_focus_after_dialog(
             &mut self.terminal_focus_blocked,
@@ -4196,349 +5587,30 @@ impl eframe::App for App {
                 tab.focus = false;
             }
         }
-        if focus_session_search {
-            allow_terminal_input = false;
+        let workspace_allow_input = allow_terminal_input && !focus_session_search;
+        let (search_keys, local_reopen, selection_for_ai) = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
+            .show(ui, |ui| {
+                self.draw_dock_workspace(ui, &ctx, workspace_allow_input, focus_session_search)
+            })
+            .inner;
+        if let Some(target) = self.session_search.navigate(search_keys) {
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("session_search")));
+            match target {
+                session_tree::SearchTarget::Profile(id) => {
+                    if let Some(profile) = self.config.profiles.iter().find(|p| p.id == id).cloned()
+                    {
+                        self.open_profile(profile);
+                    }
+                }
+                session_tree::SearchTarget::Asset(asset) => self.open_jump_asset(&ctx, asset),
+            }
         }
-        let mut local_reopen = false;
-        let mut selection_for_ai = None;
-        if !(self.show_ai_chat && self.ai_maximized) {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
-                .show(ui, |ui| {
-                    if self.terminal_layout != TerminalLayout::Single {
-                        let previous = self.tabs.get(self.active).map(|tab| tab.id);
-                        let response = terminal_panes(
-                            ui,
-                            &mut self.tabs,
-                            &mut self.active,
-                            &self.config,
-                            self.terminal_layout,
-                            &mut self.pane_groups,
-                            allow_terminal_input && self.ai_command.is_none(),
-                        );
-                        selection_for_ai = response.selection;
-                        local_reopen = response.new_local;
-                        if let Some((index, action)) = response.action {
-                            self.tab_action(index, action, &ctx);
-                        }
-                        if previous != self.tabs.get(self.active).map(|tab| tab.id) {
-                            self.ai_command = None;
-                        }
-                        return;
-                    }
-                    if self.tabs.is_empty() {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(110.0);
-                            ui.heading("打开一个终端");
-                            ui.add_space(12.0);
-                            ui.label("原生 Rust 桌面终端 · SSH 2 · 多标签会话");
-                            ui.add_space(24.0);
-                            if ui.button("+ 打开默认 Shell").clicked() {
-                                local_reopen = true;
-                            }
-                        });
-                    } else {
-                        use crate::composer_icons::{Icon, image};
-
-                        let mut tab_action = None;
-                        let tab_count = self.tabs.len();
-                        let has_local = self.tabs.iter().any(|tab| tab.local);
-                        let has_disconnected = self
-                            .tabs
-                            .iter()
-                            .any(|tab| !tab.local && tab.finished && !tab.connected);
-                        let strip_width = (ui.available_width() - 50.0).max(60.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            ui.spacing_mut().interact_size.y = 22.0;
-                            ui.spacing_mut().button_padding = egui::vec2(2.0, 0.0);
-                            if ui
-                                .add_enabled(
-                                    tab_count > 1,
-                                    egui::Button::image(
-                                        image(Icon::ChevronRight, ui.visuals().text_color())
-                                            .rotate(std::f32::consts::PI, egui::vec2(0.5, 0.5))
-                                            .alt_text("上一个标签"),
-                                    )
-                                    .frame(false)
-                                    .min_size(egui::vec2(22.0, 22.0)),
-                                )
-                                .on_hover_text("上一个标签 · Ctrl+PageUp / Ctrl+Alt+←")
-                                .clicked()
-                            {
-                                self.switch_tab(-1, &ctx);
-                            }
-                            let active_id = self.tabs.get(self.active).map(|tab| tab.id);
-                            let reveal_selected = self.visible_tab != active_id
-                                || (self.tab_strip_width - strip_width).abs() > 1.0;
-                            self.visible_tab = active_id;
-                            self.tab_strip_width = strip_width;
-                            let tabs = egui::ScrollArea::horizontal()
-                                .id_salt("tabs")
-                                .max_width(strip_width)
-                                .auto_shrink([false, true])
-                                .horizontal_scroll_offset(self.tab_scroll_offset)
-                                .scroll_bar_visibility(
-                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                                )
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.0;
-                                        for (index, tab) in self.tabs.iter_mut().enumerate() {
-                                            let selected = index == self.active;
-                                            let fill = if selected {
-                                                ui.visuals().selection.bg_fill
-                                            } else {
-                                                ui.visuals().faint_bg_color
-                                            };
-                                            let frame = egui::Frame::NONE
-                                                .fill(fill)
-                                                .corner_radius(4.0)
-                                                .inner_margin(egui::Margin::symmetric(4, 0))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        let (_, dot) = ui.allocate_space(egui::vec2(6.0, 6.0));
-                                                        let status_color = if tab.connected {
-                                                            Color32::from_rgb(48, 174, 99)
-                                                        } else if tab.finished {
-                                                            ui.visuals().error_fg_color
-                                                        } else {
-                                                            ui.visuals().weak_text_color()
-                                                        };
-                                                        ui.painter().circle_filled(dot.center(), 2.5, status_color);
-                                                        let text_color = if selected {
-                                                            ui.visuals().selection.stroke.color
-                                                        } else {
-                                                            ui.visuals().text_color()
-                                                        };
-                                                        let title = format!("{} {}", index + 1, tab.title);
-                                                        let title_width = ui.fonts_mut(|fonts| {
-                                                            fonts.layout_no_wrap(title.clone(), egui::FontId::proportional(12.0), text_color).size().x
-                                                        })
-                                                        .ceil()
-                                                        .clamp(24.0, 96.0) + 4.0;
-                                                        let text = RichText::new(title).size(12.0).color(text_color);
-                                                        let response = ui
-                                                            .add_sized(
-                                                                [title_width, 22.0],
-                                                                egui::Button::new(text)
-                                                                    .frame(false)
-                                                                    .truncate(),
-                                                            )
-                                                            .on_hover_text(&tab.title);
-                                                        response.context_menu(|ui| {
-                                                            let pinned = self.config.shortcut_profiles.contains(&tab.profile.id);
-                                                            let can_pin = !tab.local && tab.jumpserver.is_none()
-                                                                && self.config.profiles.iter().any(|profile| profile.id == tab.profile.id);
-                                                            if ui.add_enabled(can_pin, egui::Button::new(if pinned {
-                                                                "从快捷栏移除"
-                                                            } else {
-                                                                "添加到快捷栏"
-                                                            })).on_hover_text("将已保存的会话加入快捷栏；临时会话请先保存").clicked() {
-                                                                tab_action = Some((index, TabAction::ToggleShortcut));
-                                                                ui.close();
-                                                            }
-                                                            for (label, action, enabled) in [
-                                                                (
-                                                                    "新选项卡(N)    Shift+Alt+N",
-                                                                    TabAction::New,
-                                                                    true,
-                                                                ),
-                                                                (
-                                                                    "复制会话(D)",
-                                                                    TabAction::Duplicate,
-                                                                    true,
-                                                                ),
-                                                                (
-                                                                    "复制 SSH 渠道(H)",
-                                                                    TabAction::Channel,
-                                                                    !tab.local
-                                                                        && tab.profile.protocol
-                                                                            == Protocol::Ssh
-                                                                        && tab.connected
-                                                                        && !tab.profile.tunnel_only,
-                                                                ),
-                                                                (
-                                                                    "清屏",
-                                                                    TabAction::ClearScreen,
-                                                                    true,
-                                                                ),
-                                                                (
-                                                                    "关闭(C)    Ctrl+Shift+F4",
-                                                                    TabAction::Close(
-                                                                        CloseTabs::Current,
-                                                                    ),
-                                                                    true,
-                                                                ),
-                                                                (
-                                                                    "关闭右侧标签页(R)",
-                                                                    TabAction::Close(
-                                                                        CloseTabs::Right,
-                                                                    ),
-                                                                    index + 1 < tab_count,
-                                                                ),
-                                                                (
-                                                                    "关闭所有本地标签(L)",
-                                                                    TabAction::Close(
-                                                                        CloseTabs::Local,
-                                                                    ),
-                                                                    has_local,
-                                                                ),
-                                                                (
-                                                                    "关闭断开的连接",
-                                                                    TabAction::Close(
-                                                                        CloseTabs::Disconnected,
-                                                                    ),
-                                                                    has_disconnected,
-                                                                ),
-                                                                (
-                                                                    "关闭其他选项卡(O)",
-                                                                    TabAction::Close(
-                                                                        CloseTabs::Others,
-                                                                    ),
-                                                                    tab_count > 1,
-                                                                ),
-                                                                (
-                                                                    "关闭所有选项卡(B)",
-                                                                    TabAction::Close(
-                                                                        CloseTabs::All,
-                                                                    ),
-                                                                    true,
-                                                                ),
-                                                                (
-                                                                    "重命名(M)…",
-                                                                    TabAction::Rename,
-                                                                    true,
-                                                                ),
-                                                            ] {
-                                                                if ui
-                                                                    .add_enabled(
-                                                                        enabled,
-                                                                        egui::Button::new(label),
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    tab_action =
-                                                                        Some((index, action));
-                                                                    ui.close();
-                                                                }
-                                                            }
-                                                        });
-                                                        if response.clicked() {
-                                                            self.active = index;
-                                                            tab.focus = true;
-                                                            response.scroll_to_me(None);
-                                                        }
-                                                        if ui
-                                                            .add_sized(
-                                                                [20.0, 22.0],
-                                                                egui::Button::image(
-                                                                    image(Icon::X, text_color)
-                                                                        .fit_to_exact_size(egui::vec2(12.0, 12.0))
-                                                                        .alt_text("关闭标签"),
-                                                                )
-                                                                .frame(false),
-                                                            )
-                                                            .on_hover_text("关闭标签并断开连接")
-                                                            .clicked()
-                                                        {
-                                                            tab_action = Some((
-                                                                index,
-                                                                TabAction::Close(
-                                                                    CloseTabs::Current,
-                                                                ),
-                                                            ));
-                                                        }
-                                                    });
-                                                });
-                                            if selected && reveal_selected {
-                                                frame.response.scroll_to_me(None);
-                                            }
-                                        }
-                                        if ui
-                                            .add_sized(
-                                                [22.0, 22.0],
-                                                egui::Button::image(
-                                                    image(Icon::Plus, ui.visuals().text_color())
-                                                        .alt_text("新建默认 Shell"),
-                                                ).frame(false),
-                                            )
-                                            .on_hover_text("新建默认 Shell")
-                                            .clicked()
-                                        {
-                                            local_reopen = true;
-                                        }
-                                    });
-                                });
-                            let max_offset =
-                                (tabs.content_size.x - tabs.inner_rect.width()).max(0.0);
-                            self.tab_scroll_offset =
-                                tabs.state.clamped_offset().x.clamp(0.0, max_offset);
-                            let wheel = ui.input(|input| {
-                                if !input.modifiers.ctrl
-                                    && input
-                                        .pointer
-                                        .hover_pos()
-                                        .is_some_and(|pos| tabs.inner_rect.contains(pos))
-                                {
-                                    input.smooth_scroll_delta.y
-                                } else {
-                                    0.0
-                                }
-                            });
-                            self.tab_scroll_offset =
-                                (self.tab_scroll_offset - wheel).clamp(0.0, max_offset);
-                            if ui
-                                .add_enabled(
-                                    tab_count > 1,
-                                    egui::Button::image(
-                                        image(Icon::ChevronRight, ui.visuals().text_color())
-                                            .alt_text("下一个标签"),
-                                    )
-                                    .frame(false)
-                                    .min_size(egui::vec2(22.0, 22.0)),
-                                )
-                                .on_hover_text("下一个标签 · Ctrl+PageDown / Ctrl+Alt+→")
-                                .clicked()
-                            {
-                                self.switch_tab(1, &ctx);
-                            }
-                        });
-                        if let Some((index, action)) = tab_action {
-                            self.tab_action(index, action, &ctx);
-                        }
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
-                            if !tab.connected {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.colored_label(
-                                        if tab.finished {
-                                            Color32::LIGHT_RED
-                                        } else {
-                                            Color32::GRAY
-                                        },
-                                        &tab.status,
-                                    );
-                                });
-                            }
-                            let selected = crate::terminal_view::show(
-                                ui,
-                                tab,
-                                &self.config,
-                                allow_terminal_input
-                                    && self.ai_command.is_none()
-                                    && !self.keys.open
-                                    && !self.keys.hosts_open
-                                    && !self.settings
-                                    && self.rename.is_none()
-                                    && self.editor.is_none()
-                                    && self.folder_editor.is_none(),
-                            );
-                            if let Some(text) = selected {
-                                selection_for_ai = Some((tab.id, text));
-                            }
-                        }
-                    }
-                });
+        if search_keys.3 {
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("session_search")));
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.focus = true;
+            }
         }
         if let Some((tab_id, text)) = selection_for_ai {
             self.add_terminal_selection_to_ai(tab_id, &text);
@@ -5192,201 +6264,6 @@ mod tests {
     }
 
     #[test]
-    fn split_dividers_drag_resize_and_block_terminal_input() {
-        for (layout, start, end) in [
-            (
-                TerminalLayout::Columns,
-                egui::pos2(400.0, 150.0),
-                egui::pos2(510.0, 150.0),
-            ),
-            (
-                TerminalLayout::Rows,
-                egui::pos2(150.0, 300.0),
-                egui::pos2(150.0, 400.0),
-            ),
-            (
-                TerminalLayout::Grid,
-                egui::pos2(400.0, 150.0),
-                egui::pos2(510.0, 150.0),
-            ),
-            (
-                TerminalLayout::Grid,
-                egui::pos2(150.0, 300.0),
-                egui::pos2(150.0, 400.0),
-            ),
-        ] {
-            let ctx = egui::Context::default();
-            let count = if layout == TerminalLayout::Grid { 4 } else { 2 };
-            let mut tabs: Vec<_> = (0..count)
-                .map(|_| App::make_tab(Profile::default()))
-                .collect();
-            for tab in &mut tabs {
-                tab.connected = true;
-            }
-            let mut active = 0;
-            let mut groups = PaneGroups::default();
-            let mut render = |events, allow, tabs: &mut Vec<Tab>| {
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(800.0, 600.0),
-                        )),
-                        events,
-                        focused: true,
-                        ..Default::default()
-                    },
-                    |root| {
-                        egui::CentralPanel::default().show(root, |ui| {
-                            terminal_panes(
-                                ui,
-                                tabs,
-                                &mut active,
-                                &Config::default(),
-                                layout,
-                                &mut groups,
-                                allow,
-                            );
-                        });
-                    },
-                );
-                output.textures_delta.clear();
-            };
-            render(vec![], true, &mut tabs);
-            render(vec![egui::Event::PointerMoved(start)], true, &mut tabs);
-            let before = tabs[0].size;
-            let button = |pos, pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            render(vec![button(start, true)], true, &mut tabs);
-            render(
-                vec![
-                    egui::Event::PointerMoved(end),
-                    egui::Event::Text("blocked".into()),
-                ],
-                true,
-                &mut tabs,
-            );
-            let resized = tabs[0].size;
-            if start.x != end.x {
-                assert!(resized.0 > before.0);
-            } else {
-                assert!(resized.1 > before.1);
-            }
-            assert!(tabs.iter().all(|tab| written(tab).is_empty()));
-            render(vec![button(end, false)], true, &mut tabs);
-            render(vec![], true, &mut tabs);
-            assert_eq!(tabs[0].size, resized);
-            // A dialog disables both divider dragging and terminal input.
-            render(
-                vec![egui::Event::PointerMoved(end), button(end, true)],
-                false,
-                &mut tabs,
-            );
-            render(vec![egui::Event::PointerMoved(start)], false, &mut tabs);
-            assert_eq!(tabs[0].size, resized);
-            render(vec![button(start, false)], false, &mut tabs);
-        }
-    }
-
-    #[test]
-    fn split_panes_route_input_only_to_clicked_session_and_resize() {
-        let ctx = egui::Context::default();
-        let mut tabs = vec![
-            App::make_tab(Profile::default()),
-            App::make_tab(Profile::default()),
-        ];
-        for tab in &mut tabs {
-            tab.connected = true;
-        }
-        let mut active = 0;
-        let mut groups = PaneGroups::default();
-        let mut render = |events, layout, allow, tabs: &mut Vec<Tab>| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 600.0),
-                    )),
-                    events,
-                    focused: true,
-                    ..Default::default()
-                },
-                |root| {
-                    egui::CentralPanel::default().show(root, |ui| {
-                        terminal_panes(
-                            ui,
-                            tabs,
-                            &mut active,
-                            &Config::default(),
-                            layout,
-                            &mut groups,
-                            allow,
-                        );
-                    });
-                },
-            );
-            output.textures_delta.clear();
-        };
-        render(vec![], TerminalLayout::Columns, true, &mut tabs);
-        render(
-            vec![egui::Event::Text("a".into())],
-            TerminalLayout::Columns,
-            true,
-            &mut tabs,
-        );
-        assert_eq!(written(&tabs[0]), b"a");
-        assert!(written(&tabs[1]).is_empty());
-        let before = tabs[0].size;
-        let pos = egui::pos2(600.0, 150.0);
-        render(
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            TerminalLayout::Columns,
-            true,
-            &mut tabs,
-        );
-        render(
-            vec![egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            TerminalLayout::Columns,
-            true,
-            &mut tabs,
-        );
-        render(
-            vec![egui::Event::Text("b".into())],
-            TerminalLayout::Columns,
-            true,
-            &mut tabs,
-        );
-        assert_eq!(written(&tabs[0]), b"a");
-        assert_eq!(written(&tabs[1]), b"b");
-        render(
-            vec![egui::Event::Text("blocked".into())],
-            TerminalLayout::Rows,
-            false,
-            &mut tabs,
-        );
-        assert_eq!(written(&tabs[1]), b"b");
-        assert!(tabs[0].size.0 > before.0);
-        assert!(tabs[0].size.1 < before.1);
-    }
-
-    #[test]
     fn starting_terminal_does_not_wait_on_resize_lock_or_queue_input() {
         let (ctx, mut tab) = setup();
         tab.local = true;
@@ -5754,10 +6631,6 @@ mod tests {
         assert_eq!(persisted.profiles.len(), 2);
         click(&mut app, "完成", left);
         assert!(!app.shortcut_manager);
-        app.tab_action(0, TabAction::ToggleShortcut, &ctx);
-        wait_for_store(&mut app);
-        app.tab_action(0, TabAction::ToggleShortcut, &ctx);
-        wait_for_store(&mut app);
         assert_eq!(app.config.shortcut_profiles, vec![other.id]);
     }
 
@@ -6497,9 +7370,7 @@ mod tab_tests {
         close_tabs(&mut tabs, &mut active, 0, CloseTabs::Current);
         assert_eq!(active, 1);
         assert_eq!(tabs[active].id, selected);
-        close_tabs(&mut tabs, &mut active, 1, CloseTabs::Right);
-        assert_eq!(tabs.len(), 2);
-        assert_eq!(tabs[active].id, selected);
+        assert_eq!(tabs.len(), 3);
     }
     #[test]
     fn connecting_closes_only_startup_local_tab() {
@@ -6545,6 +7416,96 @@ mod tab_tests {
         assert!(tabs.iter().any(|tab| tab.id == selected));
         assert!(tabs.iter().any(|tab| tab.connected));
         assert!(tabs.iter().any(|tab| tab.local));
+    }
+
+    #[test]
+    fn dock_tab_bar_overflow_scrolls_and_keeps_active_tab_visible() {
+        use eframe::App as _;
+        let root =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tab-overflow-tests");
+        std::fs::create_dir_all(&root).unwrap();
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+
+        // Add many tabs with long names matching real-world host titles
+        app.tabs.clear();
+        for i in 0..8 {
+            let mut profile = Profile::default();
+            profile.name = format!("online-new-k8s-20220920 ----172.18.122.22{i}");
+            let mut tab = App::make_tab(profile);
+            tab.title = format!("online-new-k8s-20220920 ----172.18.122.22{i}");
+            app.tabs.push(tab);
+        }
+        app.active = 0;
+
+        let render = |app: &mut App| {
+            let mut frame = eframe::Frame::_new_kittest();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ctx| app.ui(ctx, &mut frame));
+            output.textures_delta.clear();
+            output
+        };
+
+        // Render initial frames so layout & overflow state settle
+        for _ in 0..3 {
+            render(&mut app);
+        }
+        let leaf_id = *app
+            .dock_tab_overflow
+            .keys()
+            .next()
+            .expect("terminal leaf should track overflow state");
+        assert!(
+            app.dock_tab_overflow.get(&leaf_id).copied().unwrap_or(false),
+            "8 long tabs in an 800px window must trigger tab bar overflow"
+        );
+        assert!(
+            app.dock_tab_scroll.get(&leaf_id).copied().unwrap_or(0.0) <= 1.0,
+            "initial active tab 0 should keep scroll offset at 0"
+        );
+
+        // Activate the last tab and verify the tab strip auto-scrolls to reveal it
+        app.active = 7;
+        for _ in 0..3 {
+            render(&mut app);
+        }
+        let scrolled_offset = app.dock_tab_scroll.get(&leaf_id).copied().unwrap_or(0.0);
+        assert!(
+            scrolled_offset > 100.0,
+            "activating the 8th tab must scroll the tab strip right (got offset {scrolled_offset})"
+        );
+
+        // Switch back to the first tab and verify it scrolls back to the start
+        app.active = 0;
+        for _ in 0..3 {
+            render(&mut app);
+        }
+        let back_offset = app.dock_tab_scroll.get(&leaf_id).copied().unwrap_or(999.0);
+        assert!(
+            back_offset <= 1.0,
+            "switching back to tab 0 must scroll back to the left (got offset {back_offset})"
+        );
     }
 }
 fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {

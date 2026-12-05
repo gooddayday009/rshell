@@ -1,16 +1,27 @@
 ﻿[CmdletBinding()]
-param([switch]$Package, [switch]$WithAgent, [string]$TargetDirectory = 'target')
+param(
+    [switch]$Package,
+    [switch]$WithAgent,
+    [switch]$DebugBuild,
+    [switch]$NoZip,
+    [string]$TargetDirectory = 'target'
+)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
 try {
     $buildDirectory = if ([System.IO.Path]::IsPathRooted($TargetDirectory)) { $TargetDirectory } else { Join-Path $projectRoot $TargetDirectory }
-    & cargo build --locked --release -p rshell --bins --target-dir $buildDirectory
-    if ($LASTEXITCODE -ne 0) { throw "Release build failed (exit $LASTEXITCODE)" }
-    if ($WithAgent) { & (Join-Path $PSScriptRoot 'build-agent-sdk.ps1') -OutputDirectory (Join-Path $buildDirectory 'release') }
-    $executable = Join-Path $buildDirectory 'release\rshell.exe'
-    $cliExecutable = Join-Path $buildDirectory 'release\rshell-cli.exe'
-    $shellExecutable = Join-Path $buildDirectory 'release\rshell-shell.exe'
+    $profileName = if ($DebugBuild) { 'debug' } else { 'release' }
+    $cargoArgs = @('build', '--locked')
+    if (-not $DebugBuild) { $cargoArgs += '--release' }
+    $cargoArgs += @('-p', 'rshell', '--bins', '--target-dir', $buildDirectory)
+    & cargo @cargoArgs
+    if ($LASTEXITCODE -ne 0) { throw "$profileName build failed (exit $LASTEXITCODE)" }
+    $profileDirectory = Join-Path $buildDirectory $profileName
+    if ($WithAgent) { & (Join-Path $PSScriptRoot 'build-agent-sdk.ps1') -OutputDirectory $profileDirectory }
+    $executable = Join-Path $profileDirectory 'rshell.exe'
+    $cliExecutable = Join-Path $profileDirectory 'rshell-cli.exe'
+    $shellExecutable = Join-Path $profileDirectory 'rshell-shell.exe'
     foreach ($required in @($executable, $cliExecutable, $shellExecutable)) {
         if (-not (Test-Path -LiteralPath $required)) { throw "Required executable missing: $required" }
     }
@@ -20,7 +31,11 @@ try {
     if ($Package) {
         $distDirectory = Join-Path $projectRoot 'dist'
         $version = [regex]::Match((Get-Content 'Cargo.toml' -Raw), '(?ms)^\[workspace\.package\]\s*.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
-        $flavor = if ($WithAgent) { 'full' } else { 'portable' }
+        $flavor = if ($DebugBuild) {
+            if ($WithAgent) { 'debug-full' } else { 'debug' }
+        } else {
+            if ($WithAgent) { 'full' } else { 'portable' }
+        }
         $bundleName = "RShell-$version-windows-x64-$flavor"
         $bundleDirectory = Join-Path $distDirectory $bundleName
         $zipPath = Join-Path $distDirectory ($bundleName + '.zip')
@@ -34,7 +49,7 @@ try {
         Copy-Item -LiteralPath $executable -Destination $bundleDirectory
         Copy-Item -LiteralPath $cliExecutable -Destination $bundleDirectory
         Copy-Item -LiteralPath $shellExecutable -Destination $bundleDirectory
-        if ($WithAgent) { Copy-Item -LiteralPath (Join-Path $buildDirectory 'release\agent-sdk') -Destination $bundleDirectory -Recurse }
+        if ($WithAgent) { Copy-Item -LiteralPath (Join-Path $profileDirectory 'agent-sdk') -Destination $bundleDirectory -Recurse }
         Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $bundleDirectory
         Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $bundleDirectory
         $planDocument = Join-Path $projectRoot 'Rust重写Xshell工具方案.md'
@@ -49,10 +64,13 @@ try {
         Copy-Item -LiteralPath (Join-Path $projectRoot 'crates\rshell-app\assets\fonts\LICENSE.txt') -Destination (Join-Path $bundleDirectory 'licenses\Geist-OFL.txt')
         Copy-Item -LiteralPath (Join-Path $projectRoot 'crates\rshell-app\assets\lucide\LICENSE') -Destination (Join-Path $bundleDirectory 'licenses\Lucide.txt')
         Copy-Item -LiteralPath (Join-Path $projectRoot 'crates\rshell-app\assets\licenses\rubash-MIT.txt') -Destination (Join-Path $bundleDirectory 'licenses\rubash-MIT.txt')
-        $zipPath = Join-Path $distDirectory ($bundleName + '.zip')
-        Compress-Archive -LiteralPath $bundleDirectory -DestinationPath $zipPath -Force
-        $hash = Get-FileHash -LiteralPath $zipPath -Algorithm SHA256
-        "$($hash.Hash)  $([System.IO.Path]::GetFileName($zipPath))" | Set-Content -LiteralPath $checksumPath -Encoding ascii
-        Write-Host "Portable test package: $zipPath"
+        if ($DebugBuild -or $NoZip) {
+            Write-Host "Portable directory: $bundleDirectory"
+        } else {
+            Compress-Archive -LiteralPath $bundleDirectory -DestinationPath $zipPath -Force
+            $hash = Get-FileHash -LiteralPath $zipPath -Algorithm SHA256
+            "$($hash.Hash)  $([System.IO.Path]::GetFileName($zipPath))" | Set-Content -LiteralPath $checksumPath -Encoding ascii
+            Write-Host "Portable test package: $zipPath"
+        }
     }
 } finally { Pop-Location }
