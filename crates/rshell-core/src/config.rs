@@ -1351,9 +1351,10 @@ mod tests {
 
     #[test]
     fn chrome_visibility_defaults_window_controls_and_header_flags() {
-        let legacy: ChromeVisibility =
-            serde_json::from_str(r#"{"menu":false,"toolbar":false,"address":false,"shortcuts":true}"#)
-                .unwrap();
+        let legacy: ChromeVisibility = serde_json::from_str(
+            r#"{"menu":false,"toolbar":false,"address":false,"shortcuts":true}"#,
+        )
+        .unwrap();
         assert!(legacy.window_controls);
         assert!(legacy.has_top_row());
         assert!(legacy.has_top_header());

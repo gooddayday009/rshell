@@ -1311,7 +1311,9 @@ impl App {
                     settings_view::dialog_style(ui, self.config.ui_font_size);
                     ui.set_width(400.0);
                     ui.heading(tr("退出 JumpServer 登录？"));
-                    ui.label(tr("此操作会清除本机保存的登录状态和密码。已连接的终端可继续使用。"));
+                    ui.label(tr(
+                        "此操作会清除本机保存的登录状态和密码。已连接的终端可继续使用。",
+                    ));
                     ui.separator();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let danger = egui::Button::new(
@@ -1432,7 +1434,11 @@ impl App {
                             state.mfa_focus = false;
                         }
                         enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let reveal_label = if state.mfa_reveal { tr("隐藏") } else { tr("显示") };
+                        let reveal_label = if state.mfa_reveal {
+                            tr("隐藏")
+                        } else {
+                            tr("显示")
+                        };
                         if ui
                             .add_sized([52.0, 32.0], egui::Button::new(reveal_label))
                             .clicked()

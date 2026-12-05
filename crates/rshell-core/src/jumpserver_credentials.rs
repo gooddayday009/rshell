@@ -99,10 +99,9 @@ pub fn write(id: Uuid, token: &str) -> Result<()> {
     write_target(target(id), token)
 }
 
-fn seal_credential_parts(
-    identity: &[u8],
-    token: &str,
-) -> Result<(Vec<u8>, Vec<(Vec<u16>, Vec<u8>)>)> {
+type SealedCredentialParts = (Vec<u8>, Vec<(Vec<u16>, Vec<u8>)>);
+
+fn seal_credential_parts(identity: &[u8], token: &str) -> Result<SealedCredentialParts> {
     ensure!(
         !token.is_empty() && token.len() <= BLOB_LIMIT,
         "JumpServer 凭据超过 Windows 凭据容量限制"

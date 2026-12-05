@@ -669,7 +669,7 @@ impl App {
                         for (palette, label, preview) in crate::ui_appearance::PALETTES {
                             ui.horizontal(|ui| {
                                 ui.colored_label(crate::ui_appearance::color(*preview), "●");
-                                if ui.selectable_label(self.config.ui_palette == *palette, tr(*label)).clicked() {
+                                if ui.selectable_label(self.config.ui_palette == *palette, tr(label)).clicked() {
                                     self.submit(Action::UiAppearance { font: None, font_size: None, zoom: None, palette: Some(*palette), custom_colors: None }, Pending::Update);
                                 }
                             });
@@ -893,7 +893,9 @@ impl App {
 
     fn draw_shortcut_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr("快捷键"));
-        ui.weak(tr("点击键位后按新组合键。需要 Ctrl 或 Alt；Esc 取消录入。修改后自动保存。"));
+        ui.weak(tr(
+            "点击键位后按新组合键。需要 Ctrl 或 Alt；Esc 取消录入。修改后自动保存。",
+        ));
         ui.add_space(12.0);
         let names = [
             "新建默认 Shell",
@@ -910,7 +912,7 @@ impl App {
         let bindings = shortcuts.bindings();
         for (index, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.add_sized([220.0, 32.0], egui::Label::new(tr(*name)));
+                ui.add_sized([220.0, 32.0], egui::Label::new(tr(name)));
                 let binding = bindings[index];
                 let label = if self.shortcut_capture == Some(index) {
                     tr("请按快捷键…").into()
@@ -965,8 +967,7 @@ impl App {
                         && !modifiers.shift
                         && matches!(key, egui::Key::C | egui::Key::V | egui::Key::X)
                     {
-                        self.message =
-                            tr("Ctrl+C、Ctrl+V、Ctrl+X 已由终端输入和剪贴板保留").into();
+                        self.message = tr("Ctrl+C、Ctrl+V、Ctrl+X 已由终端输入和剪贴板保留").into();
                     } else if shortcuts.valid() {
                         if self.submit(Action::Shortcuts(shortcuts), Pending::Update) {
                             self.shortcut_capture = None;
@@ -1059,7 +1060,10 @@ impl App {
             });
         }
         ui.checkbox(&mut options.confirm_exit, tr("退出 RShell 时确认断开连接"));
-        ui.checkbox(&mut options.confirm_disconnect, tr("会话终止时确认断开连接"));
+        ui.checkbox(
+            &mut options.confirm_disconnect,
+            tr("会话终止时确认断开连接"),
+        );
         ui.checkbox(
             &mut options.clear_scrollback_on_close,
             tr("清除滚动缓冲区，当连接关闭"),
@@ -1068,12 +1072,16 @@ impl App {
             &mut options.auto_save_session,
             tr("自动将更改保存到当前会话文件"),
         );
-        ui.weak(tr("自动保存适用于已保存会话的“连接”操作；凭据变更仍需显式保存。"));
+        ui.weak(tr(
+            "自动保存适用于已保存会话的“连接”操作；凭据变更仍需显式保存。",
+        ));
         ui.checkbox(
             &mut options.remember_secret_by_default,
             tr("新建 SSH 会话默认记住密码 / 口令"),
         );
-        ui.weak(tr("只影响之后新建的 SSH 会话；保存会话时仍可单独取消勾选。"));
+        ui.weak(tr(
+            "只影响之后新建的 SSH 会话；保存会话时仍可单独取消勾选。",
+        ));
         use rshell_core::store::SessionOption;
         for (field, before, after) in [
             (
@@ -1187,7 +1195,9 @@ impl App {
                             .desired_width(180.0),
                     );
                 });
-                ui.label(tr("按 UTF-8 原样发送到远端终端，内容会明文保存，请勿填写秘密。"));
+                ui.label(tr(
+                    "按 UTF-8 原样发送到远端终端，内容会明文保存，请勿填写秘密。",
+                ));
             });
             ui.checkbox(&mut settings.tcp_enabled, tr("启用 TCP 保持活动"));
         });
