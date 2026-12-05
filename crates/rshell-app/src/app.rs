@@ -4491,15 +4491,46 @@ impl eframe::App for App {
         self.draw_updates(&ctx);
         if self.about_open {
             egui::Modal::new(egui::Id::unique("about_rshell")).show(&ctx, |ui| {
-                ui.set_max_width(360.0);
-                ui.heading("关于 RShell");
-                ui.label("RShell · 原生 Rust 终端");
-                ui.label(concat!("软件版本：", env!("CARGO_PKG_VERSION")));
-                ui.separator();
-                ui.label("地址栏输入主机或已保存会话名称，Enter 打开连接设置。");
-                if ui.button("关闭").clicked() {
-                    self.about_open = false;
-                }
+                settings_view::dialog_style(ui, self.config.ui_font_size);
+                ui.set_width((ctx.content_rect().width() - 64.0).clamp(300.0, 440.0));
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    ui.heading("RShell");
+                    ui.label(egui::RichText::new("原生 Rust 终端与 SSH 客户端").weak());
+                    ui.add_space(12.0);
+                    egui::Frame::group(ui.style())
+                        .fill(ui.visuals().faint_bg_color)
+                        .corner_radius(8.0)
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(crate::composer_icons::image(
+                                    crate::composer_icons::Icon::Help,
+                                    ui.visuals().strong_text_color(),
+                                ));
+                                ui.vertical(|ui| {
+                                    ui.strong("当前版本");
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "v{}",
+                                            env!("CARGO_PKG_VERSION")
+                                        ))
+                                        .monospace()
+                                        .strong(),
+                                    );
+                                });
+                            });
+                        });
+                    ui.add_space(12.0);
+                    ui.label("地址栏输入主机或已保存会话名称，按 Enter 打开连接设置。");
+                    ui.add_space(8.0);
+                    if ui
+                        .add_sized([96.0, 30.0], egui::Button::new("关闭"))
+                        .clicked()
+                    {
+                        self.about_open = false;
+                    }
+                });
             });
         }
         self.host_editor(&ctx);
