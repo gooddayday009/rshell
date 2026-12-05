@@ -2991,24 +2991,43 @@ impl App {
                                             );
                                         });
                                         ui.end_row();
+                                        let selected_managed_key = if editor.profile.auth
+                                            == AuthMethod::PrivateKey
+                                        {
+                                            self.keys.items.iter().find(|item| {
+                                                item.path.to_string_lossy()
+                                                    == editor.profile.key_path
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        let selected_key_encrypted = selected_managed_key
+                                            .is_some_and(|item| item.encrypted);
                                         if editor.profile.auth == AuthMethod::PrivateKey {
                                             ui.label("用户密钥");
                                             ui.horizontal(|ui| {
                                                 egui::ComboBox::from_id_salt("session_user_key")
                                                     .width(280.0)
-                                                    .selected_text(self.keys.items.iter()
-                                                        .find(|item| item.path.to_string_lossy() == editor.profile.key_path)
-                                                        .map(|item| item.name.as_str()).unwrap_or("选择已生成 / 导入的密钥"))
+                                                    .selected_text(
+                                                        selected_managed_key
+                                                            .map(|item| item.name.as_str())
+                                                            .unwrap_or("选择已生成 / 导入的密钥"),
+                                                    )
                                                     .show_ui(ui, |ui| {
                                                         for item in &self.keys.items {
                                                             let path = item.path.to_string_lossy().into_owned();
-                                                            if ui.selectable_label(editor.profile.key_path == path,
-                                                                format!("{} · {}", item.name, item.algorithm))
+                                                            let label = if item.encrypted {
+                                                                format!("{} · {}（有密码）", item.name, item.algorithm)
+                                                            } else {
+                                                                format!("{} · {}", item.name, item.algorithm)
+                                                            };
+                                                            if ui.selectable_label(editor.profile.key_path == path, label)
                                                                 .on_hover_text(&item.fingerprint).clicked() {
                                                                 editor.profile.key_path = path;
                                                                 editor.secret.zeroize();
                                                                 editor.loaded_identity = None;
                                                                 editor.profile.remember_secret = false;
+                                                                editor.focus_secret = item.encrypted;
                                                             }
                                                         }
                                                         if self.keys.items.is_empty() { ui.weak("暂无密钥，请先在用户密钥管理器生成或导入"); }
@@ -3018,7 +3037,13 @@ impl App {
                                             ui.end_row();
                                             ui.label("");
                                             ui.vertical(|ui| {
-                                                ui.weak("托管密钥由当前系统用户解密，无需填写私钥口令");
+                                                ui.weak(if selected_key_encrypted {
+                                                    "该托管密钥已设置密码，连接时需填写私钥口令（可勾选下方记住）"
+                                                } else if selected_managed_key.is_some() {
+                                                    "该托管密钥未设置密码，私钥口令可留空"
+                                                } else {
+                                                    "托管密钥与外部私钥均支持口令保护；未加密的私钥口令可留空"
+                                                });
                                                 if self.keys.task.is_some() { ui.label("正在加载用户密钥…"); }
                                                 else if self.keys.notice != "操作完成" && !self.keys.notice.is_empty() { ui.label(&self.keys.notice); }
                                             });
@@ -3068,6 +3093,8 @@ impl App {
                                                             == AuthMethod::Password
                                                         {
                                                             "输入登录密码"
+                                                        } else if selected_key_encrypted {
+                                                            "请输入私钥口令"
                                                         } else {
                                                             "未加密的私钥可留空"
                                                         },
@@ -3156,6 +3183,20 @@ impl App {
         }
         if let Err(error) = editor.profile.validate() {
             self.message = error.to_string();
+            return;
+        }
+        if (action == 2 || action == 3)
+            && editor.profile.protocol == Protocol::Ssh
+            && editor.profile.auth == AuthMethod::PrivateKey
+            && editor.secret.is_empty()
+            && self.keys.items.iter().any(|item| {
+                item.encrypted && item.path.to_string_lossy() == editor.profile.key_path
+            })
+        {
+            self.message = "该密钥已设置密码，请先输入私钥口令".into();
+            if let Some(editor) = self.editor.as_mut() {
+                editor.focus_secret = true;
+            }
             return;
         }
         let mut editor = self.editor.take().unwrap();

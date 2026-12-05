@@ -24,11 +24,18 @@ pub(super) struct KeyManager {
     rsa: bool,
     bits: usize,
     password: Zeroizing<String>,
+    password_confirm: Zeroizing<String>,
+    keep_import_password: bool,
+    export_current_password: Zeroizing<String>,
     export_password: Zeroizing<String>,
+    current_password: Zeroizing<String>,
+    new_password: Zeroizing<String>,
+    new_password_confirm: Zeroizing<String>,
     pub(super) notice: String,
     create_open: bool,
     create_mode: CreateKeyMode,
     export_private: bool,
+    change_password: bool,
     delete: bool,
     properties: bool,
 }
@@ -75,7 +82,12 @@ impl App {
                                 self.keys.selected = None;
                                 self.keys.properties = false;
                                 self.keys.export_private = false;
+                                self.keys.export_current_password.zeroize();
                                 self.keys.export_password.zeroize();
+                                self.keys.change_password = false;
+                                self.keys.current_password.zeroize();
+                                self.keys.new_password.zeroize();
+                                self.keys.new_password_confirm.zeroize();
                                 self.keys.delete = false;
                             }
                             self.keys.items = items;
@@ -95,17 +107,30 @@ impl App {
             self.keys.open = true;
             if !self.keys.loaded {
                 self.keys.items = [
-                    ("work-ed25519", "ssh-ed25519", 256, "SHA256:demo-work-key"),
-                    ("backup-rsa", "ssh-rsa", 3072, "SHA256:demo-backup-key"),
+                    (
+                        "work-ed25519",
+                        "ssh-ed25519",
+                        256,
+                        "SHA256:demo-work-key",
+                        true,
+                    ),
+                    (
+                        "backup-rsa",
+                        "ssh-rsa",
+                        3072,
+                        "SHA256:demo-backup-key",
+                        false,
+                    ),
                 ]
                 .into_iter()
-                .map(|(name, algorithm, bits, fingerprint)| KeyInfo {
+                .map(|(name, algorithm, bits, fingerprint, encrypted)| KeyInfo {
                     path: PathBuf::from(format!("demo/{name}.rkey")),
                     name: name.into(),
                     algorithm: algorithm.into(),
                     bits,
                     fingerprint: fingerprint.into(),
                     public_key: String::new(),
+                    encrypted,
                 })
                 .collect();
                 self.keys.loaded = true;
@@ -174,6 +199,8 @@ impl App {
                                 self.keys.create_open = true;
                                 self.keys.create_mode = CreateKeyMode::Generate;
                                 self.keys.password.zeroize();
+                                self.keys.password_confirm.zeroize();
+                                self.keys.keep_import_password = true;
                             }
                             if ui.button("刷新").clicked() {
                                 self.refresh_user_keys(ctx.clone());
@@ -188,10 +215,11 @@ impl App {
                     .striped(true)
                     .sense(egui::Sense::click())
                     .column(
-                        egui_extras::Column::initial((width * 0.26).clamp(120.0, 208.0)).clip(true),
+                        egui_extras::Column::initial((width * 0.24).clamp(112.0, 196.0)).clip(true),
                     )
-                    .column(egui_extras::Column::initial(108.0).clip(true))
-                    .column(egui_extras::Column::exact(84.0))
+                    .column(egui_extras::Column::initial(104.0).clip(true))
+                    .column(egui_extras::Column::exact(74.0))
+                    .column(egui_extras::Column::exact(68.0))
                     .column(egui_extras::Column::remainder().at_least(80.0).clip(true))
                     .min_scrolled_height(0.0)
                     .max_scroll_height(260.0)
@@ -204,6 +232,9 @@ impl App {
                         });
                         row.col(|ui| {
                             ui.strong("长度（位）");
+                        });
+                        row.col(|ui| {
+                            ui.strong("口令");
                         });
                         row.col(|ui| {
                             ui.strong("SHA-256 指纹");
@@ -236,6 +267,16 @@ impl App {
                                 });
                                 row.col(|ui| {
                                     ui.add(
+                                        egui::Label::new(if item.encrypted {
+                                            "已加密"
+                                        } else {
+                                            "无"
+                                        })
+                                        .selectable(false),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.add(
                                         egui::Label::new(
                                             RichText::new(&item.fingerprint).monospace(),
                                         )
@@ -248,7 +289,12 @@ impl App {
                                     self.keys.selected = Some(item.path.clone());
                                     self.keys.delete = false;
                                     self.keys.export_private = false;
+                                    self.keys.export_current_password.zeroize();
                                     self.keys.export_password.zeroize();
+                                    self.keys.change_password = false;
+                                    self.keys.current_password.zeroize();
+                                    self.keys.new_password.zeroize();
+                                    self.keys.new_password_confirm.zeroize();
                                     self.keys.properties = false;
                                 }
                             });
@@ -307,7 +353,22 @@ impl App {
                             .clicked()
                         {
                             self.keys.export_private = true;
+                            self.keys.export_current_password.zeroize();
                             self.keys.export_password.zeroize();
+                        }
+                        let pass_label = if selected.as_ref().is_some_and(|item| item.encrypted) {
+                            "修改密码…"
+                        } else {
+                            "设置密码…"
+                        };
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new(pass_label))
+                            .clicked()
+                        {
+                            self.keys.change_password = true;
+                            self.keys.current_password.zeroize();
+                            self.keys.new_password.zeroize();
+                            self.keys.new_password_confirm.zeroize();
                         }
                         ui.add_enabled_ui(has_selection, |ui| {
                             ui.menu_button("用于 SSH 会话…", |ui| {
@@ -325,12 +386,13 @@ impl App {
                                             editor.profile.key_path =
                                                 item.path.to_string_lossy().into_owned();
                                             editor.profile.remember_secret = false;
+                                            editor.focus_secret = item.encrypted;
                                             self.editor = Some(editor);
                                             self.keys.open = false;
                                             ui.close();
                                         }
                                     }
-                                    ui.weak("选择后在会话属性中检查并保存；托管密钥无需填写口令。");
+                                    ui.weak("选择后在会话属性中检查并保存；如密钥已设密码，请填写私钥口令。");
                                 }
                             });
                         });
@@ -351,6 +413,14 @@ impl App {
                     {
                         ui.group(|ui| {
                             ui.label(format!("名称 / 注释：{}", item.name));
+                            ui.label(format!(
+                                "口令保护：{}",
+                                if item.encrypted {
+                                    "已设置密码（使用时需输入口令）"
+                                } else {
+                                    "未设置"
+                                }
+                            ));
                             ui.monospace(&item.fingerprint);
                             ui.label(item.path.display().to_string());
                             ui.add(egui::Label::new(&item.public_key).wrap());
@@ -366,6 +436,9 @@ impl App {
         }
         if self.keys.export_private {
             self.draw_export_private_modal(ctx);
+        }
+        if self.keys.change_password {
+            self.draw_change_password_modal(ctx);
         }
         if self.keys.delete {
             let selected = self
@@ -410,9 +483,15 @@ impl App {
         if !self.keys.open {
             self.keys.create_open = false;
             self.keys.export_private = false;
+            self.keys.change_password = false;
             self.keys.delete = false;
             self.keys.password.zeroize();
+            self.keys.password_confirm.zeroize();
+            self.keys.export_current_password.zeroize();
             self.keys.export_password.zeroize();
+            self.keys.current_password.zeroize();
+            self.keys.new_password.zeroize();
+            self.keys.new_password_confirm.zeroize();
         }
     }
 
@@ -475,8 +554,30 @@ impl App {
                                 }
                             });
                             ui.end_row();
+                            ui.label("密钥密码");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut *self.keys.password)
+                                    .password(true)
+                                    .hint_text("可选：留空表示不设置密码")
+                                    .desired_width(290.0),
+                            );
+                            ui.end_row();
+                            ui.label("确认密码");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut *self.keys.password_confirm)
+                                    .password(true)
+                                    .hint_text("再次输入密钥密码")
+                                    .desired_width(290.0),
+                            );
+                            ui.end_row();
                         });
-                    ui.weak("生成后私钥将由当前系统用户加密保存，名称同时用作公钥注释。");
+                    let password_mismatch =
+                        *self.keys.password != *self.keys.password_confirm;
+                    if password_mismatch {
+                        ui.colored_label(ui.visuals().error_fg_color, "两次输入的密码不一致");
+                    } else {
+                        ui.weak("生成后私钥将由当前系统用户加密保存；如设置了密钥密码，使用时还需输入该口令。");
+                    }
                     ui.separator();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let primary = egui::Button::new(
@@ -485,7 +586,10 @@ impl App {
                                 .color(ui.visuals().selection.stroke.color),
                         )
                         .fill(ui.visuals().selection.bg_fill);
-                        if ui.add_enabled(idle && name_ready, primary).clicked() {
+                        if ui
+                            .add_enabled(idle && name_ready && !password_mismatch, primary)
+                            .clicked()
+                        {
                             submit_generate = true;
                         }
                         if ui.button("取消").clicked() {
@@ -514,6 +618,12 @@ impl App {
                             );
                             ui.end_row();
                         });
+                    if !self.keys.password.is_empty() {
+                        ui.checkbox(
+                            &mut self.keys.keep_import_password,
+                            "导入后保留该口令（使用该密钥时需输入口令）",
+                        );
+                    }
                     ui.weak("支持 OpenSSH / PEM 格式私钥，导入后将由当前系统用户加密保存。");
                     ui.separator();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -536,36 +646,151 @@ impl App {
         if submit_generate {
             let name = std::mem::take(&mut self.keys.name);
             let bits = self.keys.rsa.then_some(self.keys.bits);
+            let password = std::mem::take(&mut self.keys.password);
+            self.keys.password_confirm.zeroize();
             self.keys.create_open = false;
-            self.keys.password.zeroize();
             self.key_task(ctx.clone(), move |dir| {
-                user_keys::save(&dir, &user_keys::generate(&name, bits)?, &name)?;
+                let save_pass = (!password.is_empty()).then_some(password.as_str());
+                user_keys::save_with_password(
+                    &dir,
+                    &user_keys::generate(&name, bits)?,
+                    &name,
+                    save_pass,
+                )?;
                 Ok(())
             });
         } else if submit_import {
             let name = std::mem::take(&mut self.keys.name);
             let password = std::mem::take(&mut self.keys.password);
+            let keep_password = self.keys.keep_import_password;
+            self.keys.password_confirm.zeroize();
             self.keys.create_open = false;
             self.key_task(ctx.clone(), move |dir| {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("导入 SSH 私钥")
                     .pick_file()
                 {
-                    let key = user_keys::load(
-                        path,
-                        if password.is_empty() {
-                            None
-                        } else {
-                            Some(password.as_str())
-                        },
-                    )?;
-                    user_keys::save(&dir, &key, &name)?;
+                    let pass = (!password.is_empty()).then_some(password.as_str());
+                    let key = user_keys::load(path, pass)?;
+                    let save_pass = if keep_password { pass } else { None };
+                    user_keys::save_with_password(&dir, &key, &name, save_pass)?;
                 }
                 Ok(())
             });
         } else if close || response.should_close() {
             self.keys.create_open = false;
             self.keys.password.zeroize();
+            self.keys.password_confirm.zeroize();
+        }
+    }
+
+    fn draw_change_password_modal(&mut self, ctx: &egui::Context) {
+        let selected = self
+            .keys
+            .items
+            .iter()
+            .find(|item| Some(&item.path) == self.keys.selected.as_ref())
+            .cloned();
+        let Some(item) = selected else {
+            self.keys.change_password = false;
+            self.keys.current_password.zeroize();
+            self.keys.new_password.zeroize();
+            self.keys.new_password_confirm.zeroize();
+            return;
+        };
+        let idle = self.keys.task.is_none();
+        let mut close = false;
+        let mut submit = false;
+        let response = egui::Modal::new(egui::Id::unique("change_key_password")).show(ctx, |ui| {
+            settings_view::dialog_style(ui, self.config.ui_font_size);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            ui.set_width(420.0);
+            ui.heading(if item.encrypted {
+                "修改密钥密码"
+            } else {
+                "设置密钥密码"
+            });
+            ui.label(format!("密钥：{}（{}）", item.name, item.algorithm));
+            egui::Grid::new("change_key_password_fields")
+                .num_columns(2)
+                .spacing([14.0, 8.0])
+                .show(ui, |ui| {
+                    if item.encrypted {
+                        ui.label("当前密码");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut *self.keys.current_password)
+                                .password(true)
+                                .hint_text("必填：输入当前密钥密码")
+                                .desired_width(270.0),
+                        );
+                        ui.end_row();
+                    }
+                    ui.label("新密码");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut *self.keys.new_password)
+                            .password(true)
+                            .hint_text(if item.encrypted {
+                                "留空可移除密钥密码"
+                            } else {
+                                "输入新的密钥密码"
+                            })
+                            .desired_width(270.0),
+                    );
+                    ui.end_row();
+                    ui.label("确认新密码");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut *self.keys.new_password_confirm)
+                            .password(true)
+                            .hint_text("再次输入新密码")
+                            .desired_width(270.0),
+                    );
+                    ui.end_row();
+                });
+            let mismatch = *self.keys.new_password != *self.keys.new_password_confirm;
+            let ready = (!item.encrypted || !self.keys.current_password.is_empty())
+                && (item.encrypted || !self.keys.new_password.is_empty())
+                && !mismatch;
+            if mismatch {
+                ui.colored_label(ui.visuals().error_fg_color, "两次输入的新密码不一致");
+            } else if item.encrypted {
+                ui.weak("留空新密码将移除密钥口令，保留当前系统用户加密保护。");
+            } else {
+                ui.weak("设置后，使用该密钥连接 SSH 或导出私钥时都需要输入该密码。");
+            }
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let primary = egui::Button::new(
+                    RichText::new("保存")
+                        .strong()
+                        .color(ui.visuals().selection.stroke.color),
+                )
+                .fill(ui.visuals().selection.bg_fill);
+                if ui.add_enabled(idle && ready, primary).clicked() {
+                    submit = true;
+                }
+                if ui.button("取消").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if submit {
+            let path = item.path;
+            let current = std::mem::take(&mut self.keys.current_password);
+            let new_pass = std::mem::take(&mut self.keys.new_password);
+            self.keys.new_password_confirm.zeroize();
+            self.keys.change_password = false;
+            self.key_task(ctx.clone(), move |_| {
+                user_keys::change_password(
+                    &path,
+                    (!current.is_empty()).then_some(current.as_str()),
+                    (!new_pass.is_empty()).then_some(new_pass.as_str()),
+                )
+            });
+        } else if close || response.should_close() {
+            self.keys.change_password = false;
+            self.keys.current_password.zeroize();
+            self.keys.new_password.zeroize();
+            self.keys.new_password_confirm.zeroize();
         }
     }
 
@@ -578,6 +803,7 @@ impl App {
             .cloned();
         let Some(item) = selected else {
             self.keys.export_private = false;
+            self.keys.export_current_password.zeroize();
             self.keys.export_password.zeroize();
             return;
         };
@@ -594,7 +820,17 @@ impl App {
                 .num_columns(2)
                 .spacing([14.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("保护口令");
+                    if item.encrypted {
+                        ui.label("当前密钥密码");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut *self.keys.export_current_password)
+                                .password(true)
+                                .hint_text("必填：用于解密当前托管密钥")
+                                .desired_width(270.0),
+                        );
+                        ui.end_row();
+                    }
+                    ui.label("导出保护口令");
                     ui.add(
                         egui::TextEdit::singleline(&mut *self.keys.export_password)
                             .password(true)
@@ -612,10 +848,9 @@ impl App {
                         .color(ui.visuals().selection.stroke.color),
                 )
                 .fill(ui.visuals().selection.bg_fill);
-                if ui
-                    .add_enabled(idle && !self.keys.export_password.is_empty(), primary)
-                    .clicked()
-                {
+                let ready = !self.keys.export_password.is_empty()
+                    && (!item.encrypted || !self.keys.export_current_password.is_empty());
+                if ui.add_enabled(idle && ready, primary).clicked() {
                     submit_export = true;
                 }
                 if ui.button("取消").clicked() {
@@ -625,6 +860,7 @@ impl App {
         });
         if submit_export {
             let source = item.path;
+            let current = std::mem::take(&mut self.keys.export_current_password);
             let password = std::mem::take(&mut self.keys.export_password);
             self.keys.export_private = false;
             self.key_task(ctx.clone(), move |_| {
@@ -632,12 +868,18 @@ impl App {
                     .set_file_name("id_rshell")
                     .save_file()
                 {
-                    user_keys::export_private(&source, &path, password.as_str())?;
+                    user_keys::export_private(
+                        &source,
+                        &path,
+                        (!current.is_empty()).then_some(current.as_str()),
+                        password.as_str(),
+                    )?;
                 }
                 Ok(())
             });
         } else if close || response.should_close() {
             self.keys.export_private = false;
+            self.keys.export_current_password.zeroize();
             self.keys.export_password.zeroize();
         }
     }
@@ -891,6 +1133,7 @@ mod tests {
             bits: 256,
             fingerprint: "SHA256:test".into(),
             public_key: String::new(),
+            encrypted: false,
         }];
         app.keys.loaded = true;
         app.keys.open = true;
@@ -931,6 +1174,7 @@ mod tests {
             bits: 256,
             fingerprint: "SHA256:test".into(),
             public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test-key".into(),
+            encrypted: false,
         }];
         app.keys.loaded = true;
         app.keys.open = true;
@@ -964,5 +1208,67 @@ mod tests {
         click(&mut app, &ctx, "取消");
         assert!(!app.keys.export_private);
         assert!(app.keys.export_password.is_empty());
+
+        // Clicking "设置密码…" opens the password modal and clears fields on cancel.
+        click(&mut app, &ctx, "设置密码…");
+        assert!(app.keys.change_password);
+        app.keys.new_password = Zeroizing::new("new-pass".into());
+        app.keys.new_password_confirm = Zeroizing::new("new-pass".into());
+        click(&mut app, &ctx, "取消");
+        assert!(!app.keys.change_password);
+        assert!(app.keys.new_password.is_empty());
+        assert!(app.keys.new_password_confirm.is_empty());
+    }
+
+    #[test]
+    fn encrypted_managed_key_shows_modify_password_and_requires_passphrase_on_connect() {
+        let (temp, ctx, mut app) = app(Config::default());
+        let path = temp.path().join("user-keys/encrypted.rkey");
+        app.keys.items = vec![KeyInfo {
+            path: path.clone(),
+            name: "enc-key".into(),
+            algorithm: "ssh-ed25519".into(),
+            bits: 256,
+            fingerprint: "SHA256:enc".into(),
+            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIenc enc-key".into(),
+            encrypted: true,
+        }];
+        app.keys.loaded = true;
+        app.keys.open = true;
+
+        click(&mut app, &ctx, "已加密");
+        assert_eq!(app.keys.selected, Some(path.clone()));
+        click(&mut app, &ctx, "修改密码…");
+        assert!(app.keys.change_password);
+        app.keys.current_password = Zeroizing::new("old-pass".into());
+        click(&mut app, &ctx, "取消");
+        assert!(!app.keys.change_password);
+        assert!(app.keys.current_password.is_empty());
+
+        app.keys.open = false;
+        let editor = Editor::new(Profile {
+            id: Uuid::new_v4(),
+            name: "prod".into(),
+            host: "127.0.0.1".into(),
+            username: "root".into(),
+            auth: AuthMethod::PrivateKey,
+            key_path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        app.editor = Some(editor);
+        render(&mut app, &ctx, vec![]);
+        render(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.editor.is_some());
+        assert_eq!(app.message, "该密钥已设置密码，请先输入私钥口令");
     }
 }
