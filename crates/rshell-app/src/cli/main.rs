@@ -323,7 +323,12 @@ async fn search_sessions(config: &Config, query: Option<&str>, options: &Options
     if let Some(jumpserver_config) = config.jumpserver.clone() {
         let assets = jumpserver::search_assets(jumpserver_config.settings, query, options).await?;
         for asset in assets {
-            rows.push(("jumpserver", asset.name, asset.address, asset.id.to_string()));
+            rows.push((
+                "jumpserver",
+                asset.name,
+                asset.address,
+                asset.id.to_string(),
+            ));
         }
     }
     if options.json {

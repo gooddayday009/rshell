@@ -130,16 +130,65 @@ impl App {
         let mut download = None;
         let mut folder = None;
         let mut install = None;
-        egui::Modal::new(egui::Id::unique("software_update")).show(ctx, |ui| {
-            ui.set_max_width(520.0);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(12.0)
+            .inner_margin(20.0);
+        egui::Modal::new(egui::Id::unique("software_update"))
+            .frame(frame)
+            .show(ctx, |ui| {
+            super::settings_view::dialog_style(ui, self.config.ui_font_size);
+            ui.set_width((ctx.content_rect().width() - 72.0).clamp(160.0, 480.0));
             ui.heading("软件更新");
-            ui.label(concat!("当前版本：", env!("CARGO_PKG_VERSION")));
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .corner_radius(8.0)
+                .inner_margin(12.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak("当前版本");
+                        ui.monospace(concat!("v", env!("CARGO_PKG_VERSION")));
+                        if ui
+                            .add_enabled(self.updates.task.is_none(), egui::Button::new("重新检查"))
+                            .clicked()
+                        {
+                            check = true;
+                        }
+                    });
+                    if let Some(release) = &self.updates.release {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak("最新稳定版本");
+                            ui.monospace(format!("v{}", release.version));
+                        });
+                    }
+                });
             ui.hyperlink_to(
                 "GitHub 发布页面 · gooddayday009/rshell",
                 update::RELEASES_URL,
             );
+            ui.label(&self.updates.status);
+            if self.updates.task.is_some() {
+                if self.updates.total > 0 {
+                    let bytes = self.updates.progress.load(Ordering::Relaxed);
+                    ui.add(
+                        egui::ProgressBar::new(bytes as f32 / self.updates.total as f32).text(
+                            format!(
+                                "{:.1} / {:.1} MiB",
+                                bytes as f64 / 1048576.0,
+                                self.updates.total as f64 / 1048576.0
+                            ),
+                        ),
+                    );
+                } else {
+                    ui.spinner();
+                }
+            }
+            if !self.updates.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &self.updates.error);
+            }
             if let Some(release) = &self.updates.release {
-                ui.label(format!("最新稳定版本：{}", release.version));
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for package in &release.packages {
                         let label = if package.installer {
@@ -161,27 +210,8 @@ impl App {
                     }
                 });
             }
-            ui.label(&self.updates.status);
-            if self.updates.task.is_some() {
-                if self.updates.total > 0 {
-                    let bytes = self.updates.progress.load(Ordering::Relaxed);
-                    ui.add(
-                        egui::ProgressBar::new(bytes as f32 / self.updates.total as f32).text(
-                            format!(
-                                "{:.1} / {:.1} MiB",
-                                bytes as f64 / 1048576.0,
-                                self.updates.total as f64 / 1048576.0
-                            ),
-                        ),
-                    );
-                } else {
-                    ui.spinner();
-                }
-            }
-            if !self.updates.error.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &self.updates.error);
-            }
             if let Some(path) = &self.updates.downloaded {
+                ui.add_space(4.0);
                 ui.label(format!("文件：{}", path.display()));
                 if path.to_string_lossy().ends_with("-setup.exe") {
                     if ui.add_enabled(self.updates.task.is_none(), egui::Button::new("安装并重启…")).clicked() {
@@ -207,21 +237,16 @@ impl App {
                     folder = Some(path.clone());
                 }
             }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(self.updates.task.is_none(), egui::Button::new("重新检查"))
-                    .clicked()
-                {
-                    check = true;
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("关闭").clicked() {
+                    self.updates.open = false;
                 }
                 if self.updates.task.is_some() && ui.button("取消任务").clicked() {
                     if let Some(task) = self.updates.task.take() {
                         task.abort.abort();
                     }
                     self.updates.status = "任务已取消，可重新检查或下载".into();
-                }
-                if ui.button("关闭").clicked() {
-                    self.updates.open = false;
                 }
             });
         });
@@ -293,7 +318,7 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(800.0, 600.0),
+                        egui::vec2(480.0, 600.0),
                     )),
                     focused: true,
                     events,
@@ -398,9 +423,9 @@ mod tests {
         render(&mut app, vec![]);
         let output = render(&mut app, vec![egui::Event::Text("about dialog".into())]);
         for text in [
-            "关于 RShell",
-            "RShell · 原生 Rust 终端",
-            concat!("软件版本：", env!("CARGO_PKG_VERSION")),
+            "RShell",
+            "原生 Rust 终端与 SSH 客户端",
+            concat!("v", env!("CARGO_PKG_VERSION")),
         ] {
             assert!(
                 output

@@ -1571,8 +1571,10 @@ mod tests {
     #[test]
     fn permissions_page_saves_the_inherited_default_and_keeps_overrides() {
         let (dir, ctx, mut app, _existing) = setup();
-        let mut profile = rshell_core::config::Profile::default();
-        profile.name = "prod-ssh".into();
+        let profile = rshell_core::config::Profile {
+            name: "prod-ssh".into(),
+            ..Default::default()
+        };
         let profile_id = profile.id;
         app.config.profiles.push(profile);
         let mut settings = app.mcp.policy.borrow().settings.clone();

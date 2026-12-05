@@ -3776,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "rshell"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "directories",
@@ -3785,6 +3785,7 @@ dependencies = [
  "embed-resource",
  "image",
  "rand",
+ "raw-window-handle",
  "rfd",
  "rshell-core",
  "rshell-terminal",
@@ -3800,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "rshell-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3832,7 +3833,7 @@ dependencies = [
 
 [[package]]
 name = "rshell-terminal"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "alacritty_terminal",
 ]

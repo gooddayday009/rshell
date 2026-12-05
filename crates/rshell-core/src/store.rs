@@ -101,6 +101,11 @@ pub enum Action {
         id: Uuid,
         enabled: bool,
     },
+    MoveShortcut {
+        id: Uuid,
+        target: Uuid,
+        before: bool,
+    },
     TrustHost {
         host: KnownHost,
         reply: tokio::sync::oneshot::Sender<bool>,
@@ -665,11 +670,27 @@ impl<C: Credentials> State<C> {
                 if !candidate.profiles.iter().any(|profile| profile.id == id) {
                     bail!("会话已不存在");
                 }
-                candidate
-                    .shortcut_profiles
-                    .retain(|shortcut| *shortcut != id);
                 if enabled {
-                    candidate.shortcut_profiles.push(id);
+                    if !candidate.shortcut_profiles.contains(&id) {
+                        candidate.shortcut_profiles.push(id);
+                    }
+                } else {
+                    candidate
+                        .shortcut_profiles
+                        .retain(|shortcut| *shortcut != id);
+                }
+            }
+            Action::MoveShortcut { id, target, before } => {
+                let shortcuts = &mut candidate.shortcut_profiles;
+                let from = shortcuts.iter().position(|item| *item == id);
+                let to = shortcuts.iter().position(|item| *item == target);
+                let (Some(from), Some(to)) = (from, to) else {
+                    bail!("快捷栏会话已移除");
+                };
+                if from != to {
+                    shortcuts.remove(from);
+                    let target_index = if from < to { to - 1 } else { to };
+                    shortcuts.insert(target_index + usize::from(!before), id);
                 }
             }
             Action::TrustHost { host, reply } => {

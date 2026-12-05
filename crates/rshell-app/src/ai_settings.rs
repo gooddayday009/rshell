@@ -955,7 +955,7 @@ impl App {
         let colors = crate::ui_appearance::colors(&self.config, dark);
         let panel_bg = crate::ui_appearance::color(colors.background);
         let surface = crate::ui_appearance::color(colors.sidebar);
-        let border = crate::ui_appearance::color(colors.border);
+        let border = crate::ui_appearance::divider(colors.border);
         let code_bg = panel_bg;
         let accent = crate::ui_appearance::color(colors.primary);
         let chat_font = egui::FontId::new(
@@ -985,7 +985,7 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 7.0);
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
                 ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(self.config.ai.chat_font_size));
-                ui.visuals_mut().widgets.noninteractive.bg_stroke.color = border;
+                ui.visuals_mut().widgets.noninteractive.bg_stroke = border;
                 ui.visuals_mut().extreme_bg_color = surface;
                 let current_title = self.ai_thread_id
                     .and_then(|id| self.ai_history.threads.iter().find(|thread| thread.id == id))
@@ -1150,7 +1150,7 @@ impl App {
                     ui.add_space(6.0);
                     egui::Frame::group(ui.style())
                         .fill(surface)
-                        .stroke(egui::Stroke::new(1.0, border))
+                        .stroke(border)
                         .corner_radius(10)
                         .inner_margin(10.0)
                         .show(ui, |ui| {

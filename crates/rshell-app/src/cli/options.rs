@@ -244,8 +244,7 @@ impl Options {
                 _ => unreachable!(),
             }
         }
-        let has_session_selector =
-            options.profile.is_some() || options.jumpserver_asset.is_some();
+        let has_session_selector = options.profile.is_some() || options.jumpserver_asset.is_some();
         if options.jumpserver_account.is_some() && !has_session_selector {
             bail!("--jumpserver-account 需要同时指定 --profile（或 --jumpserver-asset）");
         }

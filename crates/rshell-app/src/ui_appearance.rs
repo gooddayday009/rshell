@@ -19,7 +19,7 @@ pub const PALETTES: &[(UiPalette, &str, [u8; 3])] = &[
     (UiPalette::Custom, "自定义", [23, 23, 23]),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
     pub background: [u8; 3],
     pub foreground: [u8; 3],
@@ -32,18 +32,18 @@ pub fn colors(config: &Config, dark: bool) -> Colors {
     use UiPalette::*;
     let (background, foreground, primary, border, sidebar) = match (config.ui_palette, dark) {
         (Rshell, false) => (
-            [237, 243, 250],
+            [245, 247, 250],
             [43, 60, 79],
             [44, 99, 183],
             [193, 210, 229],
-            [232, 240, 250],
+            [234, 239, 246],
         ),
         (Rshell, true) => (
-            [29, 37, 50],
+            [27, 32, 41],
             [214, 220, 230],
             [55, 164, 232],
             [54, 70, 90],
-            [23, 29, 40],
+            [21, 25, 33],
         ),
         (Pearl, false) => (
             [255, 255, 255],
@@ -258,6 +258,53 @@ fn mix(a: [u8; 3], b: [u8; 3], weight: f32) -> [u8; 3] {
     std::array::from_fn(|i| (a[i] as f32 * (1.0 - weight) + b[i] as f32 * weight).round() as u8)
 }
 
+pub fn divider(rgb: [u8; 3]) -> egui::Stroke {
+    egui::Stroke::new(1.0, color(rgb).gamma_multiply(0.38))
+}
+
+#[cfg(windows)]
+pub fn apply_native_window_chrome(frame: &eframe::Frame, colors: Colors, dark: bool) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            attribute: u32,
+            value: *const c_void,
+            value_size: u32,
+        ) -> i32;
+    }
+
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return false;
+    };
+    let colorref =
+        |rgb: [u8; 3]| u32::from(rgb[0]) | (u32::from(rgb[1]) << 8) | (u32::from(rgb[2]) << 16);
+    let attributes = [
+        (20, u32::from(dark)),
+        (34, colorref(colors.border)),
+        (35, colorref(colors.background)),
+        (36, colorref(colors.foreground)),
+    ];
+    for (attribute, value) in attributes {
+        // Unsupported attributes are ignored by older Windows versions.
+        unsafe {
+            DwmSetWindowAttribute(
+                window.hwnd.get() as *mut c_void,
+                attribute,
+                &value as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+    true
+}
+
 pub fn apply_palette(ctx: &egui::Context, config: &Config) {
     for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
         let c = colors(config, dark);
@@ -267,7 +314,7 @@ pub fn apply_palette(ctx: &egui::Context, config: &Config) {
             let v = &mut style.visuals;
             let bg = color(c.background);
             let fg = color(c.foreground);
-            let border = egui::Stroke::new(1.0, color(c.border));
+            let border = divider(c.border);
             let subtle = color(mix(c.background, c.foreground, 0.07));
             let hover = color(mix(c.background, c.primary, 0.15));
             v.panel_fill = bg;
@@ -275,14 +322,14 @@ pub fn apply_palette(ctx: &egui::Context, config: &Config) {
             v.extreme_bg_color = color(mix(c.background, c.foreground, 0.025));
             v.faint_bg_color = color(c.sidebar);
             v.override_text_color = None;
-            v.window_stroke = border;
+            v.window_stroke = egui::Stroke::new(1.0, color(c.border));
             v.window_corner_radius = egui::CornerRadius::same(12);
             v.menu_corner_radius = egui::CornerRadius::same(8);
             v.widgets.noninteractive.bg_stroke = border;
             v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, fg);
             v.widgets.inactive.bg_fill = subtle;
             v.widgets.inactive.weak_bg_fill = subtle;
-            v.widgets.inactive.bg_stroke = border;
+            v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
             v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, fg);
             v.widgets.hovered.bg_fill = hover;
             v.widgets.hovered.weak_bg_fill = hover;
@@ -290,8 +337,13 @@ pub fn apply_palette(ctx: &egui::Context, config: &Config) {
             v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, fg);
             v.widgets.active.bg_fill = color(mix(c.background, c.primary, 0.25));
             v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
-            v.widgets.active.bg_stroke = border;
+            v.widgets.active.bg_stroke = egui::Stroke::new(1.0, color(c.primary));
             v.widgets.active.fg_stroke = egui::Stroke::new(1.0, fg);
+            v.widgets.open.bg_stroke = border;
+            v.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+            v.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+            v.widgets.active.corner_radius = egui::CornerRadius::same(6);
+            v.widgets.open.corner_radius = egui::CornerRadius::same(6);
             v.selection.bg_fill = color(mix(c.background, c.primary, 0.35));
             v.selection.stroke = egui::Stroke::new(1.0, fg);
         });

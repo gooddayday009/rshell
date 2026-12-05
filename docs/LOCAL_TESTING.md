@@ -13,7 +13,14 @@
 
 JumpServer v4.10.2 集成的回环 API 测试可运行 `cargo test --locked -p rshell-core jumpserver`。该测试不连接生产服务器。`scripts/test.ps1 -WithCredentials` 额外使用随机目标名验证 Windows 凭据管理器的写入、读取和删除，并清理测试凭据。
 
-针对配置窗口的单场景验证：使用隔离的 `RSHELL_CONFIG_DIR`，设置 `RSHELL_SCREENSHOT` 为 `target` 下的绝对 PNG 路径后运行 `target/debug/rshell.exe --demo --smoke-test --smoke-jumpserver`。只使用空白或虚构配置截图，不填写真实密码、验证码或令牌。该场景验证配置窗口，不代表真实登录或中转连接通过。
+原生窗口截图使用隔离的 `RSHELL_CONFIG_DIR`，设置 `RSHELL_SCREENSHOT` 为 `target` 下的绝对 PNG 路径。1080p 为常规截图尺寸，可追加 `--smoke-tree-narrow` 补查 800×520 和窄侧栏。请使用空白或虚构配置，避免在截图中记录真实密码、验证码或令牌。
+
+运行 `target/debug/rshell.exe --demo --smoke-test` 时，可按场景追加以下参数：
+
+- `--smoke-host-keys` 打开主机密钥表格。预填虚构的信任记录后可检查主机、端口、算法、指纹和时间的列布局。
+- `--smoke-user-keys` 打开用户密钥表格并显示仅用于截图的虚构记录，检查名称、类型、长度和指纹的列布局以及行选中后的操作区。
+- `--smoke-jumpserver` 打开配置表单。追加 `--smoke-jumpserver-mfa` 可显示已聚焦验证码输入的模态窗口。此场景只验证界面。
+- `--smoke-tabs-fit` 和 `--smoke-tabs-overflow` 分别使用较少和较多的长名称标签。缩窄窗口后检查标题省略、关闭按钮和切换时自动滚动。
 
 ```powershell
 .\scripts\dev.ps1 -Demo
@@ -174,6 +181,8 @@ GUI 测试使用框架内事件输入，不能替代实际 Windows 输入法候�
 ## 经典布局检查
 
 使用新开发配置检查浅灰菜单、线条工具图标、地址栏、会话快捷栏、白色侧栏、蓝色标签及黑色终端。已有深色配置通过「选项 → 设置 → 浅色界面」切换。人工操作时检查各菜单、工具栏提示、侧栏隐藏/恢复、地址栏输入主机或已保存名称后打开认证窗口、标签关闭及新增。保存两个会话后，检查快捷栏初始为空、点击「+」或侧栏右键添加、重复添加不出现副本、右键移除和删除会话后清理快捷项，并重启检查持久化。添加足够多的快捷项使其溢出，检查没有黑色横向滚动条、「+」始终可见、左右按钮能翻到首尾、窗口缩放后仍可操作快捷项和拖入会话；未完成的人工检查不要以窗口冒烟代替。
+
+快捷栏管理窗口可以使用隔离配置运行单场景验证。按会话树说明设置 `RSHELL_CONFIG_DIR` 和 `RSHELL_SCREENSHOT` 后，运行 `rshell.exe --demo --smoke-test --smoke-shortcut-manager --smoke-tree-narrow`，追加 `--smoke-light` 可检查浅色主题。交互回归通过鼠标事件打开快捷项右键菜单，检查会话信息、添加、上下移动、移除及配置文件顺序。
 
 ## 标签菜单回归
 

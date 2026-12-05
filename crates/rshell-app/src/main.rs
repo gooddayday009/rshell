@@ -82,8 +82,11 @@ fn run() -> Result<()> {
         .build()?;
     let demo = std::env::args().any(|arg| arg == "--demo");
     let smoke = std::env::args().any(|arg| arg == "--smoke-test");
+    let full_hd_capture = smoke && std::env::var_os("RSHELL_SCREENSHOT").is_some();
     let initial_size = if smoke && std::env::args().any(|arg| arg == "--smoke-mcp-settings") {
         [800.0, 520.0]
+    } else if full_hd_capture {
+        [1920.0, 1080.0]
     } else {
         [1180.0, 780.0]
     };
@@ -92,6 +95,7 @@ fn run() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("RShell · Rust SSH Client")
             .with_inner_size(initial_size)
+            .with_decorations(!full_hd_capture)
             .with_min_inner_size([800.0, 520.0]),
         ..Default::default()
     };
