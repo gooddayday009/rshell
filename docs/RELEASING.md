@@ -2,7 +2,7 @@
 
 `.github/workflows/release.yml` 支持两种触发方式发布 Windows x64 版本：
 
-1. **推送稳定版本 Tag**：推送与 `Cargo.toml` workspace 版本完全一致的 `v*` Tag（例如 `v2.3.23`）；预发布版本暂不支持，普通分支提交不自动触发。
+1. **推送稳定版本 Tag**：推送与 `Cargo.toml` workspace 版本完全一致的 `v*` Tag（例如 `v0.2.3`）；预发布版本暂不支持，普通分支提交不自动触发。
 2. **手动触发工作流（`workflow_dispatch`）**：在 GitHub Actions 页面选择 `Release Windows` 点击 `Run workflow`，工作流自动读取当前提交 `Cargo.toml` 中的稳定版本 `X.Y.Z`，在测试与打包通过后自动创建 `vX.Y.Z` Tag 并发布 Release。
 
 ## 发布步骤
@@ -16,8 +16,8 @@ git push origin HEAD
 
 # 方式二：推送稳定版本 Tag 自动触发
 git push origin HEAD
-git tag -a v2.3.23 -m "Release v2.3.23"
-git push origin v2.3.23
+git tag -a v0.2.3 -m "Release v0.2.3"
+git push origin v0.2.3
 ```
 
 3. 在 GitHub Actions 查看 `Release Windows`。工作流使用 `actions/checkout@v6` 拉取代码，准备 Rust stable 和 NSIS（优先复用 Runner 预装 NSIS，缺失时回退到 Chocolatey / winget），运行 `scripts/test.ps1`（格式检查、严格 Clippy、常规测试），再构建便携 ZIP 和安装 EXE。GitHub 托管环境不运行窗口冒烟测试；测试线程数设为 2，减少既有 GUI 单元测试的并发压力。
