@@ -93,7 +93,8 @@ impl App {
         let response = egui::Modal::new(egui::Id::unique("shortcut_manager")).show(ctx, |ui| {
             settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.set_width((viewport.width() - 36.0).clamp(224.0, 560.0));
-            let surface = crate::ui_appearance::modern_surface(&self.config, ui.visuals().dark_mode);
+            let surface =
+                crate::ui_appearance::modern_surface(&self.config, ui.visuals().dark_mode);
             let count = self.config.shortcut_profiles.len();
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -240,8 +241,7 @@ impl App {
                     .add_enabled(
                         selected.is_some(),
                         egui::Button::new(
-                            egui::RichText::new("移除")
-                                .color(egui::Color32::from_rgb(220, 90, 90)),
+                            egui::RichText::new("移除").color(egui::Color32::from_rgb(220, 90, 90)),
                         ),
                     )
                     .on_hover_text(tr("从快捷栏移除"))
@@ -252,11 +252,9 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(
-                        egui::Button::new(
-                            egui::RichText::new("完成").color(egui::Color32::WHITE),
-                        )
-                        .fill(surface.accent)
-                        .min_size(egui::vec2(72.0, 0.0)),
+                        egui::Button::new(egui::RichText::new("完成").color(egui::Color32::WHITE))
+                            .fill(surface.accent)
+                            .min_size(egui::vec2(72.0, 0.0)),
                     )
                     .clicked()
                 })

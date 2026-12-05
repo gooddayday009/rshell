@@ -282,9 +282,16 @@ pub fn modern_surface(config: &Config, dark: bool) -> ModernSurface {
     });
     let card_bg = color(c.background);
     let card_header_bg = color(mix(c.background, c.sidebar, 0.65));
-    let pill_bg = color(mix(c.background, c.foreground, if dark { 0.08 } else { 0.06 }));
+    let pill_bg = color(mix(
+        c.background,
+        c.foreground,
+        if dark { 0.08 } else { 0.06 },
+    ));
     let pill_active_bg = color(mix(c.background, c.primary, if dark { 0.24 } else { 0.16 }));
-    let border = egui::Stroke::new(1.0, color(c.border).gamma_multiply(if dark { 0.55 } else { 0.65 }));
+    let border = egui::Stroke::new(
+        1.0,
+        color(c.border).gamma_multiply(if dark { 0.55 } else { 0.65 }),
+    );
     let accent = color(c.primary);
     ModernSurface {
         canvas_bg,

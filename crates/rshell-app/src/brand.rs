@@ -17,17 +17,22 @@ pub fn window_icon() -> egui::IconData {
 
 pub fn logo_image(ctx: &egui::Context) -> egui::Image<'static> {
     let id = egui::Id::unique("rshell_brand_logo_texture");
-    let handle = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
-        let icon = window_icon();
-        let color_image = egui::ColorImage::from_rgba_unmultiplied(
-            [icon.width as usize, icon.height as usize],
-            &icon.rgba,
-        );
-        let tex =
-            ctx.load_texture("rshell_brand_logo", color_image, egui::TextureOptions::LINEAR);
-        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-        tex
-    });
+    let handle = ctx
+        .data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let icon = window_icon();
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            let tex = ctx.load_texture(
+                "rshell_brand_logo",
+                color_image,
+                egui::TextureOptions::LINEAR,
+            );
+            ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        });
     egui::Image::from_texture(&handle).fit_to_exact_size(egui::vec2(20.0, 20.0))
 }
 

@@ -730,7 +730,9 @@ impl Browser {
         let mut requested_action = None;
         let can_manage = self.mutation.is_none();
         {
-            ui.weak(tr("双击打开文件夹 · 右键传输 / 重命名 / 删除 · 拖到另一栏传输"));
+            ui.weak(tr(
+                "双击打开文件夹 · 右键传输 / 重命名 / 删除 · 拖到另一栏传输",
+            ));
             let available = ui.available_size();
             let height = available.y.max(220.0);
             let min_top = 110.0_f32.min(height * 0.55);
@@ -795,7 +797,11 @@ impl Browser {
                             if ui
                                 .add_enabled(
                                     selected.is_some(),
-                                    egui::Button::new(if remote { tr("下载") } else { tr("上传") }),
+                                    egui::Button::new(if remote {
+                                        tr("下载")
+                                    } else {
+                                        tr("上传")
+                                    }),
                                 )
                                 .clicked()
                             {
@@ -1024,7 +1030,11 @@ impl Browser {
                 &mut self.queue_split,
             );
             ui.horizontal(|ui| {
-                ui.strong(format!("{}  {} / {MAX_TASKS}", tr("传输队列"), self.tasks.len()));
+                ui.strong(format!(
+                    "{}  {} / {MAX_TASKS}",
+                    tr("传输队列"),
+                    self.tasks.len()
+                ));
                 if ui.button(tr("全部暂停")).clicked() {
                     for t in &mut self.tasks {
                         if let Some(job) = &t.job {

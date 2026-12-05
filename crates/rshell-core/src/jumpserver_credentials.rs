@@ -290,8 +290,7 @@ mod tests {
             Attributes: attrs.as_mut_ptr(),
             ..Default::default()
         };
-        let decoded_long =
-            read_blob(identity.as_bytes(), &long_blob, &long_credential).unwrap();
+        let decoded_long = read_blob(identity.as_bytes(), &long_blob, &long_credential).unwrap();
         assert!(decoded_long.encrypted);
         assert_eq!(decoded_long.value.as_str(), long_secret);
     }

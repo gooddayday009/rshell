@@ -89,12 +89,18 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     ("+ 打开默认 Shell", "+ Open default shell"),
     ("重新连接当前会话", "Reconnect the current session"),
-    ("拖放回工作区以重新停靠", "Drag back into the workspace to dock again"),
+    (
+        "拖放回工作区以重新停靠",
+        "Drag back into the workspace to dock again",
+    ),
     ("关闭浮窗", "Close floating window"),
     ("停靠", "Dock"),
     ("停靠回主工作区", "Dock back to the workspace"),
     ("文件(F)", "File"),
-    ("新建 SSH / Telnet / 串口会话…", "New SSH / Telnet / Serial session…"),
+    (
+        "新建 SSH / Telnet / 串口会话…",
+        "New SSH / Telnet / Serial session…",
+    ),
     ("新建 SSH 隧道连接…", "New SSH tunnel…"),
     ("默认 Shell", "Default shell"),
     ("编辑(E)", "Edit"),
@@ -117,7 +123,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("导入/导出", "Import / export"),
     ("导入 Xshell 会话 (.xts)…", "Import Xshell sessions (.xts)…"),
     ("导入 RShell 会话 (.rsh)…", "Import RShell sessions (.rsh)…"),
-    ("导出全部 RShell 会话 (.rsh)…", "Export all RShell sessions (.rsh)…"),
+    (
+        "导出全部 RShell 会话 (.rsh)…",
+        "Export all RShell sessions (.rsh)…",
+    ),
     ("导出全部给 Xshell (.xts)…", "Export all for Xshell (.xts)…"),
     ("MCP 设置…", "MCP settings…"),
     ("最近连接", "Recent connections"),
@@ -147,9 +156,15 @@ const ENGLISH: &[(&str, &str)] = &[
     ("从快捷栏移除", "Remove from shortcut bar"),
     ("快捷栏向左翻页", "Scroll shortcut bar left"),
     ("快捷栏向右翻页", "Scroll shortcut bar right"),
-    ("就绪 · 配置保存在本机", "Ready · settings are stored locally"),
+    (
+        "就绪 · 配置保存在本机",
+        "Ready · settings are stored locally",
+    ),
     ("正在处理会话文件…", "Processing session file…"),
-    ("右键可隐藏或恢复界面栏", "Right-click to hide or restore interface bars"),
+    (
+        "右键可隐藏或恢复界面栏",
+        "Right-click to hide or restore interface bars",
+    ),
     // dock_layout
     ("会话管理器", "Session manager"),
     ("SFTP 文件", "SFTP files"),
@@ -169,7 +184,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("合并为标签页", "Merge as tab"),
     ("左侧边缘", "left edge"),
     ("右侧边缘", "right edge"),
-    ("拖动可调整标签顺序、合并或分屏", "Drag to reorder tabs, merge, or split"),
+    (
+        "拖动可调整标签顺序、合并或分屏",
+        "Drag to reorder tabs, merge, or split",
+    ),
     // chrome & menus
     ("菜单栏", "Menu bar"),
     ("工具栏", "Toolbar"),
@@ -184,7 +202,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("新建子文件夹", "New subfolder"),
     ("重命名 / 移动文件夹", "Rename / move folder"),
     ("删除空文件夹", "Delete empty folder"),
-    ("请先移动会话和子文件夹", "Move sessions and subfolders out first"),
+    (
+        "请先移动会话和子文件夹",
+        "Move sessions and subfolders out first",
+    ),
     ("添加到快捷栏", "Pin to shortcut bar"),
     ("编辑会话", "Edit session"),
     ("导出全部会话 (.rsh)…", "Export all sessions (.rsh)…"),
@@ -243,7 +264,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("快捷键", "Shortcuts"),
     ("界面语言", "Interface language"),
     ("简体中文", "简体中文"),
-    ("切换后立即生效；未收录翻译的文字保持简体中文。", "Applies immediately; untranslated text stays in Simplified Chinese."),
+    (
+        "切换后立即生效；未收录翻译的文字保持简体中文。",
+        "Applies immediately; untranslated text stays in Simplified Chinese.",
+    ),
 ];
 
 #[cfg(test)]
