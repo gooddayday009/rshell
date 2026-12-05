@@ -61,6 +61,11 @@ Function .onInit
     MessageBox MB_ICONSTOP "RShell 仅支持 Windows x64。"
     Abort
   ${EndIf}
+  Call CloseRunningRShellForInstall
+FunctionEnd
+
+Function un.onInit
+  Call un.CloseRunningRShellForUninstall
 FunctionEnd
 
 ; 读取当前用户 PATH 到 $R0（ReadRegStr 读出未展开的原始内容，保留 %变量% 引用）
@@ -187,8 +192,73 @@ Function un.RemoveInstallDirFromUserPath
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=2000
 FunctionEnd
 
+; 检测正在运行的 RShell 相关进程；若有则提示用户确认后再自动关闭并等待文件锁释放。
+!macro CHECK_AND_CLOSE_RSHELL ACTION_LABEL
+  StrCpy $R3 "0"
+  nsExec::Exec '"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq rshell.exe" /NH 2>NUL | find /I "rshell.exe" >NUL'
+  Pop $R0
+  ${If} $R0 == 0
+    StrCpy $R3 "1"
+  ${EndIf}
+  ${If} $R3 == "0"
+    nsExec::Exec '"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq rshell-shell.exe" /NH 2>NUL | find /I "rshell-shell.exe" >NUL'
+    Pop $R0
+    ${If} $R0 == 0
+      StrCpy $R3 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R3 == "0"
+    nsExec::Exec '"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq rshell-cli.exe" /NH 2>NUL | find /I "rshell-cli.exe" >NUL'
+    Pop $R0
+    ${If} $R0 == 0
+      StrCpy $R3 "1"
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $R3 == "1"
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION "检测到 RShell 正在运行。$\r$\n$\r$\n点击“是”自动关闭正在运行的 RShell 并继续${ACTION_LABEL}，点击“否”取消${ACTION_LABEL}。" /SD IDYES IDYES +2
+    Abort
+
+    DetailPrint "正在关闭运行中的 RShell..."
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /IM rshell.exe'
+    Pop $R0
+    ${If} $R0 == 0
+      Sleep 800
+    ${EndIf}
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM rshell.exe'
+    Pop $R0
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM rshell-shell.exe'
+    Pop $R0
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM rshell-cli.exe'
+    Pop $R0
+
+    ${If} ${FileExists} "$INSTDIR\rshell.exe"
+      StrCpy $R1 0
+      ${DoWhile} $R1 < 20
+        ClearErrors
+        FileOpen $R2 "$INSTDIR\rshell.exe" a
+        ${IfNot} ${Errors}
+          FileClose $R2
+          ${ExitDo}
+        ${EndIf}
+        Sleep 250
+        IntOp $R1 $R1 + 1
+      ${Loop}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function CloseRunningRShellForInstall
+  !insertmacro CHECK_AND_CLOSE_RSHELL "安装"
+FunctionEnd
+
+Function un.CloseRunningRShellForUninstall
+  !insertmacro CHECK_AND_CLOSE_RSHELL "卸载"
+FunctionEnd
+
 Section "RShell" Main
   SectionIn RO
+  Call CloseRunningRShellForInstall
   ; Remove the 1.0.0 Inno installation before switching installer families.
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\{C929F176-53EA-4D38-A04E-59EE7DDA4264}_is1" "InstallLocation"
   ${If} $0 != ""
@@ -250,6 +320,7 @@ Section "加入用户 PATH（命令行工具）" CliPath
 SectionEnd
 
 Section "Uninstall"
+  Call un.CloseRunningRShellForUninstall
   StrCpy $0 0
   ClearErrors
   ReadRegDWORD $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RShell" "CliPathEntry"
