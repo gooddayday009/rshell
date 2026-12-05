@@ -916,6 +916,13 @@ impl App {
             {
                 self.mcp.draft.auto_execute = !require_confirmation;
             }
+            ui.add(crate::composer_icons::image(
+                crate::composer_icons::Icon::Help,
+                ui.visuals().weak_text_color(),
+            ))
+            .on_hover_text(
+                "开启时每条命令都显示确认窗口。关闭后，已授权且已绑定会话的 MCP 命令直接提交，调用仍写入审计历史。",
+            );
             if !require_confirmation {
                 ui.weak("已授权并绑定的命令会直接写入终端并回车，调用仍写入审计历史。");
             }
