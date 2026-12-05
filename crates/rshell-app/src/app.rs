@@ -4669,7 +4669,7 @@ impl App {
 
     fn draw_modern_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         use crate::composer_icons::{Icon, image};
-        use crate::dock_layout::{DockItem, LayoutPreset, SplitAxis};
+        use crate::dock_layout::{DockItem, LayoutPreset};
 
         // 无边框窗口：标题栏始终显示（承载拖动区与窗口控制），界面栏开关仅控制菜单/工具/快捷栏。
         Self::handle_window_resize(ctx);
@@ -4693,7 +4693,7 @@ impl App {
                         .insert(text_style, egui::FontId::proportional(12.5));
                 }
 
-                // Row 1: Unified top bar (Brand + 7 Menus | Tool toggles + Reconnect/Disconnect + Split + Settings)
+                // Row 1: Unified top bar (Brand + 7 Menus | Tool toggles + Reconnect/Disconnect)
                 {
                     let (row1_rect, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 28.0),
@@ -4713,7 +4713,7 @@ impl App {
                     }
                     let controls_w = 126.0_f32;
                     let toolbar_w = if self.config.chrome.toolbar {
-                        296.0_f32.min(row1_rect.width() * 0.45)
+                        190.0_f32.min(row1_rect.width() * 0.45)
                     } else {
                         0.0
                     };
@@ -4976,7 +4976,7 @@ impl App {
                         );
                     }
 
-                    // Right: Reconnect/Disconnect + Tool toggles + Quick Split + Settings (strictly bounded inside row1_rect)
+                    // Right: Reconnect/Disconnect + Tool toggles (strictly bounded inside row1_rect)
                     if self.config.chrome.toolbar {
                         let right_rect = egui::Rect::from_min_max(
                             egui::pos2(row1_rect.right() - right_w, row1_rect.top()),
@@ -4993,32 +4993,9 @@ impl App {
                             |ui| {
                                 ui.set_clip_rect(right_rect);
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                if toolbar_icon(ui, 9, 0.92).on_hover_text(tr("设置")).clicked() {
-                                    action = Some(9);
-                                }
-                                ui.menu_button(tr("分屏"), |ui| {
-                                    if ui.button(tr("向右分屏")).clicked() {
-                                        self.dock.split_focused_terminal(
-                                            SplitAxis::Horizontal,
-                                            None,
-                                        );
-                                        ui.close();
-                                    }
-                                    if ui.button(tr("向下分屏")).clicked() {
-                                        self.dock
-                                            .split_focused_terminal(SplitAxis::Vertical, None);
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.button(tr("合并终端分屏")).clicked() {
-                                        self.apply_terminal_layout(TerminalLayout::Single);
-                                        ui.close();
-                                    }
-                                });
                                 for (item, label, id) in [
                                     (DockItem::AiChat, "AI", 11),
                                     (DockItem::Sftp, "SFTP", 12),
-                                    (DockItem::Sessions, tr("会话"), 7),
                                 ] {
                                     let active = if item == DockItem::Sftp {
                                         self.tabs.iter().any(|t| t.transfer.open)
