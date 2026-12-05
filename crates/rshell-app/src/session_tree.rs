@@ -140,7 +140,10 @@ pub(super) fn folder_row(ui: &mut egui::Ui, name: &str, open: bool, zoom: f32) -
             ),
         );
     }
-    response.on_hover_text(format!("{name}\n拖动上/下边缘排序；拖到文件夹中部移入"))
+    response.on_hover_text(format!(
+        "{name}\n{}",
+        crate::i18n::tr("拖动上/下边缘排序；拖到文件夹中部移入")
+    ))
 }
 
 pub(super) fn placement(rect: egui::Rect, y: f32, target: Item) -> Placement {

@@ -75,11 +75,11 @@ fn viewport(tab: &Tab) -> String {
 impl App {
     pub(super) fn draw_agent_mode(&mut self, ui: &mut egui::Ui) {
         let action = if self.agent_execute {
-            "会执行"
+            tr("会执行")
         } else if self.ai_command_mode {
-            "命令建议"
+            tr("命令建议")
         } else {
-            "通用问答"
+            tr("通用问答")
         };
         let label = if self.agent_mode {
             format!("Agent · {action}")
@@ -134,9 +134,9 @@ impl App {
                     ui.separator();
                     if self.agent_mode {
                         for (command, execute, text) in [
-                            (false, false, "通用问答"),
-                            (true, false, "命令建议"),
-                            (false, true, "会执行（谨慎选择）"),
+                            (false, false, tr("通用问答")),
+                            (true, false, tr("命令建议")),
+                            (false, true, tr("会执行（谨慎选择）")),
                         ] {
                             if execute && !cfg!(windows) { continue; }
                             if ui
@@ -154,11 +154,11 @@ impl App {
                             }
                         }
                         ui.separator();
-                        ui.weak(
+                        ui.weak(tr(
                             "通用问答和命令建议不调用执行工具；代码块可手动确认执行。\n会执行：Agent 调用工具，每条命令仍需确认。",
-                        );
+                        ));
                     } else {
-                        ui.weak("直接问答，不自动附带终端上下文。");
+                        ui.weak(tr("直接问答，不自动附带终端上下文。"));
                     }
                 },
             );
@@ -459,15 +459,19 @@ impl App {
             if choice.is_none() {
                 egui::Modal::new(egui::Id::unique("agent_component_choice")).show(ctx, |ui| {
                     ui.set_max_width(520.0);
-                    ui.heading("选择 Agent 组件");
-                    ui.label("此电脑尚未配置可用组件。请选择下载或使用本机已有组件；取消不影响终端和普通对话。");
-                    ui.label(format!("可下载版本：{} · 约 {:.0} MiB · GitHub Release", component.info.version, component.info.size as f64 / 1048576.0));
-                    ui.label("已有组件请选择 rshell-agent-sdk.exe，程序将记住路径；不要选择普通 Claude CLI。");
-                    if !component.error.is_empty() { ui.colored_label(Color32::RED, &component.error); }
+                    ui.heading(tr("选择 Agent 组件"));
+                    ui.label(tr("此电脑尚未配置可用组件。请选择下载或使用本机已有组件；取消不影响终端和普通对话。"));
+                    ui.label(if crate::i18n::is_en() {
+                        format!("Available version: {} · ~{:.0} MiB · GitHub Release", component.info.version, component.info.size as f64 / 1048576.0)
+                    } else {
+                        format!("可下载版本：{} · 约 {:.0} MiB · GitHub Release", component.info.version, component.info.size as f64 / 1048576.0)
+                    });
+                    ui.label(tr("已有组件请选择 rshell-agent-sdk.exe，程序将记住路径；不要选择普通 Claude CLI。"));
+                    if !component.error.is_empty() { ui.colored_label(Color32::RED, tr(&component.error)); }
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(component.picker.is_none(), egui::Button::new("下载并使用")).clicked() { choice = Some(claude_agent::ComponentChoice::Download); }
-                        pick_local = ui.add_enabled(component.picker.is_none(), egui::Button::new("选择本机组件…")).clicked();
-                        if ui.button("取消").clicked() { choice = Some(claude_agent::ComponentChoice::Cancel); }
+                        if ui.add_enabled(component.picker.is_none(), egui::Button::new(tr("下载并使用"))).clicked() { choice = Some(claude_agent::ComponentChoice::Download); }
+                        pick_local = ui.add_enabled(component.picker.is_none(), egui::Button::new(tr("选择本机组件…"))).clicked();
+                        if ui.button(tr("取消")).clicked() { choice = Some(claude_agent::ComponentChoice::Cancel); }
                     });
                 });
             }
@@ -520,27 +524,31 @@ impl App {
         let mut execute = false;
         egui::Modal::new(egui::Id::unique("claude_agent_command")).show(ctx, |ui| {
             ui.set_max_width(620.0);
-            ui.heading(if pending.sent { "检查输出并继续 Agent" } else { "Agent · 确认本次命令" });
+            ui.heading(if pending.sent { tr("检查输出并继续 Agent") } else { tr("Agent · 确认本次命令") });
             ui.label(&run.identity);
-            ui.label(format!("用途：{}\n影响：{}\n前提：{}", pending.purpose, pending.impact, pending.prerequisites));
+            ui.label(if crate::i18n::is_en() {
+                format!("Purpose: {}\nImpact: {}\nPrerequisites: {}", pending.purpose, pending.impact, pending.prerequisites)
+            } else {
+                format!("用途：{}\n影响：{}\n前提：{}", pending.purpose, pending.impact, pending.prerequisites)
+            });
             ui.add_enabled(!pending.sent, egui::TextEdit::multiline(&mut pending.command).font(egui::TextStyle::Monospace).desired_width(600.0).desired_rows(2).char_limit(1024));
             if pending.sent {
-                ui.label("命令已发送；等待终端完成后刷新并检查输出。视口可能包含旧内容，不代表退出码。以下内容会发给模型，可先删改。");
-                if ui.button("刷新当前终端视口").clicked() {
+                ui.label(tr("命令已发送；等待终端完成后刷新并检查输出。视口可能包含旧内容，不代表退出码。以下内容会发给模型，可先删改。"));
+                if ui.button(tr("刷新当前终端视口")).clicked() {
                     pending.output = self.tabs.iter().find(|t| t.id == run.target).map(viewport).unwrap_or_default();
                 }
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     ui.add(egui::TextEdit::multiline(&mut pending.output).desired_width(600.0).desired_rows(8).char_limit(6000));
                 });
-                submit = ui.add_enabled(!pending.output.trim().is_empty(), egui::Button::new("提交以上输出并继续")).clicked();
+                submit = ui.add_enabled(!pending.output.trim().is_empty(), egui::Button::new(tr("提交以上输出并继续"))).clicked();
             } else {
-                ui.label("确认前请核对目标、完整命令及终端提示符。确认仅授权本次发送，不授权后续命令。");
+                ui.label(tr("确认前请核对目标、完整命令及终端提示符。确认仅授权本次发送，不授权后续命令。"));
                 let validation = check_ai_command_with_list(&pending.command, &self.config.ai.blocked_commands);
-                if let Err(error) = validation { ui.colored_label(Color32::RED, error); }
-                execute = ui.add_enabled(validation.is_ok(), egui::Button::new("确认执行本次命令")).clicked();
+                if let Err(error) = validation { ui.colored_label(Color32::RED, tr(error)); }
+                execute = ui.add_enabled(validation.is_ok(), egui::Button::new(tr("确认执行本次命令"))).clicked();
             }
-            cancel = ui.button("停止 Agent").clicked();
-            ui.weak("停止 Agent 不会撤回或中断已发送的终端命令。");
+            cancel = ui.button(tr("停止 Agent")).clicked();
+            ui.weak(tr("停止 Agent 不会撤回或中断已发送的终端命令。"));
         });
         if cancel {
             self.stop_ai_request();
@@ -588,21 +596,21 @@ impl App {
     }
 
     pub(super) fn draw_claude_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Agent 设置");
-        ui.label("使用会执行 Agent 时，缺少组件会弹出选择框，可下载或选择本机组件；普通对话无需组件。每条命令仍须人工确认。");
+        ui.heading(tr("Agent 设置"));
+        ui.label(tr("使用会执行 Agent 时，缺少组件会弹出选择框，可下载或选择本机组件；普通对话无需组件。每条命令仍须人工确认。"));
         let draft = self
             .claude_draft
             .get_or_insert_with(|| self.config.ai.claude.clone());
-        ui.label("SDK 组件路径（留空使用缓存或弹出选择框）");
+        ui.label(tr("SDK 组件路径（留空使用缓存或弹出选择框）"));
         ui.add(
             egui::TextEdit::singleline(&mut draft.sdk_executable)
                 .desired_width(f32::INFINITY)
                 .char_limit(2048),
         );
-        ui.weak(
+        ui.weak(tr(
             "模型、API 地址和密钥统一使用下方模型配置；会执行模式需要 Anthropic Messages 接口。",
-        );
-        ui.add(egui::Slider::new(&mut draft.max_turns, 1..=30).text("最大轮次"));
+        ));
+        ui.add(egui::Slider::new(&mut draft.max_turns, 1..=30).text(tr("最大轮次")));
         let valid = draft.validate();
         if let Err(error) = &valid {
             ui.colored_label(Color32::RED, error.to_string());
@@ -610,7 +618,7 @@ impl App {
         let save = ui
             .add_enabled(
                 valid.is_ok() && *draft != self.config.ai.claude,
-                egui::Button::new("保存 Agent 配置"),
+                egui::Button::new(tr("保存 Agent 配置")),
             )
             .clicked();
         let candidate = draft.clone();
@@ -630,16 +638,16 @@ impl App {
             composer_icons::image(Icon::Help, color).paint_at(ui, egui::Rect::from_center_size(rect.center(), egui::vec2(14.0,14.0)));
             response.on_hover_ui(|ui| {
                 ui.set_max_width(280.0);
-                ui.label("发送范围：对话历史、目标身份，以及开启时的所选终端当前视口（最多 6000 字符）。敏感行尽力遮盖，不读取文件。");
-                if ui.add_enabled(self.agent_context, egui::Button::new("预览终端发送内容")).clicked() {
+                ui.label(tr("发送范围：对话历史、目标身份，以及开启时的所选终端当前视口（最多 6000 字符）。敏感行尽力遮盖，不读取文件。"));
+                if ui.add_enabled(self.agent_context, egui::Button::new(tr("预览终端发送内容"))).clicked() {
                     self.agent_context_preview = true;
                 }
             });
-            ui.checkbox(&mut self.agent_context, egui::RichText::new("当前窗口信息").size(11.0).color(ui.visuals().weak_text_color()));
+            ui.checkbox(&mut self.agent_context, egui::RichText::new(tr("当前窗口信息")).size(11.0).color(ui.visuals().weak_text_color()));
         });
         });
         if self.agent_context {
-            egui::Window::new("终端上下文预览")
+            egui::Window::new(tr("终端上下文预览"))
                 .open(&mut self.agent_context_preview)
                 .default_width(560.0)
                 .show(ui.ctx(), |ui| {
@@ -653,7 +661,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.label(text);
                         });
-                    ui.weak("遮盖无法识别所有敏感内容；不适合发送时请关闭上下文。");
+                    ui.weak(tr("遮盖无法识别所有敏感内容；不适合发送时请关闭上下文。"));
                 });
         }
     }
@@ -665,7 +673,7 @@ impl App {
             .profiles
             .iter()
             .find(|p| Some(p.id) == self.config.ai.default_id);
-        let label = selected.map(|p| p.model.as_str()).unwrap_or("选择模型");
+        let label = selected.map(|p| p.model.as_str()).unwrap_or(tr("选择模型"));
         let limit = if compact { 12 } else { 18 };
         let short: String = label.chars().take(limit).collect();
         let label = if label.chars().count() > limit {
@@ -688,20 +696,20 @@ impl App {
                                     format!("{} · {}", profile.name, profile.model),
                                 ),
                             )
-                            .on_disabled_hover_text("会执行模式需要 Anthropic Messages 接口；此配置可用于通用问答与命令建议")
+                            .on_disabled_hover_text(tr("会执行模式需要 Anthropic Messages 接口；此配置可用于通用问答与命令建议"))
                             .clicked()
                         {
                             chosen = Some(profile.id);
                             ui.close();
                         }
                     }
-                    ui.weak("在 AI 设置中添加或编辑模型；选择后地址、密钥和模型一起生效。会执行模式需要 Anthropic 接口。");
+                    ui.weak(tr("在 AI 设置中添加或编辑模型；选择后地址、密钥和模型一起生效。会执行模式需要 Anthropic 接口。"));
                 })
                 .response
                 .on_hover_text(
                     selected
                         .map(|p| format!("{} · {}\n{}", p.name, p.model, p.base_url))
-                        .unwrap_or_else(|| "请在 AI 设置中添加 Anthropic 模型配置".into()),
+                        .unwrap_or_else(|| tr("请在 AI 设置中添加 Anthropic 模型配置").into()),
                 );
         });
         if let Some(id) = chosen.filter(|id| Some(*id) != self.config.ai.default_id) {

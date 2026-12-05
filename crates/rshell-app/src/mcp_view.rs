@@ -1,4 +1,5 @@
 use super::{App, Tab, Terminal};
+use crate::i18n::{is_en, tr};
 use eframe::egui;
 use rshell_core::mcp::{
     self, Access, Call, CommandRuleMatching, CommandRuleMode, CompiledCommandRules, Connection,
@@ -28,12 +29,12 @@ enum Page {
 }
 
 fn access_label(access: Access) -> &'static str {
-    match access {
+    tr(match access {
         Access::Denied => "禁止访问",
         Access::ReadOnly => "只读",
         Access::ReadWrite => "读写",
         Access::CommandOnly => "仅提交命令",
-    }
+    })
 }
 
 fn mcp_section(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
@@ -705,23 +706,25 @@ impl App {
             |ui| {
                 super::settings_view::dialog_style(ui, self.config.ui_font_size);
                 ui.set_width((ctx.content_rect().width() - 64.0).clamp(280.0, 560.0));
-                ui.heading("确认 MCP 命令");
+                ui.heading(tr("确认 MCP 命令"));
                 let valid = egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 210.0).max(160.0))
                     .show(ui, |ui| {
                         mcp_section(ui, |ui| {
-                            ui.strong("目标终端");
+                            ui.strong(tr("目标终端"));
                             if let Some(tab) =
                                 self.tabs.iter().find(|tab| pending.binding.matches(tab))
                             {
                                 ui.label(tab.execution_identity());
                             }
                             ui.weak(format!(
-                                "来源 · {} / {}",
-                                pending.record.connection, pending.record.client
+                                "{} · {} / {}",
+                                tr("来源"),
+                                pending.record.connection,
+                                pending.record.client
                             ));
                         });
-                        ui.strong("本次命令");
+                        ui.strong(tr("本次命令"));
                         if ui
                             .add(
                                 egui::TextEdit::multiline(&mut pending.command)
@@ -736,9 +739,9 @@ impl App {
                             pending.checked = false;
                         }
                         for (title, value) in [
-                            ("用途", &pending.record.purpose),
-                            ("影响", &pending.record.impact),
-                            ("前提", &pending.record.prerequisites),
+                            (tr("用途"), &pending.record.purpose),
+                            (tr("影响"), &pending.record.impact),
+                            (tr("前提"), &pending.record.prerequisites),
                         ] {
                             ui.label(egui::RichText::new(format!("{title}  {value}")).weak());
                         }
@@ -750,21 +753,21 @@ impl App {
                     })
                     .inner;
                 if let Err(error) = &valid {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    ui.colored_label(ui.visuals().error_fg_color, tr(error));
                 }
                 ui.checkbox(
                     &mut pending.checked,
-                    "我已核对目标、命令和终端提示符，当前输入行为空",
+                    tr("我已核对目标、命令和终端提示符，当前输入行为空"),
                 );
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     approve = ui
                         .add_enabled(
                             pending.checked && valid.is_ok(),
-                            egui::Button::new("发送本次命令").selected(true),
+                            egui::Button::new(tr("发送本次命令")).selected(true),
                         )
                         .clicked();
-                    decline = ui.button("拒绝").clicked();
+                    decline = ui.button(tr("拒绝")).clicked();
                 });
             },
         );
@@ -796,31 +799,31 @@ impl App {
         ui.spacing_mut().item_spacing.y = 8.0;
         let status = self.mcp.service_status.borrow().clone();
         ui.horizontal_wrapped(|ui| {
-            ui.heading("MCP 服务");
+            ui.heading(tr("MCP 服务"));
             ui.add(crate::composer_icons::image(
                 crate::composer_icons::Icon::Help,
                 ui.visuals().weak_text_color(),
             ))
-            .on_hover_text("外部 AI 客户端通过本机 stdio 接入，由 RShell 管理终端授权。");
+            .on_hover_text(tr("外部 AI 客户端通过本机 stdio 接入，由 RShell 管理终端授权。"));
             if !status.is_empty() {
-                ui.weak(status);
+                ui.weak(tr(&status));
             }
         });
         if !self.mcp.error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.mcp.error);
+            ui.colored_label(ui.visuals().error_fg_color, tr(&self.mcp.error));
         }
         if self.mcp.load.is_some() {
-            ui.label("正在读取配置与历史");
+            ui.label(tr("正在读取配置与历史"));
             return;
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             for (page, title) in [
-                (Page::Access, "接入方式"),
-                (Page::Tools, "能力"),
-                (Page::Permissions, "权限管理"),
-                (Page::CommandRules, "命令规则"),
-                (Page::History, "历史命令"),
+                (Page::Access, tr("接入方式")),
+                (Page::Tools, tr("能力")),
+                (Page::Permissions, tr("权限管理")),
+                (Page::CommandRules, tr("命令规则")),
+                (Page::History, tr("历史命令")),
             ] {
                 let tab = egui::Button::new(title)
                     .selected(self.mcp.page == page)
@@ -842,20 +845,20 @@ impl App {
             ui.horizontal(|ui| {
                 if self.mcp.save.is_some() {
                     ui.spinner();
-                    ui.weak("正在保存");
+                    ui.weak(tr("正在保存"));
                 } else {
                     let primary =
                         crate::ui_appearance::colors(&self.config, !self.config.light_theme)
                             .primary;
                     let save = egui::Button::new(
-                        egui::RichText::new("保存配置")
+                        egui::RichText::new(tr("保存配置"))
                             .color(crate::ui_appearance::text_on(primary)),
                     )
                     .fill(crate::ui_appearance::color(primary));
                     if ui.add_sized([88.0, 28.0], save).clicked() {
                         self.mcp.save_settings(self.mcp.draft.clone());
                     }
-                    ui.weak("保存后生效，客户端需重新连接");
+                    ui.weak(tr("保存后生效，客户端需重新连接"));
                 }
             });
         }
@@ -881,14 +884,14 @@ impl App {
                 Page::Tools => {
                     for (title, tool, detail) in [
                         (
-                            "读取终端视口",
+                            tr("读取终端视口"),
                             "read_terminal",
-                            "读取已绑定标签的可见内容，最多 8 KiB。内容在返回客户端前脱敏。",
+                            tr("读取已绑定标签的可见内容，最多 8 KiB。内容在返回客户端前脱敏。"),
                         ),
                         (
-                            "提交命令建议",
+                            tr("提交命令建议"),
                             "execute_command",
-                            "命令通过规则检查后提交。默认需要逐条确认，关闭审批后可直接发送。",
+                            tr("命令通过规则检查后提交。默认需要逐条确认，关闭审批后可直接发送。"),
                         ),
                     ] {
                         mcp_section(ui, |ui| {
@@ -905,13 +908,13 @@ impl App {
     fn draw_mcp_access(&mut self, ui: &mut egui::Ui, current: &Settings) {
         mcp_section(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("本机接入");
+                ui.strong(tr("本机接入"));
                 ui.monospace("stdio");
             });
-            ui.checkbox(&mut self.mcp.draft.enabled, "启用本地 MCP 服务");
+            ui.checkbox(&mut self.mcp.draft.enabled, tr("启用本地 MCP 服务"));
             let mut require_confirmation = !self.mcp.draft.auto_execute;
             if ui
-                .checkbox(&mut require_confirmation, "命令需要逐条审批")
+                .checkbox(&mut require_confirmation, tr("命令需要逐条审批"))
                 .changed()
             {
                 self.mcp.draft.auto_execute = !require_confirmation;
@@ -920,20 +923,20 @@ impl App {
                 crate::composer_icons::Icon::Help,
                 ui.visuals().weak_text_color(),
             ))
-            .on_hover_text(
+            .on_hover_text(tr(
                 "开启时每条命令都显示确认窗口。关闭后，已授权且已绑定会话的 MCP 命令直接提交，调用仍写入审计历史。",
-            );
+            ));
             if !require_confirmation {
-                ui.weak("已授权并绑定的命令会直接写入终端并回车，调用仍写入审计历史。");
+                ui.weak(tr("已授权并绑定的命令会直接写入终端并回车，调用仍写入审计历史。"));
             }
-            ui.weak("启动 RShell 后，将连接配置添加到 MCP 客户端。");
+            ui.weak(tr("启动 RShell 后，将连接配置添加到 MCP 客户端。"));
         });
         ui.horizontal_wrapped(|ui| {
-            ui.strong("客户端连接");
+            ui.strong(tr("客户端连接"));
             if ui
                 .add_enabled(
                     self.mcp.draft.connections.len() < mcp::MAX_CONNECTIONS,
-                    egui::Button::new("新建连接"),
+                    egui::Button::new(tr("新建连接")),
                 )
                 .clicked()
             {
@@ -948,7 +951,7 @@ impl App {
             }
         });
         if self.mcp.draft.connections.is_empty() {
-            ui.weak("暂无连接。新建后可绑定终端并复制客户端配置。");
+            ui.weak(tr("暂无连接。新建后可绑定终端并复制客户端配置。"));
         }
 
         let active = self
@@ -971,26 +974,26 @@ impl App {
             ui.push_id(connection.id, |ui| {
                 mcp_section(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("名称");
-                        ui.add(egui::TextEdit::singleline(&mut connection.name).hint_text("连接名称").char_limit(64).desired_width(220.0));
-                        ui.checkbox(&mut connection.enabled, "启用");
+                        ui.label(tr("名称"));
+                        ui.add(egui::TextEdit::singleline(&mut connection.name).hint_text(tr("连接名称")).char_limit(64).desired_width(220.0));
+                        ui.checkbox(&mut connection.enabled, tr("启用"));
                     });
                     let bound = self.mcp.bindings.get(&connection.id)
                         .and_then(|binding| self.tabs.iter().find(|tab| binding.matches(tab)));
-                    ui.label(bound.map(|tab| format!("已绑定 · {}", tab.execution_identity()))
-                        .unwrap_or_else(|| "尚未绑定终端标签".into()));
+                    ui.label(bound.map(|tab| format!("{} · {}", tr("已绑定"), tab.execution_identity()))
+                        .unwrap_or_else(|| tr("尚未绑定终端标签").into()));
                     if let Some(last) = self.mcp.records.iter().find(|record| record.connection_id == connection.id) {
-                        ui.weak(format!("最近调用 {} · {}", mcp::display_time(last.time), status_label(&last.status)));
+                        ui.weak(format!("{} {} · {}", tr("最近调用"), mcp::display_time(last.time), status_label(&last.status)));
                     }
                     let saved = current.connections.iter().any(|item| item.id == connection.id);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(saved && active.is_some(), egui::Button::new("绑定当前标签"))
-                            .on_hover_text(active.as_ref().map_or("请先连接目标标签", |(name, _)| name.as_str()))
-                            .on_disabled_hover_text("请保存连接，并打开要绑定的终端")
+                        if ui.add_enabled(saved && active.is_some(), egui::Button::new(tr("绑定当前标签")))
+                            .on_hover_text(active.as_ref().map_or(tr("请先连接目标标签"), |(name, _)| name.as_str()))
+                            .on_disabled_hover_text(tr("请保存连接，并打开要绑定的终端"))
                             .clicked() {
                             bind = Some(connection.id);
                         }
-                        if ui.add_enabled(saved, egui::Button::new("复制 MCP 配置")).clicked() {
+                        if ui.add_enabled(saved, egui::Button::new(tr("复制 MCP 配置"))).clicked() {
                             match std::env::current_exe() {
                                 Ok(exe) => {
                                     let key = format!("rshell-{}", connection.id);
@@ -999,15 +1002,15 @@ impl App {
                                     }}});
                                     ui.ctx().copy_text(serde_json::to_string_pretty(&config).unwrap());
                                 }
-                                Err(error) => self.mcp.error = format!("无法取得程序路径：{error}"),
+                                Err(error) => self.mcp.error = format!("{}{error}", tr("无法取得程序路径：")),
                             }
                         }
-                        ui.menu_button("连接操作", |ui| {
-                            if ui.add_enabled(saved, egui::Button::new("吊销旧配置")).clicked() {
+                        ui.menu_button(tr("连接操作"), |ui| {
+                            if ui.add_enabled(saved, egui::Button::new(tr("吊销旧配置"))).clicked() {
                                 renew = Some(connection.id);
                                 ui.close();
                             }
-                            if ui.button("移除连接").clicked() {
+                            if ui.button(tr("移除连接")).clicked() {
                                 remove = Some(connection.id);
                                 ui.close();
                             }
@@ -1053,8 +1056,8 @@ impl App {
 
     fn draw_mcp_permissions(&mut self, ui: &mut egui::Ui, current: &Settings) {
         mcp_section(ui, |ui| {
-            ui.strong("全局默认权限");
-            ui.weak("使用「继承」的会话会跟随此设置。");
+            ui.strong(tr("全局默认权限"));
+            ui.weak(tr("使用「继承」的会话会跟随此设置。"));
             ui.horizontal_wrapped(|ui| {
                 for access in [Access::Denied, Access::ReadOnly, Access::ReadWrite] {
                     let button = egui::Button::new(access_label(access))
@@ -1065,22 +1068,22 @@ impl App {
                     }
                 }
             });
-            ui.label(match self.mcp.draft.default_access {
+            ui.label(tr(match self.mcp.draft.default_access {
                 Access::Denied => "禁止读取视口和提交命令。",
                 Access::ReadOnly => "仅允许读取已绑定终端的视口。",
                 Access::ReadWrite => "允许读取视口和提交命令建议，每条命令仍需在 RShell 中确认。",
                 Access::CommandOnly => "允许提交命令建议，每条命令仍需在 RShell 中确认。",
-            });
+            }));
         });
 
         mcp_section(ui, |ui| {
-            ui.strong("会话权限控制");
+            ui.strong(tr("会话权限控制"));
             let mut entries: Vec<(Uuid, bool, String, String)> = Vec::new();
             entries.push((
                 Uuid::nil(),
                 true,
-                "本地终端".into(),
-                "本机 PowerShell / Shell".into(),
+                tr("本地终端").into(),
+                tr("本机 PowerShell / Shell").into(),
             ));
             let mut seen = std::collections::HashSet::new();
             for profile in &self.config.profiles {
@@ -1106,18 +1109,19 @@ impl App {
                         .is_some()
                 })
                 .count();
-            ui.weak(format!(
-                "共 {} 个会话 · {overrides} 个单独设置",
-                entries.len()
-            ));
+            ui.weak(if is_en() {
+                format!("{} sessions · {overrides} overridden", entries.len())
+            } else {
+                format!("共 {} 个会话 · {overrides} 个单独设置", entries.len())
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.mcp.session_filter)
-                        .hint_text("搜索会话")
+                        .hint_text(tr("搜索会话"))
                         .desired_width(170.0)
                         .char_limit(64),
                 );
-                ui.checkbox(&mut self.mcp.only_overrides, "仅单独设置");
+                ui.checkbox(&mut self.mcp.only_overrides, tr("仅单独设置"));
             });
             let query = self.mcp.session_filter.trim().to_lowercase();
             let only_overrides = self.mcp.only_overrides;
@@ -1146,10 +1150,10 @@ impl App {
                         let original = self.mcp.draft.session_access_override(session_id, local);
                         let mut access = original;
                         egui::ComboBox::from_id_salt("access")
-                            .selected_text(original.map_or("继承", access_label))
+                            .selected_text(original.map_or(tr("继承"), access_label))
                             .width(104.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut access, None, "继承");
+                                ui.selectable_value(&mut access, None, tr("继承"));
                                 for value in [
                                     Access::Denied,
                                     Access::ReadOnly,
@@ -1167,22 +1171,22 @@ impl App {
                             self.mcp.draft.set_session_access(session_id, local, access);
                         }
                         let source = if access.is_none() {
-                            "全局默认"
+                            tr("全局默认")
                         } else {
-                            "单独设置"
+                            tr("单独设置")
                         };
                         let effective =
                             access_label(self.mcp.draft.session_access(session_id, local));
                         let applied = current.session_access_override(session_id, local) == access
                             && current.session_access(session_id, local)
                                 == self.mcp.draft.session_access(session_id, local);
-                        let status = if applied { "生效" } else { "保存后" };
+                        let status = if applied { tr("生效") } else { tr("保存后") };
                         ui.weak(format!("{status} · {effective} · {source}"));
                     });
                 });
             }
             if visible == 0 {
-                ui.weak("没有符合筛选条件的会话。");
+                ui.weak(tr("没有符合筛选条件的会话。"));
             }
         });
     }
@@ -1190,17 +1194,17 @@ impl App {
     fn draw_mcp_command_rules(&mut self, ui: &mut egui::Ui) {
         let rules = &mut self.mcp.draft.command_rules;
         mcp_section(ui, |ui| {
-            ui.label("规则适用于所有获准提交命令的 MCP 连接和会话。");
+            ui.label(tr("规则适用于所有获准提交命令的 MCP 连接和会话。"));
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut rules.mode, CommandRuleMode::Off, "停用名单");
-                ui.selectable_value(&mut rules.mode, CommandRuleMode::Allowlist, "白名单");
-                ui.selectable_value(&mut rules.mode, CommandRuleMode::Denylist, "黑名单");
+                ui.selectable_value(&mut rules.mode, CommandRuleMode::Off, tr("停用名单"));
+                ui.selectable_value(&mut rules.mode, CommandRuleMode::Allowlist, tr("白名单"));
+                ui.selectable_value(&mut rules.mode, CommandRuleMode::Denylist, tr("黑名单"));
             });
-            ui.weak(match rules.mode {
+            ui.weak(tr(match rules.mode {
                 CommandRuleMode::Off => "保留已配置的名单。",
                 CommandRuleMode::Allowlist => "仅名单内的命令可进入确认。空白名单拦截所有命令。",
                 CommandRuleMode::Denylist => "拦截名单内的命令。空黑名单不拦截任何命令。",
-            });
+            }));
             match rules.mode {
                 CommandRuleMode::Off => {}
                 CommandRuleMode::Allowlist | CommandRuleMode::Denylist => {
@@ -1208,12 +1212,12 @@ impl App {
                         ui.selectable_value(
                             &mut rules.matching,
                             CommandRuleMatching::Regex,
-                            "正则匹配",
+                            tr("正则匹配"),
                         );
                         ui.selectable_value(
                             &mut rules.matching,
                             CommandRuleMatching::Exact,
-                            "精确匹配",
+                            tr("精确匹配"),
                         );
                     });
                     let list = if rules.mode == CommandRuleMode::Allowlist {
@@ -1221,14 +1225,14 @@ impl App {
                     } else {
                         &mut rules.denylist
                     };
-                    ui.label(match rules.matching {
+                    ui.label(tr(match rules.matching {
                         CommandRuleMatching::Regex => {
                             "每行一个正则表达式。搜索整条命令中的匹配，使用 ^ 和 $ 限定边界。"
                         }
                         CommandRuleMatching::Exact => {
                             "每行一条完整命令，包含参数。匹配区分大小写，忽略首尾空白。"
                         }
-                    });
+                    }));
                     ui.add(
                         egui::TextEdit::multiline(list)
                             .id_salt(if rules.mode == CommandRuleMode::Allowlist {
@@ -1250,13 +1254,13 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.mcp.search)
-                    .hint_text("搜索命令、来源、会话、时间和状态")
+                    .hint_text(tr("搜索命令、来源、会话、时间和状态"))
                     .char_limit(256),
             );
             if ui
                 .add_enabled(
                     self.mcp.pending.is_none() && self.mcp.clear.is_none(),
-                    egui::Button::new("清空历史"),
+                    egui::Button::new(tr("清空历史")),
                 )
                 .clicked()
             {
@@ -1286,7 +1290,7 @@ impl App {
                     ]
                     .into_iter()
                     .any(|text| text.to_lowercase().contains(&query))
-                    || status_label(&record.status).contains(&query)
+                    || status_label(&record.status).to_lowercase().contains(&query)
                     || mcp::display_time(record.time).contains(&query)
             })
             .take(200)
@@ -1308,25 +1312,30 @@ impl App {
                         record.client, record.tool, record.id
                     ));
                     if !record.output.is_empty() {
-                        ui.label("用户审阅的视口摘要");
+                        ui.label(tr("用户审阅的视口摘要"));
                         ui.monospace(&record.output);
                     }
                     if reviewable.is_some_and(|(id, _)| id == record.id)
                         && record.status == "submitted"
-                        && ui.button("审阅当前视口并附到记录").clicked()
+                        && ui.button(tr("审阅当前视口并附到记录")).clicked()
                     {
                         review = true;
                     }
                     if record.tool == "execute_command" {
-                        ui.label(format!("原建议  {}", record.proposed));
+                        ui.label(format!("{}  {}", tr("原建议"), record.proposed));
                         if !record.submitted.is_empty() {
-                            ui.label(format!("确认文本  {}", record.submitted));
+                            ui.label(format!("{}  {}", tr("确认文本"), record.submitted));
                         }
                         ui.label(format!(
-                            "用途  {}\n影响  {}\n前提  {}",
-                            record.purpose, record.impact, record.prerequisites
+                            "{}  {}\n{}  {}\n{}  {}",
+                            tr("用途"),
+                            record.purpose,
+                            tr("影响"),
+                            record.impact,
+                            tr("前提"),
+                            record.prerequisites
                         ));
-                        if ui.button("复制脱敏命令").clicked() {
+                        if ui.button(tr("复制脱敏命令")).clicked() {
                             ui.ctx().copy_text(if record.submitted.is_empty() {
                                 record.proposed.clone()
                             } else {
@@ -1334,12 +1343,16 @@ impl App {
                             });
                         }
                     } else {
-                        ui.label(format!("返回 {} 字节", record.size));
+                        ui.label(if is_en() {
+                            format!("Returned {} bytes", record.size)
+                        } else {
+                            format!("返回 {} 字节", record.size)
+                        });
                     }
                 });
         }
         if self.mcp.records.is_empty() {
-            ui.weak("暂无 MCP 调用记录");
+            ui.weak(tr("暂无 MCP 调用记录"));
         }
         if review
             && let Some((id, tab)) = reviewable
@@ -1352,8 +1365,8 @@ impl App {
             let mut cancel = false;
             let modal = egui::Modal::new(egui::Id::unique("mcp-review")).show(ui.ctx(), |ui| {
                 ui.set_max_width(560.0);
-                ui.heading("审阅输出摘要");
-                ui.label("视口可能含有旧输出。确认后将脱敏摘要保存到本地历史。");
+                ui.heading(tr("审阅输出摘要"));
+                ui.label(tr("视口可能含有旧输出。确认后将脱敏摘要保存到本地历史。"));
                 ui.add(
                     egui::TextEdit::multiline(&mut text)
                         .desired_rows(8)
@@ -1361,8 +1374,8 @@ impl App {
                         .char_limit(2048),
                 );
                 ui.horizontal(|ui| {
-                    cancel = ui.button("取消").clicked();
-                    save = ui.button("保存摘要").clicked();
+                    cancel = ui.button(tr("取消")).clicked();
+                    save = ui.button(tr("保存摘要")).clicked();
                 });
             });
             if save && let Some(mut record) = self.mcp.records.iter().find(|r| r.id == id).cloned()
@@ -1378,13 +1391,13 @@ impl App {
         if self.mcp.clearing {
             let mut clear = false;
             let modal = egui::Modal::new(egui::Id::unique("mcp-clear")).show(ui.ctx(), |ui| {
-                ui.heading("清空本地 MCP 历史？");
-                ui.label("所有连接的本地命令和读屏记录将删除。");
+                ui.heading(tr("清空本地 MCP 历史？"));
+                ui.label(tr("所有连接的本地命令和读屏记录将删除。"));
                 ui.horizontal(|ui| {
-                    if ui.button("取消").clicked() {
+                    if ui.button(tr("取消")).clicked() {
                         self.mcp.clearing = false;
                     }
-                    clear = ui.button("清空").clicked();
+                    clear = ui.button(tr("清空")).clicked();
                 });
             });
             if modal.should_close() {
@@ -1401,8 +1414,8 @@ impl App {
     }
 }
 
-fn status_label(status: &str) -> &str {
-    match status {
+fn status_label(status: &str) -> &'static str {
+    tr(match status {
         "pending" => "待确认",
         "submitting" => "待提交",
         "submitted" => "已发送",
@@ -1418,7 +1431,7 @@ fn status_label(status: &str) -> &str {
         "busy" => "繁忙",
         "audit_unavailable" => "记录失败",
         _ => "参数无效",
-    }
+    })
 }
 
 #[cfg(test)]

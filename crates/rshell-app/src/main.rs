@@ -78,7 +78,15 @@ fn run() -> Result<()> {
         .try_lock()
         .context("RShell 已在运行，或无法锁定配置目录")?;
     let path = dir.join("config.json");
-    let config = Config::load(&path)?;
+    let mut config = Config::load(&path)?;
+    let has_saved_language = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value.get("language").cloned())
+        .is_some();
+    if !has_saved_language {
+        config.language = i18n::detect_system_language();
+    }
     i18n::set_language(config.language);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)

@@ -353,7 +353,64 @@ impl DockNode {
         }
     }
 
-    fn insert_at_leaf(self, leaf_id: Uuid, item: DockItem, side: Option<DropSide>) -> (Self, bool) {
+    fn remove_item_in_leaf(self, leaf_id: Uuid, target: DockItem) -> (Option<Self>, bool) {
+        match self {
+            Self::Leaf {
+                id,
+                mut items,
+                mut active,
+            } if id == leaf_id => {
+                let Some(pos) = items.iter().position(|item| *item == target) else {
+                    return (Some(Self::Leaf { id, items, active }), false);
+                };
+                items.remove(pos);
+                if items.is_empty() {
+                    return (None, true);
+                }
+                if active == target {
+                    active = items[pos.min(items.len() - 1)];
+                }
+                (Some(Self::Leaf { id, items, active }), true)
+            }
+            Self::Leaf { .. } => (Some(self), false),
+            Self::Split {
+                id,
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let (first_next, removed_first) = first.remove_item_in_leaf(leaf_id, target);
+                let (second_next, removed_second) = if removed_first {
+                    (Some(*second), false)
+                } else {
+                    second.remove_item_in_leaf(leaf_id, target)
+                };
+                let removed = removed_first || removed_second;
+                match (first_next, second_next) {
+                    (Some(a), Some(b)) => (
+                        Some(Self::Split {
+                            id,
+                            axis,
+                            ratio,
+                            first: Box::new(a),
+                            second: Box::new(b),
+                        }),
+                        removed,
+                    ),
+                    (Some(only), None) | (None, Some(only)) => (Some(only), removed),
+                    (None, None) => (None, removed),
+                }
+            }
+        }
+    }
+
+    fn insert_at_leaf(
+        self,
+        leaf_id: Uuid,
+        item: DockItem,
+        side: Option<DropSide>,
+    ) -> (Self, Option<Uuid>) {
         match self {
             Self::Leaf {
                 id,
@@ -361,6 +418,14 @@ impl DockNode {
                 active,
             } if id == leaf_id => match side {
                 None => {
+                    if matches!(item, DockItem::Terminal(_)) {
+                        items.retain(|i| *i != DockItem::EmptyTerminal);
+                    }
+                    if item == DockItem::EmptyTerminal
+                        && items.iter().any(|i| matches!(i, DockItem::Terminal(_)))
+                    {
+                        return (Self::Leaf { id, items, active }, Some(id));
+                    }
                     if !items.contains(&item) {
                         items.push(item);
                     }
@@ -370,22 +435,26 @@ impl DockNode {
                             items,
                             active: item,
                         },
-                        true,
+                        Some(id),
                     )
                 }
                 Some(drop_side) => {
                     let existing = Self::Leaf { id, items, active };
                     let incoming = Self::leaf(vec![item], item);
+                    let incoming_id = match &incoming {
+                        Self::Leaf { id, .. } => *id,
+                        _ => unreachable!(),
+                    };
                     let (axis, first, second) = match drop_side {
                         DropSide::Left => (SplitAxis::Horizontal, incoming, existing),
                         DropSide::Right => (SplitAxis::Horizontal, existing, incoming),
                         DropSide::Top => (SplitAxis::Vertical, incoming, existing),
                         DropSide::Bottom => (SplitAxis::Vertical, existing, incoming),
                     };
-                    (Self::split(axis, 0.5, first, second), true)
+                    (Self::split(axis, 0.5, first, second), Some(incoming_id))
                 }
             },
-            Self::Leaf { .. } => (self, false),
+            Self::Leaf { .. } => (self, None),
             Self::Split {
                 id,
                 axis,
@@ -394,7 +463,7 @@ impl DockNode {
                 second,
             } => {
                 let (first_next, inserted) = first.insert_at_leaf(leaf_id, item, side);
-                if inserted {
+                if inserted.is_some() {
                     return (
                         Self::Split {
                             id,
@@ -403,7 +472,7 @@ impl DockNode {
                             first: Box::new(first_next),
                             second,
                         },
-                        true,
+                        inserted,
                     );
                 }
                 let (second_next, inserted) = second.insert_at_leaf(leaf_id, item, side);
@@ -558,6 +627,7 @@ pub struct FloatingPanel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DockDragPayload {
     pub item: DockItem,
+    pub source_leaf: Option<Uuid>,
 }
 
 #[derive(Clone, Debug)]
@@ -742,6 +812,11 @@ impl DockWorkspace {
         self.dirty = true;
     }
 
+    pub fn reset_default(&mut self, tab_ids: &[Uuid], active_tab: Option<Uuid>) {
+        *self = Self::preset(LayoutPreset::Classic, tab_ids, active_tab);
+        self.dirty = false;
+    }
+
     pub fn toggle_tool(&mut self, item: DockItem) {
         debug_assert!(item.is_tool());
         if self.is_docked(item) || self.is_floating(item) {
@@ -805,11 +880,88 @@ impl DockWorkspace {
         changed
     }
 
+    pub fn remove_item_in_leaf(&mut self, leaf_id: Uuid, item: DockItem) -> bool {
+        let Some(root) = self.root.take() else {
+            return false;
+        };
+        let (next_root, removed) = root.remove_item_in_leaf(leaf_id, item);
+        self.root = next_root;
+        if removed {
+            let mut all_leaves = Vec::new();
+            let mut term_leaves = Vec::new();
+            if let Some(root) = self.root.as_ref() {
+                root.collect_leaf_ids(&mut all_leaves);
+                root.collect_terminal_leaf_ids(&mut term_leaves);
+            }
+            if self.focused_leaf.is_none_or(|id| !all_leaves.contains(&id)) {
+                self.focused_leaf = term_leaves
+                    .first()
+                    .copied()
+                    .or_else(|| all_leaves.first().copied());
+            }
+            self.dirty = true;
+        }
+        removed
+    }
+
+    pub fn can_close_empty_terminal(&self, leaf_id: Uuid) -> bool {
+        let Some(DockNode::Leaf { items, .. }) = self.find_node(leaf_id) else {
+            return false;
+        };
+        if !items.contains(&DockItem::EmptyTerminal) {
+            return false;
+        }
+        let has_other_terminal = items.iter().any(|i| matches!(i, DockItem::Terminal(_)));
+        has_other_terminal || self.terminal_leaf_count() > 1
+    }
+
+    pub fn close_empty_terminal(&mut self, leaf_id: Uuid) -> bool {
+        if !self.can_close_empty_terminal(leaf_id) {
+            return false;
+        }
+        self.remove_item_in_leaf(leaf_id, DockItem::EmptyTerminal)
+    }
+
+    pub fn split_leaf_with_empty_terminal(&mut self, leaf_id: Uuid, side: DropSide) -> bool {
+        let Some(root) = self.root.take() else {
+            let leaf = DockNode::leaf(vec![DockItem::EmptyTerminal], DockItem::EmptyTerminal);
+            let id = match &leaf {
+                DockNode::Leaf { id, .. } => *id,
+                _ => unreachable!(),
+            };
+            self.root = Some(leaf);
+            self.focused_leaf = Some(id);
+            self.dirty = true;
+            return true;
+        };
+        let (next, inserted) = root.insert_at_leaf(leaf_id, DockItem::EmptyTerminal, Some(side));
+        self.root = Some(next);
+        if let Some(new_id) = inserted {
+            self.focused_leaf = Some(new_id);
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn dock_item(&mut self, item: DockItem, target: DropTarget) {
+        self.dock_item_from(item, None, target);
+    }
+
+    pub fn dock_item_from(
+        &mut self,
+        item: DockItem,
+        source_leaf: Option<Uuid>,
+        target: DropTarget,
+    ) {
         // Avoid no-op drop onto self single-item leaf
         if let DropTarget::LeafCenter { leaf_id } | DropTarget::LeafEdge { leaf_id, .. } = target
-            && let Some(root) = self.root.as_ref()
-            && let Some(src_leaf) = root.find_leaf_containing(item)
+            && let Some(src_leaf) = source_leaf.or_else(|| {
+                self.root
+                    .as_ref()
+                    .and_then(|root| root.find_leaf_containing(item))
+            })
             && src_leaf == leaf_id
         {
             if let Some(DockNode::Leaf { items, .. }) = self.find_node(leaf_id)
@@ -826,7 +978,11 @@ impl DockWorkspace {
         self.collapsed.retain(|(i, _)| *i != item);
         self.floating.retain(|p| p.item != item);
         if let Some(root) = self.root.take() {
-            let (next_root, _) = root.remove_item(item);
+            let (next_root, _) = if let Some(src_leaf) = source_leaf {
+                root.remove_item_in_leaf(src_leaf, item)
+            } else {
+                root.remove_item(item)
+            };
             self.root = next_root;
         }
 
@@ -855,18 +1011,19 @@ impl DockWorkspace {
                 if let Some(root) = self.root.take() {
                     let (next, inserted) = root.insert_at_leaf(leaf_id, item, Some(side));
                     self.root = Some(next);
-                    if !inserted {
+                    if let Some(id) = inserted {
+                        self.focused_leaf = Some(id);
+                    } else {
                         self.dock_item(item, DropTarget::RootEdge(side));
                         return;
                     }
                 } else {
-                    self.root = Some(DockNode::leaf(vec![item], item));
-                }
-                if let Some(id) = self
-                    .root
-                    .as_ref()
-                    .and_then(|r| r.find_leaf_containing(item))
-                {
+                    let leaf = DockNode::leaf(vec![item], item);
+                    let id = match &leaf {
+                        DockNode::Leaf { id, .. } => *id,
+                        _ => unreachable!(),
+                    };
+                    self.root = Some(leaf);
                     self.focused_leaf = Some(id);
                 }
             }
@@ -874,18 +1031,19 @@ impl DockWorkspace {
                 if let Some(root) = self.root.take() {
                     let (next, inserted) = root.insert_at_leaf(leaf_id, item, None);
                     self.root = Some(next);
-                    if !inserted {
+                    if let Some(id) = inserted {
+                        self.focused_leaf = Some(id);
+                    } else {
                         self.dock_item(item, DropTarget::RootEdge(DropSide::Right));
                         return;
                     }
                 } else {
-                    self.root = Some(DockNode::leaf(vec![item], item));
-                }
-                if let Some(id) = self
-                    .root
-                    .as_ref()
-                    .and_then(|r| r.find_leaf_containing(item))
-                {
+                    let leaf = DockNode::leaf(vec![item], item);
+                    let id = match &leaf {
+                        DockNode::Leaf { id, .. } => *id,
+                        _ => unreachable!(),
+                    };
+                    self.root = Some(leaf);
                     self.focused_leaf = Some(id);
                 }
             }
@@ -955,8 +1113,19 @@ impl DockWorkspace {
         target_leaf: Uuid,
         insert_index: usize,
     ) {
+        self.reorder_or_insert_in_leaf_from(item, None, target_leaf, insert_index);
+    }
+
+    pub fn reorder_or_insert_in_leaf_from(
+        &mut self,
+        item: DockItem,
+        source_leaf: Option<Uuid>,
+        target_leaf: Uuid,
+        insert_index: usize,
+    ) {
         // Case 1: Reorder within the same leaf
-        if let Some(root) = self.root.as_mut()
+        if source_leaf.is_none_or(|src| src == target_leaf)
+            && let Some(root) = self.root.as_mut()
             && let Some((items, active)) = root.find_leaf_mut(target_leaf)
             && let Some(old_idx) = items.iter().position(|i| *i == item)
         {
@@ -978,14 +1147,25 @@ impl DockWorkspace {
         self.collapsed.retain(|(i, _)| *i != item);
         self.floating.retain(|p| p.item != item);
         if let Some(root) = self.root.take() {
-            let (next_root, _) = root.remove_item(item);
+            let (next_root, _) = if let Some(src_leaf) = source_leaf {
+                root.remove_item_in_leaf(src_leaf, item)
+            } else {
+                root.remove_item(item)
+            };
             self.root = next_root;
         }
         if let Some(root) = self.root.as_mut()
             && let Some((items, active)) = root.find_leaf_mut(target_leaf)
         {
-            if item.is_terminal() {
+            if matches!(item, DockItem::Terminal(_)) {
                 items.retain(|i| *i != DockItem::EmptyTerminal);
+            }
+            if item == DockItem::EmptyTerminal
+                && items.iter().any(|i| matches!(i, DockItem::Terminal(_)))
+            {
+                self.focused_leaf = Some(target_leaf);
+                self.dirty = true;
+                return;
             }
             if !items.contains(&item) {
                 let idx = insert_index.min(items.len());
@@ -1021,17 +1201,26 @@ impl DockWorkspace {
             .focused_leaf
             .filter(|id| term_leaves.contains(id))
             .or_else(|| term_leaves.first().copied());
-        let item = new_tab
-            .map(DockItem::Terminal)
-            .unwrap_or(DockItem::EmptyTerminal);
         let side = match axis {
             SplitAxis::Horizontal => DropSide::Right,
             SplitAxis::Vertical => DropSide::Bottom,
         };
-        if let Some(leaf_id) = target_leaf {
-            self.dock_item(item, DropTarget::LeafEdge { leaf_id, side });
-        } else {
-            self.dock_item(item, DropTarget::RootEdge(side));
+        match new_tab {
+            Some(tab_id) => {
+                let item = DockItem::Terminal(tab_id);
+                if let Some(leaf_id) = target_leaf {
+                    self.dock_item(item, DropTarget::LeafEdge { leaf_id, side });
+                } else {
+                    self.dock_item(item, DropTarget::RootEdge(side));
+                }
+            }
+            None => {
+                if let Some(leaf_id) = target_leaf {
+                    self.split_leaf_with_empty_terminal(leaf_id, side);
+                } else {
+                    self.dock_item(DockItem::EmptyTerminal, DropTarget::RootEdge(side));
+                }
+            }
         }
     }
 
@@ -1061,7 +1250,7 @@ impl DockWorkspace {
                 _ => Vec::new(),
             };
             for item in to_remove {
-                self.remove_item(item);
+                self.remove_item_in_leaf(leaf_id, item);
             }
         }
         self.focused_leaf = Some(keep_leaf);
@@ -1474,7 +1663,13 @@ pub fn draw_edge_strip(
                         },
                     );
                 if btn.drag_started() {
-                    egui::DragAndDrop::set_payload(ui.ctx(), DockDragPayload { item });
+                    egui::DragAndDrop::set_payload(
+                        ui.ctx(),
+                        DockDragPayload {
+                            item,
+                            source_leaf: None,
+                        },
+                    );
                 }
                 if btn.hovered() {
                     ui.painter().rect_stroke(
@@ -1786,5 +1981,124 @@ mod tests {
             }
             other => panic!("expected preserved vertical split on empty, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn close_empty_terminal_allowed_only_when_not_last_terminal_pane() {
+        let tab = Uuid::new_v4();
+        let mut ws = DockWorkspace::preset(LayoutPreset::Classic, &[tab], Some(tab));
+        let tab_leaf = ws
+            .root
+            .as_ref()
+            .unwrap()
+            .find_leaf_containing(DockItem::Terminal(tab))
+            .unwrap();
+        assert!(!ws.can_close_empty_terminal(tab_leaf));
+
+        // Split off an empty terminal pane: now 2 terminal panes, empty one can be closed
+        assert!(ws.split_leaf_with_empty_terminal(tab_leaf, DropSide::Right));
+        let empty_leaf = ws.focused_leaf.unwrap();
+        assert_ne!(empty_leaf, tab_leaf);
+        assert_eq!(ws.terminal_leaf_count(), 2);
+        assert!(ws.can_close_empty_terminal(empty_leaf));
+
+        assert!(ws.close_empty_terminal(empty_leaf));
+        assert_eq!(ws.terminal_leaf_count(), 1);
+        assert!(ws.is_docked(DockItem::Terminal(tab)));
+        assert!(!ws.is_docked(DockItem::EmptyTerminal));
+        assert_eq!(ws.focused_leaf, Some(tab_leaf));
+
+        // With 0 real tabs and 2 empty terminal panes, closing one leaves the last unclosable
+        ws.sync_terminals(&[], None);
+        let first_empty = ws
+            .root
+            .as_ref()
+            .unwrap()
+            .find_leaf_containing(DockItem::EmptyTerminal)
+            .unwrap();
+        assert!(!ws.can_close_empty_terminal(first_empty));
+        assert!(!ws.close_empty_terminal(first_empty));
+
+        assert!(ws.split_leaf_with_empty_terminal(first_empty, DropSide::Right));
+        let second_empty = ws.focused_leaf.unwrap();
+        assert_ne!(second_empty, first_empty);
+        assert_eq!(ws.terminal_leaf_count(), 2);
+        assert!(ws.can_close_empty_terminal(first_empty));
+        assert!(ws.can_close_empty_terminal(second_empty));
+
+        assert!(ws.close_empty_terminal(second_empty));
+        assert_eq!(ws.terminal_leaf_count(), 1);
+        assert!(ws.find_node(first_empty).is_some());
+        assert!(!ws.can_close_empty_terminal(first_empty));
+        assert!(!ws.close_empty_terminal(first_empty));
+
+        // Merged into a tool leaf alongside another terminal leaf: closes only EmptyTerminal
+        let mut ws = DockWorkspace::preset(LayoutPreset::Classic, &[tab], Some(tab));
+        let sess_leaf = ws
+            .root
+            .as_ref()
+            .unwrap()
+            .find_leaf_containing(DockItem::Sessions)
+            .unwrap();
+        ws.reorder_or_insert_in_leaf(DockItem::EmptyTerminal, sess_leaf, 1);
+        assert_eq!(ws.terminal_leaf_count(), 2);
+        assert!(ws.can_close_empty_terminal(sess_leaf));
+        assert!(ws.close_empty_terminal(sess_leaf));
+        assert_eq!(ws.terminal_leaf_count(), 1);
+        assert!(ws.is_docked(DockItem::Sessions));
+        assert!(!ws.is_docked(DockItem::EmptyTerminal));
+    }
+
+    #[test]
+    fn splitting_and_dragging_multiple_empty_terminals_preserves_siblings() {
+        let tab = Uuid::new_v4();
+        let mut ws = DockWorkspace::preset(LayoutPreset::Focus, &[tab], Some(tab));
+        let tab_leaf = ws.focused_leaf.unwrap();
+
+        ws.split_focused_terminal(SplitAxis::Horizontal, None);
+        let empty1 = ws.focused_leaf.unwrap();
+        ws.split_focused_terminal(SplitAxis::Vertical, None);
+        let empty2 = ws.focused_leaf.unwrap();
+        assert_eq!(ws.terminal_leaf_count(), 3);
+        assert_ne!(empty1, empty2);
+
+        // Dragging empty2 onto the real terminal leaf removes only empty2 without leaving EmptyTerminal there
+        ws.dock_item_from(
+            DockItem::EmptyTerminal,
+            Some(empty2),
+            DropTarget::LeafCenter { leaf_id: tab_leaf },
+        );
+        assert_eq!(ws.terminal_leaf_count(), 2);
+        assert!(ws.find_node(empty1).is_some());
+        assert!(ws.find_node(empty2).is_none());
+        if let Some(DockNode::Leaf { items, .. }) = ws.find_node(tab_leaf) {
+            assert_eq!(items, &vec![DockItem::Terminal(tab)]);
+        } else {
+            panic!("expected tab leaf");
+        }
+    }
+
+    #[test]
+    fn reset_default_restores_classic_layout_and_clears_transient_panels() {
+        let tab = Uuid::new_v4();
+        let mut ws = DockWorkspace::preset(LayoutPreset::ThreePanels, &[tab], Some(tab));
+        ws.collapse_to_edge(DockItem::Sftp, EdgeSide::Left);
+        ws.float_item(
+            DockItem::AiChat,
+            Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(320.0, 420.0)),
+        );
+        ws.split_focused_terminal(SplitAxis::Horizontal, None);
+        assert_eq!(ws.terminal_leaf_count(), 2);
+
+        ws.reset_default(&[tab], Some(tab));
+        assert_eq!(ws.active_preset(), Some(LayoutPreset::Classic));
+        assert_eq!(ws.terminal_leaf_count(), 1);
+        assert!(ws.is_docked(DockItem::Sessions));
+        assert!(ws.is_docked(DockItem::Terminal(tab)));
+        assert!(!ws.is_visible(DockItem::AiChat));
+        assert!(!ws.is_visible(DockItem::Sftp));
+        assert!(ws.collapsed.is_empty());
+        assert!(ws.floating.is_empty());
+        assert!(!ws.dirty);
     }
 }

@@ -103,9 +103,9 @@ fn folder_picker(
     salt: impl std::hash::Hash + std::fmt::Debug,
 ) {
     egui::ComboBox::from_id_salt(salt)
-        .selected_text(config.folder_path(*selected))
+        .selected_text(tr(&config.folder_path(*selected)))
         .show_ui(ui, |ui| {
-            ui.selectable_value(selected, None, "所有会话");
+            ui.selectable_value(selected, None, tr("所有会话"));
             let mut folders: Vec<_> = config
                 .folders
                 .iter()
@@ -368,7 +368,7 @@ impl Tab {
         let height = (ctx.content_rect().height() - 190.0).clamp(60.0, 320.0);
         let modal = egui::Modal::new(egui::Id::unique(("ssh_auth", self.id))).show(ctx, |ui| {
             ui.set_width(width);
-            ui.heading("SSH 交互式认证");
+            ui.heading(tr("SSH 交互式认证"));
             ui.label(target);
             ui.separator();
             let mut enter = false;
@@ -413,10 +413,10 @@ impl Tab {
                     .is_some_and(|answer| !answer.trim().is_empty());
             ui.horizontal(|ui| {
                 (
-                    ui.add_enabled(can_submit, egui::Button::new("继续"))
+                    ui.add_enabled(can_submit, egui::Button::new(tr("继续")))
                         .clicked()
                         || (can_submit && enter),
-                    ui.button("取消连接").clicked(),
+                    ui.button(tr("取消连接")).clicked(),
                 )
             })
             .inner
@@ -825,7 +825,6 @@ pub struct App {
     pending_disconnect: Option<Uuid>,
     terminal_focus_blocked: bool,
     updates: update_view::UpdateState,
-    about_open: bool,
 }
 
 struct HostEditor {
@@ -989,18 +988,18 @@ impl App {
             egui::Modal::new(egui::Id::unique("session_file_master_password")).show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 40.0).clamp(160.0, 360.0));
                 if dialog.export {
-                    ui.heading("设置导出主密码");
-                    ui.label("导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。");
-                    ui.label("至少 16 个字符，最多 1024 字节。");
+                    ui.heading(tr("设置导出主密码"));
+                    ui.label(tr("导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。"));
+                    ui.label(tr("至少 16 个字符，最多 1024 字节。"));
                 } else {
-                    ui.heading("输入导出时设置的主密码");
+                    ui.heading(tr("输入导出时设置的主密码"));
                 }
                 if let Some(error) = &dialog.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    ui.colored_label(ui.visuals().error_fg_color, tr(error));
                 }
                 let mut input = egui::TextEdit::singleline(&mut *dialog.password)
                     .password(true)
-                    .hint_text("主密码")
+                    .hint_text(tr("主密码"))
                     .char_limit(1024)
                     .desired_width(f32::INFINITY)
                     .show(ui);
@@ -1011,21 +1010,24 @@ impl App {
                 if dialog.export {
                     let mut confirmation = egui::TextEdit::singleline(&mut *dialog.confirmation)
                         .password(true)
-                        .hint_text("再次输入主密码")
+                        .hint_text(tr("再次输入主密码"))
                         .char_limit(1024)
                         .desired_width(f32::INFINITY)
                         .show(ui);
                     confirmation.state.clear_undoer();
                     if !dialog.confirmation.is_empty() && dialog.password != dialog.confirmation {
-                        ui.colored_label(ui.visuals().error_fg_color, "两次输入的主密码不同");
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            tr("两次输入的主密码不同"),
+                        );
                     }
                 }
                 let ready = rshell_core::rsh::valid_master_password(&dialog.password)
                     && (!dialog.export || dialog.password == dialog.confirmation);
                 ui.horizontal(|ui| {
-                    let label = if dialog.export { "导出" } else { "导入" };
+                    let label = if dialog.export { tr("导出") } else { tr("导入") };
                     let submit = ui.add_enabled(ready, egui::Button::new(label)).clicked();
-                    (submit, ui.button("取消").clicked())
+                    (submit, ui.button(tr("取消")).clicked())
                 })
                 .inner
             });
@@ -1094,10 +1096,10 @@ impl App {
                 )
                 .show(ctx, |ui| {
                     ui.set_width(320.0);
-                    ui.label(RichText::new("退出 RShell？").size(18.0).strong());
+                    ui.label(RichText::new(tr("退出 RShell？")).size(18.0).strong());
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("正在运行的会话将断开连接。")
+                        RichText::new(tr("正在运行的会话将断开连接。"))
                             .size(14.0)
                             .weak(),
                     );
@@ -1107,7 +1109,7 @@ impl App {
                         if ui
                             .add_sized(
                                 [116.0, 36.0],
-                                egui::Button::new("断开并退出").selected(true),
+                                egui::Button::new(tr("断开并退出")).selected(true),
                             )
                             .clicked()
                         {
@@ -1116,7 +1118,7 @@ impl App {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if ui
-                            .add_sized([80.0, 36.0], egui::Button::new("取消"))
+                            .add_sized([80.0, 36.0], egui::Button::new(tr("取消")))
                             .clicked()
                         {
                             self.confirm_exit_open = false;
@@ -1128,15 +1130,15 @@ impl App {
             egui::Modal::new(egui::Id::unique("confirm_close_tabs")).show(ctx, |ui| {
                 settings_view::dialog_style(ui, self.config.ui_font_size);
                 ui.set_width(320.0);
-                ui.heading("终止会话？");
-                ui.weak("选中的连接将断开。");
+                ui.heading(tr("终止会话？"));
+                ui.weak(tr("选中的连接将断开。"));
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("断开并关闭").clicked() {
+                    if ui.button(tr("断开并关闭")).clicked() {
                         self.pending_close = None;
                         close_tabs(&mut self.tabs, &mut self.active, target, mode);
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(tr("取消")).clicked() {
                         self.pending_close = None;
                     }
                 });
@@ -1146,10 +1148,10 @@ impl App {
             egui::Modal::new(egui::Id::unique("confirm_disconnect")).show(ctx, |ui| {
                 settings_view::dialog_style(ui, self.config.ui_font_size);
                 ui.set_width(320.0);
-                ui.heading("断开连接？");
+                ui.heading(tr("断开连接？"));
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("断开").clicked() {
+                    if ui.button(tr("断开")).clicked() {
                         self.pending_disconnect = None;
                         if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id)
                             && let Some(connection) = &tab.connection
@@ -1157,7 +1159,7 @@ impl App {
                             connection.disconnect();
                         }
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(tr("取消")).clicked() {
                         self.pending_disconnect = None;
                     }
                 });
@@ -1185,31 +1187,31 @@ impl App {
         let mut open = true;
         let mut import = false;
         let mut repair = false;
-        egui::Window::new("导入 Xshell 会话")
+        egui::Window::new(tr("导入 Xshell 会话"))
             .open(&mut open).collapsible(false).default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("导入 SSH / Telnet 配置与文件夹；新建独立导入目录，不覆盖现有会话。");
-                ui.label("不导入密码、私钥、脚本、代理、转发或主机信任。SSH 缺少用户名时需补填。Telnet 使用明文传输，登录信息在终端输入。");
-                ui.label("串口枚举参数尚不兼容，将跳过并计数。仅支持 UTF-8 / UTF-16 会话。");
-                ui.label("文件名支持 UTF-8 / GBK。已有中文乱码：选择原 XTS 后点「修复已导入名称」，无需重复导入。");
+                ui.label(tr("导入 SSH / Telnet 配置与文件夹；新建独立导入目录，不覆盖现有会话。"));
+                ui.label(tr("不导入密码、私钥、脚本、代理、转发或主机信任。SSH 缺少用户名时需补填。Telnet 使用明文传输，登录信息在终端输入。"));
+                ui.label(tr("串口枚举参数尚不兼容，将跳过并计数。仅支持 UTF-8 / UTF-16 会话。"));
+                ui.label(tr("文件名支持 UTF-8 / GBK。已有中文乱码：选择原 XTS 后点「修复已导入名称」，无需重复导入。"));
                 ui.add_enabled_ui(!busy && self.import_picker.is_none(), |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(420.0).hint_text("Xshell 导出的 .xts 文件路径"));
-                        if ui.button("浏览…").clicked() {
+                        ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(420.0).hint_text(tr("Xshell 导出的 .xts 文件路径")));
+                        if ui.button(tr("浏览…")).clicked() {
                             let (tx, rx) = std::sync::mpsc::sync_channel(1);
                             let notify = ctx.clone();
                             std::thread::spawn(move || {
-                                let path = rfd::FileDialog::new().set_title("选择 Xshell 导出文件").add_filter("Xshell 导出", &["xts"]).pick_file();
+                                let path = rfd::FileDialog::new().set_title(tr("选择 Xshell 导出文件")).add_filter(tr("Xshell 导出"), &["xts"]).pick_file();
                                 let _ = tx.send(path); notify.request_repaint();
                             });
                             self.import_picker = Some(rx);
                         }
                     });
-                    import = ui.add_enabled(!self.import_path.trim().is_empty(), egui::Button::new("导入配置和文件夹")).clicked();
-                    repair = ui.add_enabled(!self.import_path.trim().is_empty(), egui::Button::new("修复已导入名称（不新增会话）")).clicked();
+                    import = ui.add_enabled(!self.import_path.trim().is_empty(), egui::Button::new(tr("导入配置和文件夹"))).clicked();
+                    repair = ui.add_enabled(!self.import_path.trim().is_empty(), egui::Button::new(tr("修复已导入名称（不新增会话）"))).clicked();
                 });
-                if busy { ui.spinner(); ui.label("正在后台导入并保存…"); }
+                if busy { ui.spinner(); ui.label(tr("正在后台导入并保存…")); }
                 if !self.import_result.is_empty() { ui.separator(); ui.label(&self.import_result); }
             });
         self.import_open = open;
@@ -1424,7 +1426,6 @@ impl App {
             pending_disconnect: None,
             terminal_focus_blocked: false,
             updates: update_view::UpdateState::default(),
-            about_open: false,
         };
         if demo {
             let tab = app.configured_tab(Profile {
@@ -1680,7 +1681,20 @@ impl App {
                 self.show_sessions = self.dock.is_visible(crate::dock_layout::DockItem::Sessions);
             }
             8 => {
-                if !self.tabs.is_empty() {
+                if let Some(leaf_id) = self.dock.focused_leaf
+                    && matches!(
+                        self.dock.find_node(leaf_id),
+                        Some(crate::dock_layout::DockNode::Leaf {
+                            active: crate::dock_layout::DockItem::EmptyTerminal,
+                            ..
+                        })
+                    )
+                    && self.dock.close_empty_terminal(leaf_id)
+                {
+                    if self.dock.terminal_leaf_count() <= 1 {
+                        self.terminal_layout = TerminalLayout::Single;
+                    }
+                } else if !self.tabs.is_empty() {
                     let target = self.active;
                     self.request_close_tabs(target, CloseTabs::Current);
                 }
@@ -1794,19 +1808,19 @@ impl App {
         let mut accept = false;
         let mut cancel = false;
         egui::Modal::new(egui::Id::unique("rename_tab")).show(ctx, |ui| {
-            ui.heading("重命名标签");
-            ui.label("仅修改当前标签标题，保存的会话名称不变。");
+            ui.heading(tr("重命名标签"));
+            ui.label(tr("仅修改当前标签标题，保存的会话名称不变。"));
             let response = ui.add(egui::TextEdit::singleline(name).char_limit(128));
             if !response.has_focus() {
                 response.request_focus();
             }
             ui.horizontal(|ui| {
                 accept = ui
-                    .add_enabled(!name.trim().is_empty(), egui::Button::new("确定"))
+                    .add_enabled(!name.trim().is_empty(), egui::Button::new(tr("确定")))
                     .clicked()
                     || (!name.trim().is_empty() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 cancel =
-                    ui.button("取消").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    ui.button(tr("取消")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
         });
         if accept && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
@@ -1824,7 +1838,6 @@ impl App {
         for (label, visible) in [
             (tr("菜单栏"), &mut chrome.menu),
             (tr("工具栏"), &mut chrome.toolbar),
-            (tr("地址栏"), &mut chrome.address),
             (tr("快捷栏"), &mut chrome.shortcuts),
             (tr("窗口控制"), &mut chrome.window_controls),
         ] {
@@ -2716,20 +2729,20 @@ impl App {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
-        egui::Window::new("文件夹设置")
+        egui::Window::new(tr("文件夹设置"))
             .id(egui::Id::unique("folder_editor"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("文件夹名称");
+                ui.label(tr("文件夹名称"));
                 ui.text_edit_singleline(&mut folder.name);
-                ui.label("父文件夹");
+                ui.label(tr("父文件夹"));
                 folder_picker(ui, &self.config, &mut folder.parent_id, "parent_folder");
                 ui.horizontal(|ui| {
-                    save = ui.button("保存").clicked();
-                    cancel = ui.button("取消").clicked();
+                    save = ui.button(tr("保存")).clicked();
+                    cancel = ui.button(tr("取消")).clicked();
                 });
             });
         if save {
@@ -2819,7 +2832,7 @@ impl App {
         }
         let mut action = 0;
         let mut open = true;
-        egui::Window::new("会话设置")
+        egui::Window::new(tr("会话设置"))
             .id(egui::Id::unique("session_editor"))
             .open(&mut open)
             .collapsible(false)
@@ -2838,8 +2851,8 @@ impl App {
                 settings_view::dialog_style(ui, self.config.ui_font_size);
                 if editor.loading {
                     ui.spinner();
-                    ui.label("正在后台读取 RShell 加密凭据…");
-                    if ui.button("取消").clicked() {
+                    ui.label(tr("正在后台读取 RShell 加密凭据…"));
+                    if ui.button(tr("取消")).clicked() {
                         action = 4;
                     }
                     return;
@@ -2849,23 +2862,23 @@ impl App {
                         egui::vec2(150.0, 470.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.heading("连接方式");
+                            ui.heading(tr("连接方式"));
                             ui.add_space(16.0);
                             if ui.selectable_value(&mut editor.profile.protocol, Protocol::Ssh, "SSH").changed()
                                 && editor.profile.port == 23 { editor.profile.port = 22; }
                             ui.add_space(8.0);
                             if editor.profile.protocol == Protocol::Ssh {
-                                ui.selectable_value(&mut editor.tunnel_settings, false, "登录设置");
-                                ui.selectable_value(&mut editor.tunnel_settings, true, "SSH 隧道");
+                                ui.selectable_value(&mut editor.tunnel_settings, false, tr("登录设置"));
+                                ui.selectable_value(&mut editor.tunnel_settings, true, tr("SSH 隧道"));
                                 ui.add_space(8.0);
                             }
-                            if ui.selectable_value(&mut editor.profile.protocol, Protocol::Telnet, "Telnet（明文）").changed()
+                            if ui.selectable_value(&mut editor.profile.protocol, Protocol::Telnet, tr("Telnet（明文）")).changed()
                                 && editor.profile.port == 22 { editor.profile.port = 23; }
                             ui.add_space(8.0);
                             ui.selectable_value(
                                 &mut editor.profile.protocol,
                                 Protocol::Serial,
-                                "串口 (Serial)",
+                                tr("串口 (Serial)"),
                             );
                         },
                     );
@@ -2886,19 +2899,19 @@ impl App {
                                     crate::tunnel_view::settings(ui, &mut editor.profile);
                                     return;
                                 }
-                                ui.label(RichText::new("连接设置").size(22.0).strong());
+                                ui.label(RichText::new(tr("连接设置")).size(22.0).strong());
                                 ui.label(
-                                    RichText::new("选择 SSH、Telnet 或串口，连接后将在新标签打开。").weak(),
+                                    RichText::new(tr("选择 SSH、Telnet 或串口，连接后将在新标签打开。")).weak(),
                                 );
                                 ui.add_space(18.0);
                                 egui::Grid::new("profile_fields")
                                     .num_columns(2)
                                     .spacing([24.0, 16.0])
                                     .show(ui, |ui| {
-                                        ui.label("名称");
+                                        ui.label(tr("名称"));
                                         ui.text_edit_singleline(&mut editor.profile.name);
                                         ui.end_row();
-                                        ui.label("文件夹");
+                                        ui.label(tr("文件夹"));
                                         folder_picker(
                                             ui,
                                             &self.config,
@@ -2913,38 +2926,38 @@ impl App {
                                             serial_fields(ui, editor, ctx);
                                             return;
                                         }
-                                        ui.label("主机 / IP");
+                                        ui.label(tr("主机 / IP"));
                                         ui.text_edit_singleline(&mut editor.profile.host);
                                         ui.end_row();
-                                        ui.label("端口");
+                                        ui.label(tr("端口"));
                                         ui.add(
                                             egui::DragValue::new(&mut editor.profile.port)
                                                 .range(1..=65535),
                                         );
                                         ui.end_row();
-                                        ui.label("用户名");
+                                        ui.label(tr("用户名"));
                                         ui.text_edit_singleline(&mut editor.profile.username);
                                         ui.end_row();
                                         if editor.profile.protocol == Protocol::Telnet {
                                             editor.secret.zeroize();
                                             editor.profile.remember_secret = false;
                                             editor.loaded_identity = None;
-                                            ui.label("登录说明");
-                                            ui.label("Telnet 不加密；用户名仅作备注，账号和密码请在终端手动输入。");
+                                            ui.label(tr("登录说明"));
+                                            ui.label(tr("Telnet 不加密；用户名仅作备注，账号和密码请在终端手动输入。"));
                                             ui.end_row();
                                             return;
                                         }
-                                        ui.label("认证");
+                                        ui.label(tr("认证"));
                                         ui.horizontal(|ui| {
                                             ui.selectable_value(
                                                 &mut editor.profile.auth,
                                                 AuthMethod::Password,
-                                                "密码",
+                                                tr("密码"),
                                             );
                                             ui.selectable_value(
                                                 &mut editor.profile.auth,
                                                 AuthMethod::PrivateKey,
-                                                "私钥",
+                                                tr("私钥"),
                                             );
                                         });
                                         ui.end_row();
@@ -2961,20 +2974,24 @@ impl App {
                                         let selected_key_encrypted = selected_managed_key
                                             .is_some_and(|item| item.encrypted);
                                         if editor.profile.auth == AuthMethod::PrivateKey {
-                                            ui.label("用户密钥");
+                                            ui.label(tr("用户密钥"));
                                             ui.horizontal(|ui| {
                                                 egui::ComboBox::from_id_salt("session_user_key")
                                                     .width(280.0)
                                                     .selected_text(
                                                         selected_managed_key
                                                             .map(|item| item.name.as_str())
-                                                            .unwrap_or("选择已生成 / 导入的密钥"),
+                                                            .unwrap_or(tr("选择已生成 / 导入的密钥")),
                                                     )
                                                     .show_ui(ui, |ui| {
                                                         for item in &self.keys.items {
                                                             let path = item.path.to_string_lossy().into_owned();
                                                             let label = if item.encrypted {
-                                                                format!("{} · {}（有密码）", item.name, item.algorithm)
+                                                                if crate::i18n::is_en() {
+                                                                    format!("{} · {} (passphrase)", item.name, item.algorithm)
+                                                                } else {
+                                                                    format!("{} · {}（有密码）", item.name, item.algorithm)
+                                                                }
                                                             } else {
                                                                 format!("{} · {}", item.name, item.algorithm)
                                                             };
@@ -2987,37 +3004,37 @@ impl App {
                                                                 editor.focus_secret = item.encrypted;
                                                             }
                                                         }
-                                                        if self.keys.items.is_empty() { ui.weak("暂无密钥，请先在用户密钥管理器生成或导入"); }
+                                                        if self.keys.items.is_empty() { ui.weak(tr("暂无密钥，请先在用户密钥管理器生成或导入")); }
                                                     });
-                                                if ui.button("刷新").clicked() { self.keys.refresh_requested = true; }
+                                                if ui.button(tr("刷新")).clicked() { self.keys.refresh_requested = true; }
                                             });
                                             ui.end_row();
                                             ui.label("");
                                             ui.vertical(|ui| {
                                                 ui.weak(if selected_key_encrypted {
-                                                    "该托管密钥已设置密码，连接时需填写私钥口令（可勾选下方记住）"
+                                                    tr("该托管密钥已设置密码，连接时需填写私钥口令（可勾选下方记住）")
                                                 } else if selected_managed_key.is_some() {
-                                                    "该托管密钥未设置密码，私钥口令可留空"
+                                                    tr("该托管密钥未设置密码，私钥口令可留空")
                                                 } else {
-                                                    "托管密钥与外部私钥均支持口令保护；未加密的私钥口令可留空"
+                                                    tr("托管密钥与外部私钥均支持口令保护；未加密的私钥口令可留空")
                                                 });
-                                                if self.keys.task.is_some() { ui.label("正在加载用户密钥…"); }
-                                                else if self.keys.notice != "操作完成" && !self.keys.notice.is_empty() { ui.label(&self.keys.notice); }
+                                                if self.keys.task.is_some() { ui.label(tr("正在加载用户密钥…")); }
+                                                else if self.keys.notice != "操作完成" && !self.keys.notice.is_empty() { ui.label(tr(&self.keys.notice)); }
                                             });
                                             ui.end_row();
-                                            ui.label("私钥路径");
+                                            ui.label(tr("私钥路径"));
                                             ui.horizontal(|ui| {
                                                 ui.add(
                                                     egui::TextEdit::singleline(
                                                         &mut editor.profile.key_path,
                                                     )
                                                     .desired_width(280.0)
-                                                    .hint_text("选择私钥文件"),
+                                                    .hint_text(tr("选择私钥文件")),
                                                 );
                                                 if ui
                                                     .add_enabled(
                                                         editor.picker.is_none(),
-                                                        egui::Button::new("浏览…"),
+                                                        egui::Button::new(tr("浏览…")),
                                                     )
                                                     .clicked()
                                                 {
@@ -3025,7 +3042,7 @@ impl App {
                                                     let notify = ctx.clone();
                                                     std::thread::spawn(move || {
                                                         let path = rfd::FileDialog::new()
-                                                            .set_title("选择 SSH 私钥")
+                                                            .set_title(tr("选择 SSH 私钥"))
                                                             .pick_file();
                                                         let _ = tx.send(path);
                                                         notify.request_repaint();
@@ -3036,9 +3053,9 @@ impl App {
                                             ui.end_row();
                                         }
                                         ui.label(if editor.profile.auth == AuthMethod::Password {
-                                            "密码"
+                                            tr("密码")
                                         } else {
-                                            "私钥口令"
+                                            tr("私钥口令")
                                         });
                                         ui.horizontal(|ui| {
                                             let response = ui.add(
@@ -3049,11 +3066,11 @@ impl App {
                                                         if editor.profile.auth
                                                             == AuthMethod::Password
                                                         {
-                                                            "输入登录密码"
+                                                            tr("输入登录密码")
                                                         } else if selected_key_encrypted {
-                                                            "请输入私钥口令"
+                                                            tr("请输入私钥口令")
                                                         } else {
-                                                            "未加密的私钥可留空"
+                                                            tr("未加密的私钥可留空")
                                                         },
                                                     ),
                                             );
@@ -3068,13 +3085,13 @@ impl App {
                                             {
                                                 action = editor.enter_action();
                                             }
-                                            ui.toggle_value(&mut editor.show_secret, "显示");
+                                            ui.toggle_value(&mut editor.show_secret, tr("显示"));
                                             if ui
                                                 .add_enabled(
                                                     !editor.secret.is_empty(),
-                                                    egui::Button::new("复制"),
+                                                    egui::Button::new(tr("复制")),
                                                 )
-                                                .on_hover_text("复制密码或私钥口令到剪贴板")
+                                                .on_hover_text(tr("复制密码或私钥口令到剪贴板"))
                                                 .clicked()
                                             {
                                                 ctx.copy_text(editor.secret.clone());
@@ -3086,12 +3103,12 @@ impl App {
                                     ui.add_space(12.0);
                                     ui.checkbox(
                                         &mut editor.profile.remember_secret,
-                                        "记住密码 / 口令，下次连接自动登录",
+                                        tr("记住密码 / 口令，下次连接自动登录"),
                                     );
                                     ui.label(
-                    RichText::new(
+                    RichText::new(tr(
                         "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件；「仅连接」不保存。",
-                    )
+                    ))
                     .small()
                     .weak(),
                 );
@@ -3103,18 +3120,18 @@ impl App {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("保存会话").clicked() {
+                    if ui.button(tr("保存会话")).clicked() {
                         action = 1;
                     }
-                    if ui.button("保存并连接").clicked() {
+                    if ui.button(tr("保存并连接")).clicked() {
                         action = 2;
                     }
                     let auto_save = self.config.session_options.auto_save_session
                         && self.config.profiles.iter().any(|profile| profile.id == editor.profile.id);
-                    if ui.button(if auto_save { "连接（自动保存）" } else { "仅连接" }).clicked() {
+                    if ui.button(if auto_save { tr("连接（自动保存）") } else { tr("仅连接") }).clicked() {
                         action = 3;
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(tr("取消")).clicked() {
                         action = 4;
                     }
                 });
@@ -3206,24 +3223,24 @@ impl App {
         let response = egui::Modal::new(egui::Id::unique("host_key_editor")).show(ctx, |ui| {
             settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.set_width(560.0);
-            ui.heading("独立核验主机密钥");
+            ui.heading(tr("独立核验主机密钥"));
             ui.strong(format!("{}:{}", editor.original.host, editor.original.port));
-            ui.weak("当前信任的指纹");
+            ui.weak(tr("当前信任的指纹"));
             ui.add(egui::Label::new(RichText::new(&editor.original.fingerprint).monospace()).wrap());
             ui.separator();
-            ui.label("从服务器管理员或可信管理渠道取得主机公钥与 SHA-256 指纹后再更新。密钥变化的原连接仍然保持阻断，更新后需重新连接。");
-            ui.label("主机公钥（OpenSSH 格式）");
+            ui.label(tr("从服务器管理员或可信管理渠道取得主机公钥与 SHA-256 指纹后再更新。密钥变化的原连接仍然保持阻断，更新后需重新连接。"));
+            ui.label(tr("主机公钥（OpenSSH 格式）"));
             ui.add(egui::TextEdit::multiline(&mut editor.public_key).desired_width(f32::INFINITY).desired_rows(3));
-            ui.label("通过可信渠道核验的指纹");
+            ui.label(tr("通过可信渠道核验的指纹"));
             ui.add(egui::TextEdit::singleline(&mut editor.fingerprint).desired_width(f32::INFINITY).hint_text("SHA256:…"));
-            ui.checkbox(&mut editor.verified, "我已核验此次信任变更");
+            ui.checkbox(&mut editor.verified, tr("我已核验此次信任变更"));
             if !editor.error.is_empty() { ui.colored_label(ui.visuals().error_fg_color, &editor.error); }
-            ui.weak("移除信任记录后，下次连接会记录新密钥。当前连接可以继续使用。");
+            ui.weak(tr("移除信任记录后，下次连接会记录新密钥。当前连接可以继续使用。"));
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(editor.verified, egui::Button::new("核验并更新").selected(true)).clicked() { action = 1; }
-                if ui.add_enabled(editor.verified, egui::Button::new("移除信任记录")).clicked() { action = 2; }
-                if ui.button("取消").clicked() { action = 3; }
+                if ui.add_enabled(editor.verified, egui::Button::new(tr("核验并更新")).selected(true)).clicked() { action = 1; }
+                if ui.add_enabled(editor.verified, egui::Button::new(tr("移除信任记录"))).clicked() { action = 2; }
+                if ui.button(tr("取消")).clicked() { action = 3; }
             });
         });
         if action == 3 || response.should_close() {
@@ -3427,7 +3444,8 @@ impl App {
                 egui::TextEdit::singleline(&mut self.filter)
                     .id(search_id)
                     .hint_text(format!(
-                        "搜索… {}",
+                        "{} {}",
+                        tr("搜索…"),
                         settings_view::shortcut_label(&self.config.shortcuts.search_sessions)
                     )),
             );
@@ -3471,9 +3489,9 @@ impl App {
                     ui.add_space(16.0);
                     ui.label(RichText::new(tr("保存常用服务器")).strong());
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "新建会话可配置 SSH 或串口。\n内置 Shell 支持 Bash 兼容语法：",
-                        )
+                        ))
                         .weak(),
                     );
                     ui.code("ssh user@host");
@@ -3573,9 +3591,7 @@ impl App {
         let full_rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full_rect, 0.0, surface.canvas_bg);
         let mut padded = full_rect.shrink(6.0);
-        if !self.config.chrome.has_top_header() {
-            padded.min.y = full_rect.top();
-        }
+        padded.min.y = full_rect.top();
 
         let left_items: Vec<DockItem> = self
             .dock
@@ -3693,6 +3709,8 @@ impl App {
         let mut pending_reconnect: Option<usize> = None;
         let mut pending_disconnect: Option<usize> = None;
         let mut pending_split: Option<(Uuid, DropSide)> = None;
+        let mut pending_close_empty: Option<Uuid> = None;
+        let mut pending_open_empty: Option<Uuid> = None;
         let mut pending_remove: Option<DockItem> = None;
         let mut pending_collapse: Option<(DockItem, EdgeSide)> = None;
         let mut pending_float: Option<(DockItem, egui::Rect)> = None;
@@ -3707,16 +3725,35 @@ impl App {
             .iter()
             .any(|tab| !tab.local && tab.finished && !tab.connected);
 
+        let top_right_leaf = if !self.config.chrome.window_controls && !self.config.chrome.shortcuts
+        {
+            let min_top = leaf_rects
+                .iter()
+                .map(|(_, r)| r.top())
+                .fold(f32::INFINITY, f32::min);
+            leaf_rects
+                .iter()
+                .filter(|(_, r)| r.top() <= min_top + 4.0)
+                .max_by(|(_, a), (_, b)| a.right().total_cmp(&b.right()))
+                .map(|(id, _)| *id)
+        } else {
+            None
+        };
+
         for (leaf_id, rect) in &leaf_rects {
             let Some(DockNode::Leaf { items, active, .. }) = self.dock.find_node(*leaf_id).cloned()
             else {
                 continue;
             };
             let is_focused = self.dock.focused_leaf == Some(*leaf_id);
+            let subtle_border = egui::Stroke::new(
+                surface.border.width,
+                surface.border.color.gamma_multiply(0.20),
+            );
             let card_stroke = if is_focused {
-                egui::Stroke::new(1.0, surface.accent.gamma_multiply(0.75))
+                egui::Stroke::new(1.0, surface.accent.gamma_multiply(0.25))
             } else {
-                surface.border
+                subtle_border
             };
             ui.painter().rect(
                 *rect,
@@ -3763,13 +3800,17 @@ impl App {
                     egui::pos2(rect.left() + 1.0, header_rect.bottom()),
                     egui::pos2(rect.right() - 1.0, header_rect.bottom()),
                 ],
-                surface.border,
+                subtle_border,
             );
 
             // Header bar UI
             const TAB_LABEL_MAX_WIDTH: f32 = 180.0;
             let has_terminal_item = items.iter().any(|i| i.is_terminal());
-            let controls_w = if active.is_tool() { 64.0 } else { 8.0 };
+            let can_close_empty = self.dock.can_close_empty_terminal(*leaf_id);
+            let has_win_controls = top_right_leaf == Some(*leaf_id);
+            let win_controls_w = if has_win_controls { 96.0 } else { 0.0 };
+            let tool_controls_w = if active.is_tool() { 64.0 } else { 8.0 };
+            let controls_w = tool_controls_w + win_controls_w;
             let strip_rect = egui::Rect::from_min_max(
                 egui::pos2(header_rect.left() + 6.0, header_rect.top() + 2.0),
                 egui::pos2(
@@ -3792,7 +3833,7 @@ impl App {
                             .tabs
                             .iter()
                             .find(|t| t.id == tid)
-                            .map(|t| t.title.clone())
+                            .map(|t| tr(&t.title).to_owned())
                             .unwrap_or_else(|| tr("终端").into()),
                         other => other.title().into(),
                     };
@@ -3875,7 +3916,10 @@ impl App {
                                                     if resp.drag_started() {
                                                         egui::DragAndDrop::set_payload(
                                                             ui.ctx(),
-                                                            DockDragPayload { item },
+                                                            DockDragPayload {
+                                                                item,
+                                                                source_leaf: Some(*leaf_id),
+                                                            },
                                                         );
                                                     }
                                                     if resp.clicked() {
@@ -4043,6 +4087,71 @@ impl App {
                                                                     CloseTabs::Current,
                                                                 ),
                                                             ));
+                                                        }
+                                                    } else if item == DockItem::EmptyTerminal {
+                                                        resp.context_menu(|ui| {
+                                                            if ui.button(tr("新选项卡")).clicked() {
+                                                                pending_open_empty = Some(*leaf_id);
+                                                                ui.close();
+                                                            }
+                                                            if ui.button(tr("向右分屏")).clicked() {
+                                                                pending_split = Some((
+                                                                    *leaf_id,
+                                                                    DropSide::Right,
+                                                                ));
+                                                                ui.close();
+                                                            }
+                                                            if ui.button(tr("向下分屏")).clicked() {
+                                                                pending_split = Some((
+                                                                    *leaf_id,
+                                                                    DropSide::Bottom,
+                                                                ));
+                                                                ui.close();
+                                                            }
+                                                            ui.separator();
+                                                            if ui
+                                                                .add_enabled(
+                                                                    can_close_empty,
+                                                                    egui::Button::new(tr(
+                                                                        "关闭空终端",
+                                                                    )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                pending_close_empty =
+                                                                    Some(*leaf_id);
+                                                                ui.close();
+                                                            }
+                                                        });
+                                                        if can_close_empty {
+                                                            let (x_rect, x_resp) = ui
+                                                                .allocate_exact_size(
+                                                                    egui::vec2(16.0, 16.0),
+                                                                    egui::Sense::click(),
+                                                                );
+                                                            if x_resp.hovered() {
+                                                                ui.painter().rect_filled(
+                                                                    x_rect,
+                                                                    4.0,
+                                                                    surface.pill_bg,
+                                                                );
+                                                            }
+                                                            image(
+                                                                Icon::X,
+                                                                if x_resp.hovered() {
+                                                                    ui.visuals().strong_text_color()
+                                                                } else {
+                                                                    ui.visuals().weak_text_color()
+                                                                },
+                                                            )
+                                                            .paint_at(ui, x_rect.shrink(3.0));
+                                                            if x_resp
+                                                                .on_hover_text(tr("关闭空终端"))
+                                                                .clicked()
+                                                            {
+                                                                pending_close_empty =
+                                                                    Some(*leaf_id);
+                                                            }
                                                         }
                                                     } else if item.is_tool() && items.len() > 1 {
                                                         let (x_rect, x_resp) = ui
@@ -4286,7 +4395,13 @@ impl App {
                         egui::Sense::drag(),
                     );
                     if drag_blank.drag_started() {
-                        egui::DragAndDrop::set_payload(ui.ctx(), DockDragPayload { item: active });
+                        egui::DragAndDrop::set_payload(
+                            ui.ctx(),
+                            DockDragPayload {
+                                item: active,
+                                source_leaf: Some(*leaf_id),
+                            },
+                        );
                     }
                 }
             }
@@ -4295,7 +4410,10 @@ impl App {
             if active.is_tool() {
                 let ctrl_rect = egui::Rect::from_min_max(
                     egui::pos2(header_rect.right() - controls_w, header_rect.top() + 3.0),
-                    egui::pos2(header_rect.right() - 4.0, header_rect.bottom() - 3.0),
+                    egui::pos2(
+                        header_rect.right() - win_controls_w - 4.0,
+                        header_rect.bottom() - 3.0,
+                    ),
                 );
                 ui.scope_builder(
                     egui::UiBuilder::new()
@@ -4360,6 +4478,20 @@ impl App {
                             pending_collapse = Some((active, edge_side));
                         }
                     },
+                );
+            }
+            if has_win_controls {
+                let win_rect = egui::Rect::from_min_max(
+                    egui::pos2(header_rect.right() - win_controls_w, header_rect.top() + 2.0),
+                    egui::pos2(header_rect.right() - 2.0, header_rect.bottom() - 2.0),
+                );
+                Self::draw_window_controls(
+                    ui,
+                    ctx,
+                    win_rect,
+                    ("dock_window_controls", leaf_id),
+                    surface.card_header_bg,
+                    surface.pill_bg,
                 );
             }
 
@@ -4482,10 +4614,16 @@ impl App {
             self.chrome_action(3, ctx);
         }
         if let Some((leaf_id, side)) = pending_split {
-            self.dock.dock_item(
-                DockItem::EmptyTerminal,
-                DropTarget::LeafEdge { leaf_id, side },
-            );
+            self.dock.split_leaf_with_empty_terminal(leaf_id, side);
+        }
+        if let Some(leaf_id) = pending_close_empty {
+            if self.dock.close_empty_terminal(leaf_id) && self.dock.terminal_leaf_count() <= 1 {
+                self.terminal_layout = TerminalLayout::Single;
+            }
+        }
+        if let Some(leaf_id) = pending_open_empty {
+            self.dock.focused_leaf = Some(leaf_id);
+            local_reopen = true;
         }
         if let Some(item) = pending_remove {
             self.dock.remove_item(item);
@@ -4537,7 +4675,10 @@ impl App {
                                         if drag_handle.drag_started() {
                                             egui::DragAndDrop::set_payload(
                                                 ui.ctx(),
-                                                DockDragPayload { item },
+                                                DockDragPayload {
+                                                    item,
+                                                    source_leaf: None,
+                                                },
                                             );
                                         }
                                         ui.with_layout(
@@ -4638,8 +4779,12 @@ impl App {
                     egui::Stroke::new(2.5, surface.accent),
                 );
                 if ctx.input(|i| i.pointer.any_released()) {
-                    self.dock
-                        .reorder_or_insert_in_leaf(payload.item, *target_leaf, insert_index);
+                    self.dock.reorder_or_insert_in_leaf_from(
+                        payload.item,
+                        payload.source_leaf,
+                        *target_leaf,
+                        insert_index,
+                    );
                     egui::DragAndDrop::clear_payload(ctx);
                 }
             } else if let Some((target, preview_rect)) =
@@ -4647,7 +4792,8 @@ impl App {
             {
                 draw_drop_overlay(ui, target, preview_rect, surface.accent);
                 if ctx.input(|i| i.pointer.any_released()) {
-                    self.dock.dock_item(payload.item, target);
+                    self.dock
+                        .dock_item_from(payload.item, payload.source_leaf, target);
                     egui::DragAndDrop::clear_payload(ctx);
                 }
             }
@@ -4716,6 +4862,109 @@ impl App {
         }
     }
 
+    fn draw_window_controls(
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        controls_rect: egui::Rect,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+        bg_fill: Color32,
+        pill_bg: Color32,
+    ) {
+        let btn_w = controls_rect.width() / 3.0;
+        let btn_h = controls_rect.height().min(26.0);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(id_salt)
+                .max_rect(controls_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                for kind in 0..3 {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(btn_w, btn_h), egui::Sense::click());
+                    let hovered = resp.hovered();
+                    if hovered {
+                        let fill = if kind == 2 {
+                            Color32::from_rgb(220, 53, 69)
+                        } else {
+                            pill_bg
+                        };
+                        ui.painter().rect_filled(
+                            rect.shrink2(egui::vec2(2.0, 1.0)),
+                            6.0,
+                            fill,
+                        );
+                    }
+                    let ink = if hovered && kind == 2 {
+                        Color32::WHITE
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    let stroke = egui::Stroke::new(1.2, ink);
+                    let c = rect.center();
+                    let p = ui.painter();
+                    match kind {
+                        0 => {
+                            p.line_segment(
+                                [c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)],
+                                stroke,
+                            );
+                        }
+                        1 => {
+                            let r = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
+                            if maximized {
+                                let back = r.translate(egui::vec2(2.0, -2.0)).shrink(1.0);
+                                p.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
+                                p.rect_filled(
+                                    r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)),
+                                    1.0,
+                                    bg_fill,
+                                );
+                                p.rect_stroke(
+                                    r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)),
+                                    1.0,
+                                    stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+                            } else {
+                                p.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
+                            }
+                        }
+                        _ => {
+                            p.line_segment(
+                                [c + egui::vec2(-5.0, -5.0), c + egui::vec2(5.0, 5.0)],
+                                stroke,
+                            );
+                            p.line_segment(
+                                [c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, -5.0)],
+                                stroke,
+                            );
+                        }
+                    }
+                    let resp = resp.on_hover_text(match kind {
+                        0 => tr("最小化"),
+                        1 => {
+                            if maximized {
+                                tr("还原")
+                            } else {
+                                tr("最大化")
+                            }
+                        }
+                        _ => tr("关闭"),
+                    });
+                    if resp.clicked() {
+                        ctx.send_viewport_cmd(match kind {
+                            0 => egui::ViewportCommand::Minimized(true),
+                            1 => egui::ViewportCommand::Maximized(!maximized),
+                            _ => egui::ViewportCommand::Close,
+                        });
+                    }
+                }
+            },
+        );
+    }
+
     fn draw_modern_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         use crate::composer_icons::{Icon, image};
         use crate::dock_layout::{DockItem, LayoutPreset};
@@ -4730,11 +4979,20 @@ impl App {
         let surface = crate::ui_appearance::modern_surface(&self.config, dark);
 
         egui::Panel::top("header")
+            .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
                     .fill(surface.card_bg)
-                    .inner_margin(egui::Margin::symmetric(10, 4))
-                    .stroke(surface.border),
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 10,
+                        top: 3,
+                        bottom: 0,
+                    })
+                    .stroke(egui::Stroke::new(
+                        surface.border.width,
+                        surface.border.color.gamma_multiply(0.10),
+                    )),
             )
             .show(ui, |ui| {
                 let mut action = None;
@@ -4848,6 +5106,23 @@ impl App {
                                                     self.tabs.iter().map(|t| t.id).collect();
                                                 let active_id =
                                                     self.tabs.get(self.active).map(|t| t.id);
+                                                if ui.button(tr("恢复默认")).clicked() {
+                                                    self.dock.reset_default(&tab_ids, active_id);
+                                                    if !self.submit(
+                                                        Action::WorkspaceLayout(None),
+                                                        Pending::Update,
+                                                    ) {
+                                                        self.dock.dirty = true;
+                                                    }
+                                                    self.terminal_layout = TerminalLayout::Single;
+                                                    self.show_sessions =
+                                                        self.dock.is_visible(DockItem::Sessions);
+                                                    self.show_ai_chat =
+                                                        self.dock.is_visible(DockItem::AiChat);
+                                                    self.ai_maximized = false;
+                                                    ui.close();
+                                                }
+                                                ui.separator();
                                                 for preset in LayoutPreset::ALL {
                                                     if ui
                                                         .selectable_label(
@@ -4859,6 +5134,8 @@ impl App {
                                                         self.dock.apply_preset(
                                                             preset, &tab_ids, active_id,
                                                         );
+                                                        self.terminal_layout =
+                                                            TerminalLayout::Single;
                                                         self.show_sessions = self
                                                             .dock
                                                             .is_visible(DockItem::Sessions);
@@ -5021,12 +5298,8 @@ impl App {
                                     }
                                 });
                                 ui.menu_button(tr("帮助(H)"), |ui| {
-                                    if ui.button(tr("关于 RShell…")).clicked() {
-                                        self.about_open = true;
-                                        ui.close();
-                                    }
-                                    if ui.button(tr("检查更新…")).clicked() {
-                                        self.check_updates(ctx.clone());
+                                    if ui.button(tr("关于与更新…")).clicked() {
+                                        self.updates.open = true;
                                         ui.close();
                                     }
                                 });
@@ -5115,125 +5388,13 @@ impl App {
                             egui::pos2(row1_rect.right() - controls_w, row1_rect.top()),
                             row1_rect.max,
                         );
-                        ui.scope_builder(
-                            egui::UiBuilder::new()
-                                .id_salt("modern_window_controls")
-                                .max_rect(controls_rect)
-                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                let maximized =
-                                    ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                                for kind in 0..3 {
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(controls_w / 3.0, 26.0),
-                                        egui::Sense::click(),
-                                    );
-                                    let hovered = resp.hovered();
-                                    if hovered {
-                                        let fill = if kind == 2 {
-                                            Color32::from_rgb(220, 53, 69)
-                                        } else {
-                                            surface.pill_bg
-                                        };
-                                        ui.painter().rect_filled(
-                                            rect.shrink2(egui::vec2(2.0, 1.0)),
-                                            6.0,
-                                            fill,
-                                        );
-                                    }
-                                    let ink = if hovered && kind == 2 {
-                                        Color32::WHITE
-                                    } else {
-                                        ui.visuals().text_color()
-                                    };
-                                    let stroke = egui::Stroke::new(1.2, ink);
-                                    let c = rect.center();
-                                    let p = ui.painter();
-                                    match kind {
-                                        0 => {
-                                            p.line_segment(
-                                                [
-                                                    c + egui::vec2(-5.0, 0.0),
-                                                    c + egui::vec2(5.0, 0.0),
-                                                ],
-                                                stroke,
-                                            );
-                                        }
-                                        1 => {
-                                            let r = egui::Rect::from_center_size(
-                                                c,
-                                                egui::vec2(10.0, 10.0),
-                                            );
-                                            if maximized {
-                                                let back = r
-                                                    .translate(egui::vec2(2.0, -2.0))
-                                                    .shrink(1.0);
-                                                p.rect_stroke(
-                                                    back,
-                                                    1.0,
-                                                    stroke,
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                                p.rect_filled(
-                                                    r.shrink(1.0)
-                                                        .translate(egui::vec2(-1.0, 1.0)),
-                                                    1.0,
-                                                    surface.card_bg,
-                                                );
-                                                p.rect_stroke(
-                                                    r.shrink(1.0)
-                                                        .translate(egui::vec2(-1.0, 1.0)),
-                                                    1.0,
-                                                    stroke,
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                            } else {
-                                                p.rect_stroke(
-                                                    r,
-                                                    1.5,
-                                                    stroke,
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                            }
-                                        }
-                                        _ => {
-                                            p.line_segment(
-                                                [
-                                                    c + egui::vec2(-5.0, -5.0),
-                                                    c + egui::vec2(5.0, 5.0),
-                                                ],
-                                                stroke,
-                                            );
-                                            p.line_segment(
-                                                [
-                                                    c + egui::vec2(-5.0, 5.0),
-                                                    c + egui::vec2(5.0, -5.0),
-                                                ],
-                                                stroke,
-                                            );
-                                        }
-                                    }
-                                    let resp = resp.on_hover_text(match kind {
-                                        0 => tr("最小化"),
-                                        1 => {
-                                            if maximized {
-                                                tr("还原")
-                                            } else {
-                                                tr("最大化")
-                                            }
-                                        }
-                                        _ => tr("关闭"),
-                                    });
-                                    if resp.clicked() {
-                                        ctx.send_viewport_cmd(match kind {
-                                            0 => egui::ViewportCommand::Minimized(true),
-                                            1 => egui::ViewportCommand::Maximized(!maximized),
-                                            _ => egui::ViewportCommand::Close,
-                                        });
-                                    }
-                                }
-                            },
+                        Self::draw_window_controls(
+                            ui,
+                            ctx,
+                            controls_rect,
+                            "modern_window_controls",
+                            surface.card_bg,
+                            surface.pill_bg,
                         );
                     }
                 }
@@ -5261,13 +5422,26 @@ impl App {
                             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                         }
                     }
+                    let row2_controls_w = if !self.config.chrome.window_controls {
+                        96.0_f32
+                    } else {
+                        0.0
+                    };
+                    let row2_left_rect = egui::Rect::from_min_max(
+                        row2_rect.min,
+                        egui::pos2(
+                            (row2_rect.right() - row2_controls_w - if row2_controls_w > 0.0 { 4.0 } else { 0.0 })
+                                .max(row2_rect.left() + 80.0),
+                            row2_rect.bottom(),
+                        ),
+                    );
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .id_salt("modern_shortcuts_left")
-                            .max_rect(row2_rect)
+                            .max_rect(row2_left_rect)
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         |ui| {
-                            ui.set_clip_rect(row2_rect);
+                            ui.set_clip_rect(row2_left_rect);
                             ui.spacing_mut().item_spacing.x = 4.0;
                             if ui
                                 .add(
@@ -5405,6 +5579,20 @@ impl App {
                             }
                         },
                     );
+                    if row2_controls_w > 0.0 {
+                        let controls_rect = egui::Rect::from_min_max(
+                            egui::pos2(row2_rect.right() - row2_controls_w, row2_rect.top()),
+                            row2_rect.max,
+                        );
+                        Self::draw_window_controls(
+                            ui,
+                            ctx,
+                            controls_rect,
+                            "shortcut_window_controls",
+                            surface.card_bg,
+                            surface.pill_bg,
+                        );
+                    }
                 }
 
                 if let Some(action) = action {
@@ -5441,11 +5629,11 @@ impl App {
                             ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
                         ui.painter()
                             .circle_filled(dot_rect.center(), 3.5, dot_color);
-                        ui.label(RichText::new(&tab.status).size(12.5).color(dot_color));
+                        ui.label(RichText::new(tr(&tab.status)).size(12.5).color(dot_color));
                         ui.separator();
                         ui.label(
                             RichText::new(if tab.local {
-                                tab.local_shell.label().into()
+                                tr(tab.local_shell.label()).into()
                             } else {
                                 tab.profile.endpoint()
                             })
@@ -5461,7 +5649,15 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let term_panes = self.dock.terminal_leaf_count();
                         let collapsed = self.dock.collapsed.len();
-                        let summary = if collapsed > 0 {
+                        let summary = if crate::i18n::is_en() {
+                            if collapsed > 0 {
+                                format!("{term_panes} panes · {collapsed} collapsed")
+                            } else if term_panes == 1 {
+                                "1 pane".into()
+                            } else {
+                                format!("{term_panes} panes")
+                            }
+                        } else if collapsed > 0 {
                             format!("{term_panes} 终端屏 · {collapsed} 已折叠")
                         } else {
                             format!("{term_panes} 终端屏")
@@ -5593,7 +5789,6 @@ impl eframe::App for App {
             self.active = 0;
         }
         let mut allow_terminal_input = !self.updates.open
-            && !self.about_open
             && !self.jumpserver.modal_open()
             && !self.import_open
             && !session_file_password_open
@@ -5716,16 +5911,16 @@ impl eframe::App for App {
             egui::Modal::new(egui::Id::unique("delete")).show(&ctx, |ui| {
                 settings_view::dialog_style(ui, self.config.ui_font_size);
                 ui.set_width(360.0);
-                ui.heading("删除保存的会话？");
-                ui.weak("正在运行的连接将保留，主机指纹不会删除。");
+                ui.heading(tr("删除保存的会话？"));
+                ui.weak(tr("正在运行的连接将保留，主机指纹不会删除。"));
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("删除").clicked()
+                    if ui.button(tr("删除")).clicked()
                         && self.submit(Action::DeleteProfile(id), Pending::Delete)
                     {
                         self.delete = None;
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(tr("取消")).clicked() {
                         self.delete = None;
                     }
                 });
@@ -5739,58 +5934,14 @@ impl eframe::App for App {
         #[cfg(windows)]
         self.draw_mcp_confirmation(&ctx);
         self.draw_updates(&ctx);
-        if self.about_open {
-            egui::Modal::new(egui::Id::unique("about_rshell")).show(&ctx, |ui| {
-                settings_view::dialog_style(ui, self.config.ui_font_size);
-                ui.set_width((ctx.content_rect().width() - 64.0).clamp(300.0, 440.0));
-                ui.vertical_centered(|ui| {
-                    ui.add_space(4.0);
-                    ui.heading("RShell");
-                    ui.label(egui::RichText::new("原生 Rust 终端与 SSH 客户端").weak());
-                    ui.add_space(12.0);
-                    egui::Frame::group(ui.style())
-                        .fill(ui.visuals().faint_bg_color)
-                        .corner_radius(8.0)
-                        .inner_margin(12.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(crate::composer_icons::image(
-                                    crate::composer_icons::Icon::Help,
-                                    ui.visuals().strong_text_color(),
-                                ));
-                                ui.vertical(|ui| {
-                                    ui.strong("当前版本");
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "v{}",
-                                            env!("CARGO_PKG_VERSION")
-                                        ))
-                                        .monospace()
-                                        .strong(),
-                                    );
-                                });
-                            });
-                        });
-                    ui.add_space(12.0);
-                    ui.label("地址栏输入主机或已保存会话名称，按 Enter 打开连接设置。");
-                    ui.add_space(8.0);
-                    if ui
-                        .add_sized([96.0, 30.0], egui::Button::new("关闭"))
-                        .clicked()
-                    {
-                        self.about_open = false;
-                    }
-                });
-            });
-        }
         self.host_editor(&ctx);
         if !self.message.is_empty() {
-            egui::Window::new("提示")
+            egui::Window::new(tr("提示"))
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(&ctx, |ui| {
-                    ui.label(&self.message);
-                    if ui.button("确定").clicked() {
+                    ui.label(tr(&self.message));
+                    if ui.button(tr("确定")).clicked() {
                         self.message.clear();
                     }
                 });
@@ -7743,23 +7894,23 @@ mod tab_tests {
     }
 }
 fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
-    ui.label("端口号");
+    ui.label(tr("端口号"));
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut editor.profile.serial.port_name).desired_width(90.0),
         );
         egui::ComboBox::from_id_salt("serial_ports")
-            .selected_text("可用端口")
+            .selected_text(tr("可用端口"))
             .show_ui(ui, |ui| {
                 for name in &editor.serial_ports {
                     ui.selectable_value(&mut editor.profile.serial.port_name, name.clone(), name);
                 }
                 if editor.serial_ports.is_empty() {
-                    ui.label("未发现端口，可手动填写或刷新");
+                    ui.label(tr("未发现端口，可手动填写或刷新"));
                 }
             });
         if ui
-            .add_enabled(editor.port_scan.is_none(), egui::Button::new("刷新"))
+            .add_enabled(editor.port_scan.is_none(), egui::Button::new(tr("刷新")))
             .clicked()
         {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -7774,16 +7925,16 @@ fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
     });
     ui.end_row();
     if !editor.port_error.is_empty() {
-        ui.label("端口检测");
-        ui.label(&editor.port_error);
+        ui.label(tr("端口检测"));
+        ui.label(tr(&editor.port_error));
         ui.end_row();
     }
     let settings = &mut editor.profile.serial;
-    ui.label("波特率");
+    ui.label(tr("波特率"));
     ui.horizontal(|ui| {
         ui.add(egui::DragValue::new(&mut settings.baud_rate).range(1..=u32::MAX));
         egui::ComboBox::from_id_salt("baud_rate")
-            .selected_text("常用值")
+            .selected_text(tr("常用值"))
             .show_ui(ui, |ui| {
                 for rate in [
                     110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000, 57600,
@@ -7794,7 +7945,7 @@ fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
             });
     });
     ui.end_row();
-    ui.label("数据位");
+    ui.label(tr("数据位"));
     egui::ComboBox::from_id_salt("data_bits")
         .selected_text(settings.data_bits.to_string())
         .show_ui(ui, |ui| {
@@ -7803,7 +7954,7 @@ fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
             }
         });
     ui.end_row();
-    ui.label("停止位");
+    ui.label(tr("停止位"));
     egui::ComboBox::from_id_salt("stop_bits")
         .selected_text(settings.stop_bits.to_string())
         .show_ui(ui, |ui| {
@@ -7812,11 +7963,11 @@ fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
             }
         });
     ui.end_row();
-    ui.label("奇偶校验");
+    ui.label(tr("奇偶校验"));
     let parity_name = |p| match p {
-        SerialParity::None => "无 (None)",
-        SerialParity::Odd => "奇 (Odd)",
-        SerialParity::Even => "偶 (Even)",
+        SerialParity::None => tr("无 (None)"),
+        SerialParity::Odd => tr("奇 (Odd)"),
+        SerialParity::Even => tr("偶 (Even)"),
     };
     egui::ComboBox::from_id_salt("parity")
         .selected_text(parity_name(settings.parity))
@@ -7826,9 +7977,9 @@ fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
             }
         });
     ui.end_row();
-    ui.label("流控制");
+    ui.label(tr("流控制"));
     let flow_name = |f| match f {
-        SerialFlowControl::None => "无 (None)",
+        SerialFlowControl::None => tr("无 (None)"),
         SerialFlowControl::Software => "XON/XOFF",
         SerialFlowControl::Hardware => "RTS/CTS",
     };

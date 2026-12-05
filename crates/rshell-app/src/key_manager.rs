@@ -141,7 +141,7 @@ impl App {
         }
         if self.keys.hosts_open {
             let mut open = true;
-            egui::Window::new("主机密钥管理器")
+            egui::Window::new(tr("主机密钥管理器"))
                 .open(&mut open)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -158,7 +158,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("用户密钥管理器")
+        egui::Window::new(tr("用户密钥管理器"))
             .open(&mut open)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -182,15 +182,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.strong("已保存的用户密钥");
-                            ui.weak(format!("{} 条记录", self.keys.items.len()));
+                            ui.strong(tr("已保存的用户密钥"));
+                            ui.weak(if crate::i18n::is_en() {
+                                format!("{} entries", self.keys.items.len())
+                            } else {
+                                format!("{} 条记录", self.keys.items.len())
+                            });
                         });
-                        ui.weak("私钥由当前系统用户加密保护，名称同时用作公钥注释");
+                        ui.weak(tr("私钥由当前系统用户加密保护，名称同时用作公钥注释"));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_enabled_ui(idle, |ui| {
                             let primary = egui::Button::new(
-                                RichText::new("新建密钥")
+                                RichText::new(tr("新建密钥"))
                                     .strong()
                                     .color(ui.visuals().selection.stroke.color),
                             )
@@ -202,7 +206,7 @@ impl App {
                                 self.keys.password_confirm.zeroize();
                                 self.keys.keep_import_password = true;
                             }
-                            if ui.button("刷新").clicked() {
+                            if ui.button(tr("刷新")).clicked() {
                                 self.refresh_user_keys(ctx.clone());
                             }
                         });
@@ -225,19 +229,19 @@ impl App {
                     .max_scroll_height(260.0)
                     .header(28.0, |mut row| {
                         row.col(|ui| {
-                            ui.strong("名称 / 注释");
+                            ui.strong(tr("名称 / 注释"));
                         });
                         row.col(|ui| {
-                            ui.strong("类型");
+                            ui.strong(tr("类型"));
                         });
                         row.col(|ui| {
-                            ui.strong("长度（位）");
+                            ui.strong(tr("长度（位）"));
                         });
                         row.col(|ui| {
-                            ui.strong("口令");
+                            ui.strong(tr("口令"));
                         });
                         row.col(|ui| {
-                            ui.strong("SHA-256 指纹");
+                            ui.strong(tr("SHA-256 指纹"));
                         });
                     })
                     .body(|mut body| {
@@ -268,9 +272,9 @@ impl App {
                                 row.col(|ui| {
                                     ui.add(
                                         egui::Label::new(if item.encrypted {
-                                            "已加密"
+                                            tr("已加密")
                                         } else {
-                                            "无"
+                                            tr("无")
                                         })
                                         .selectable(false),
                                     );
@@ -301,7 +305,7 @@ impl App {
                         }
                     });
                 if self.keys.items.is_empty() {
-                    ui.weak("暂无用户密钥。点击右上角“新建密钥”生成或导入");
+                    ui.weak(tr("暂无用户密钥。点击右上角“新建密钥”生成或导入"));
                 }
                 let selected = self
                     .keys
@@ -314,21 +318,21 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         let has_selection = selected.is_some();
                         if ui
-                            .add_enabled(has_selection, egui::Button::new("属性"))
+                            .add_enabled(has_selection, egui::Button::new(tr("属性")))
                             .clicked()
                         {
                             self.keys.properties = !self.keys.properties;
                         }
                         if ui
-                            .add_enabled(has_selection, egui::Button::new("复制公钥"))
+                            .add_enabled(has_selection, egui::Button::new(tr("复制公钥")))
                             .clicked()
                             && let Some(item) = &selected
                         {
                             ui.ctx().copy_text(item.public_key.clone());
-                            self.keys.notice = "已复制公钥到剪贴板".into();
+                            self.keys.notice = tr("已复制公钥到剪贴板").into();
                         }
                         if ui
-                            .add_enabled(has_selection, egui::Button::new("导出公钥…"))
+                            .add_enabled(has_selection, egui::Button::new(tr("导出公钥…")))
                             .clicked()
                             && let Some(item) = &selected
                         {
@@ -349,7 +353,7 @@ impl App {
                             });
                         }
                         if ui
-                            .add_enabled(has_selection, egui::Button::new("导出私钥…"))
+                            .add_enabled(has_selection, egui::Button::new(tr("导出私钥…")))
                             .clicked()
                         {
                             self.keys.export_private = true;
@@ -357,9 +361,9 @@ impl App {
                             self.keys.export_password.zeroize();
                         }
                         let pass_label = if selected.as_ref().is_some_and(|item| item.encrypted) {
-                            "修改密码…"
+                            tr("修改密码…")
                         } else {
-                            "设置密码…"
+                            tr("设置密码…")
                         };
                         if ui
                             .add_enabled(has_selection, egui::Button::new(pass_label))
@@ -371,7 +375,7 @@ impl App {
                             self.keys.new_password_confirm.zeroize();
                         }
                         ui.add_enabled_ui(has_selection, |ui| {
-                            ui.menu_button("用于 SSH 会话…", |ui| {
+                            ui.menu_button(tr("用于 SSH 会话…"), |ui| {
                                 if let Some(item) = &selected {
                                     for profile in self
                                         .config
@@ -392,14 +396,14 @@ impl App {
                                             ui.close();
                                         }
                                     }
-                                    ui.weak("选择后在会话属性中检查并保存；如密钥已设密码，请填写私钥口令。");
+                                    ui.weak(tr("选择后在会话属性中检查并保存；如密钥已设密码，请填写私钥口令。"));
                                 }
                             });
                         });
                         let delete_text = if has_selection {
-                            RichText::new("删除…").color(ui.visuals().error_fg_color)
+                            RichText::new(tr("删除…")).color(ui.visuals().error_fg_color)
                         } else {
-                            RichText::new("删除…")
+                            RichText::new(tr("删除…"))
                         };
                         if ui
                             .add_enabled(has_selection, egui::Button::new(delete_text))
@@ -412,13 +416,14 @@ impl App {
                         && self.keys.properties
                     {
                         ui.group(|ui| {
-                            ui.label(format!("名称 / 注释：{}", item.name));
+                            ui.label(format!("{}{}", tr("名称 / 注释："), item.name));
                             ui.label(format!(
-                                "口令保护：{}",
+                                "{}{}",
+                                tr("口令保护："),
                                 if item.encrypted {
-                                    "已设置密码（使用时需输入口令）"
+                                    tr("已设置密码（使用时需输入口令）")
                                 } else {
-                                    "未设置"
+                                    tr("未设置")
                                 }
                             ));
                             ui.monospace(&item.fingerprint);
@@ -428,7 +433,7 @@ impl App {
                     }
                 });
                 if !self.keys.notice.is_empty() {
-                    ui.weak(&self.keys.notice);
+                    ui.weak(tr(&self.keys.notice));
                 }
             });
         if self.keys.create_open {
@@ -453,15 +458,15 @@ impl App {
                     egui::Modal::new(egui::Id::unique("delete_user_key")).show(ctx, |ui| {
                         settings_view::dialog_style(ui, self.config.ui_font_size);
                         ui.set_width(400.0);
-                        ui.heading("删除用户密钥？");
+                        ui.heading(tr("删除用户密钥？"));
                         ui.strong(&item.name);
-                        ui.label("删除后无法恢复。引用此密钥的会话在下次认证时将无法使用。");
+                        ui.label(tr("删除后无法恢复。引用此密钥的会话在下次认证时将无法使用。"));
                         ui.separator();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("删除密钥").clicked() {
+                            if ui.button(tr("删除密钥")).clicked() {
                                 delete = true;
                             }
-                            ui.button("取消").clicked()
+                            ui.button(tr("取消")).clicked()
                         })
                         .inner
                     });
@@ -504,17 +509,17 @@ impl App {
             settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.set_width(440.0);
-            ui.heading("新建用户密钥");
+            ui.heading(tr("新建用户密钥"));
             ui.horizontal(|ui| {
                 ui.selectable_value(
                     &mut self.keys.create_mode,
                     CreateKeyMode::Generate,
-                    "生成新密钥",
+                    tr("生成新密钥"),
                 );
                 ui.selectable_value(
                     &mut self.keys.create_mode,
                     CreateKeyMode::Import,
-                    "导入私钥",
+                    tr("导入私钥"),
                 );
             });
             ui.separator();
@@ -525,14 +530,14 @@ impl App {
                         .num_columns(2)
                         .spacing([14.0, 8.0])
                         .show(ui, |ui| {
-                            ui.label("名称 / 注释");
+                            ui.label(tr("名称 / 注释"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.keys.name)
-                                    .hint_text("例如：work-ed25519")
+                                    .hint_text(tr("例如：work-ed25519"))
                                     .desired_width(290.0),
                             );
                             ui.end_row();
-                            ui.label("密钥类型");
+                            ui.label(tr("密钥类型"));
                             ui.horizontal(|ui| {
                                 ui.selectable_value(&mut self.keys.rsa, false, "Ed25519");
                                 ui.selectable_value(&mut self.keys.rsa, true, "RSA");
@@ -541,32 +546,32 @@ impl App {
                                         self.keys.bits = 3072;
                                     }
                                     egui::ComboBox::from_id_salt("rsa_bits")
-                                        .selected_text(format!("{} 位", self.keys.bits))
+                                        .selected_text(format!("{} {}", self.keys.bits, tr("位")))
                                         .show_ui(ui, |ui| {
                                             for bits in [2048, 3072, 4096] {
                                                 ui.selectable_value(
                                                     &mut self.keys.bits,
                                                     bits,
-                                                    format!("{bits} 位"),
+                                                    format!("{bits} {}", tr("位")),
                                                 );
                                             }
                                         });
                                 }
                             });
                             ui.end_row();
-                            ui.label("密钥密码");
+                            ui.label(tr("密钥密码"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut *self.keys.password)
                                     .password(true)
-                                    .hint_text("可选：留空表示不设置密码")
+                                    .hint_text(tr("可选：留空表示不设置密码"))
                                     .desired_width(290.0),
                             );
                             ui.end_row();
-                            ui.label("确认密码");
+                            ui.label(tr("确认密码"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut *self.keys.password_confirm)
                                     .password(true)
-                                    .hint_text("再次输入密钥密码")
+                                    .hint_text(tr("再次输入密钥密码"))
                                     .desired_width(290.0),
                             );
                             ui.end_row();
@@ -574,14 +579,14 @@ impl App {
                     let password_mismatch =
                         *self.keys.password != *self.keys.password_confirm;
                     if password_mismatch {
-                        ui.colored_label(ui.visuals().error_fg_color, "两次输入的密码不一致");
+                        ui.colored_label(ui.visuals().error_fg_color, tr("两次输入的密码不一致"));
                     } else {
-                        ui.weak("生成后私钥将由当前系统用户加密保存；如设置了密钥密码，使用时还需输入该口令。");
+                        ui.weak(tr("生成后私钥将由当前系统用户加密保存；如设置了密钥密码，使用时还需输入该口令。"));
                     }
                     ui.separator();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let primary = egui::Button::new(
-                            RichText::new("生成")
+                            RichText::new(tr("生成"))
                                 .strong()
                                 .color(ui.visuals().selection.stroke.color),
                         )
@@ -592,7 +597,7 @@ impl App {
                         {
                             submit_generate = true;
                         }
-                        if ui.button("取消").clicked() {
+                        if ui.button(tr("取消")).clicked() {
                             close = true;
                         }
                     });
@@ -602,18 +607,18 @@ impl App {
                         .num_columns(2)
                         .spacing([14.0, 8.0])
                         .show(ui, |ui| {
-                            ui.label("名称 / 注释");
+                            ui.label(tr("名称 / 注释"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.keys.name)
-                                    .hint_text("例如：prod-bastion")
+                                    .hint_text(tr("例如：prod-bastion"))
                                     .desired_width(290.0),
                             );
                             ui.end_row();
-                            ui.label("私钥口令");
+                            ui.label(tr("私钥口令"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut *self.keys.password)
                                     .password(true)
-                                    .hint_text("无口令可留空")
+                                    .hint_text(tr("无口令可留空"))
                                     .desired_width(290.0),
                             );
                             ui.end_row();
@@ -621,14 +626,14 @@ impl App {
                     if !self.keys.password.is_empty() {
                         ui.checkbox(
                             &mut self.keys.keep_import_password,
-                            "导入后保留该口令（使用该密钥时需输入口令）",
+                            tr("导入后保留该口令（使用该密钥时需输入口令）"),
                         );
                     }
-                    ui.weak("支持 OpenSSH / PEM 格式私钥，导入后将由当前系统用户加密保存。");
+                    ui.weak(tr("支持 OpenSSH / PEM 格式私钥，导入后将由当前系统用户加密保存。"));
                     ui.separator();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let primary = egui::Button::new(
-                            RichText::new("选择文件并导入…")
+                            RichText::new(tr("选择文件并导入…"))
                                 .strong()
                                 .color(ui.visuals().selection.stroke.color),
                         )
@@ -636,7 +641,7 @@ impl App {
                         if ui.add_enabled(idle && name_ready, primary).clicked() {
                             submit_import = true;
                         }
-                        if ui.button("取消").clicked() {
+                        if ui.button(tr("取消")).clicked() {
                             close = true;
                         }
                     });
@@ -706,42 +711,46 @@ impl App {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.set_width(420.0);
             ui.heading(if item.encrypted {
-                "修改密钥密码"
+                tr("修改密钥密码")
             } else {
-                "设置密钥密码"
+                tr("设置密钥密码")
             });
-            ui.label(format!("密钥：{}（{}）", item.name, item.algorithm));
+            ui.label(if crate::i18n::is_en() {
+                format!("Key: {} ({})", item.name, item.algorithm)
+            } else {
+                format!("密钥：{}（{}）", item.name, item.algorithm)
+            });
             egui::Grid::new("change_key_password_fields")
                 .num_columns(2)
                 .spacing([14.0, 8.0])
                 .show(ui, |ui| {
                     if item.encrypted {
-                        ui.label("当前密码");
+                        ui.label(tr("当前密码"));
                         ui.add(
                             egui::TextEdit::singleline(&mut *self.keys.current_password)
                                 .password(true)
-                                .hint_text("必填：输入当前密钥密码")
+                                .hint_text(tr("必填：输入当前密钥密码"))
                                 .desired_width(270.0),
                         );
                         ui.end_row();
                     }
-                    ui.label("新密码");
+                    ui.label(tr("新密码"));
                     ui.add(
                         egui::TextEdit::singleline(&mut *self.keys.new_password)
                             .password(true)
                             .hint_text(if item.encrypted {
-                                "留空可移除密钥密码"
+                                tr("留空可移除密钥密码")
                             } else {
-                                "输入新的密钥密码"
+                                tr("输入新的密钥密码")
                             })
                             .desired_width(270.0),
                     );
                     ui.end_row();
-                    ui.label("确认新密码");
+                    ui.label(tr("确认新密码"));
                     ui.add(
                         egui::TextEdit::singleline(&mut *self.keys.new_password_confirm)
                             .password(true)
-                            .hint_text("再次输入新密码")
+                            .hint_text(tr("再次输入新密码"))
                             .desired_width(270.0),
                     );
                     ui.end_row();
@@ -751,16 +760,16 @@ impl App {
                 && (item.encrypted || !self.keys.new_password.is_empty())
                 && !mismatch;
             if mismatch {
-                ui.colored_label(ui.visuals().error_fg_color, "两次输入的新密码不一致");
+                ui.colored_label(ui.visuals().error_fg_color, tr("两次输入的新密码不一致"));
             } else if item.encrypted {
-                ui.weak("留空新密码将移除密钥口令，保留当前系统用户加密保护。");
+                ui.weak(tr("留空新密码将移除密钥口令，保留当前系统用户加密保护。"));
             } else {
-                ui.weak("设置后，使用该密钥连接 SSH 或导出私钥时都需要输入该密码。");
+                ui.weak(tr("设置后，使用该密钥连接 SSH 或导出私钥时都需要输入该密码。"));
             }
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let primary = egui::Button::new(
-                    RichText::new("保存")
+                    RichText::new(tr("保存"))
                         .strong()
                         .color(ui.visuals().selection.stroke.color),
                 )
@@ -768,7 +777,7 @@ impl App {
                 if ui.add_enabled(idle && ready, primary).clicked() {
                     submit = true;
                 }
-                if ui.button("取消").clicked() {
+                if ui.button(tr("取消")).clicked() {
                     close = true;
                 }
             });
@@ -814,36 +823,40 @@ impl App {
             settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             ui.set_width(420.0);
-            ui.heading("导出私钥");
-            ui.label(format!("密钥：{}（{}）", item.name, item.algorithm));
+            ui.heading(tr("导出私钥"));
+            ui.label(if crate::i18n::is_en() {
+                format!("Key: {} ({})", item.name, item.algorithm)
+            } else {
+                format!("密钥：{}（{}）", item.name, item.algorithm)
+            });
             egui::Grid::new("export_private_key_fields")
                 .num_columns(2)
                 .spacing([14.0, 8.0])
                 .show(ui, |ui| {
                     if item.encrypted {
-                        ui.label("当前密钥密码");
+                        ui.label(tr("当前密钥密码"));
                         ui.add(
                             egui::TextEdit::singleline(&mut *self.keys.export_current_password)
                                 .password(true)
-                                .hint_text("必填：用于解密当前托管密钥")
+                                .hint_text(tr("必填：用于解密当前托管密钥"))
                                 .desired_width(270.0),
                         );
                         ui.end_row();
                     }
-                    ui.label("导出保护口令");
+                    ui.label(tr("导出保护口令"));
                     ui.add(
                         egui::TextEdit::singleline(&mut *self.keys.export_password)
                             .password(true)
-                            .hint_text("必填：用于加密导出的私钥")
+                            .hint_text(tr("必填：用于加密导出的私钥"))
                             .desired_width(270.0),
                     );
                     ui.end_row();
                 });
-            ui.weak("导出为有口令保护的 OpenSSH 私钥，目标须为不存在的新文件。");
+            ui.weak(tr("导出为有口令保护的 OpenSSH 私钥，目标须为不存在的新文件。"));
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let primary = egui::Button::new(
-                    RichText::new("选择位置并导出…")
+                    RichText::new(tr("选择位置并导出…"))
                         .strong()
                         .color(ui.visuals().selection.stroke.color),
                 )
@@ -853,7 +866,7 @@ impl App {
                 if ui.add_enabled(idle && ready, primary).clicked() {
                     submit_export = true;
                 }
-                if ui.button("取消").clicked() {
+                if ui.button(tr("取消")).clicked() {
                     close = true;
                 }
             });
@@ -888,10 +901,14 @@ impl App {
         use egui_extras::{Column, TableBuilder};
 
         ui.horizontal_wrapped(|ui| {
-            ui.strong("已信任的 SSH 主机");
-            ui.weak(format!("{} 条记录", self.config.known_hosts.len()));
+            ui.strong(tr("已信任的 SSH 主机"));
+            ui.weak(if crate::i18n::is_en() {
+                format!("{} entries", self.config.known_hosts.len())
+            } else {
+                format!("{} 条记录", self.config.known_hosts.len())
+            });
         });
-        ui.weak("此处管理 RShell 内置 SSH 的信任记录。系统 ssh 使用 OpenSSH 的记录。");
+        ui.weak(tr("此处管理 RShell 内置 SSH 的信任记录。系统 ssh 使用 OpenSSH 的记录。"));
 
         let mut selected = self.keys.selected_host.clone();
         let width = ui.available_width();
@@ -908,7 +925,13 @@ impl App {
             .min_scrolled_height(0.0)
             .max_scroll_height(table_height)
             .header(28.0, |mut row| {
-                for title in ["主机", "端口", "算法", "SHA-256 指纹", "记录时间"] {
+                for title in [
+                    tr("主机"),
+                    tr("端口"),
+                    tr("算法"),
+                    tr("SHA-256 指纹"),
+                    tr("记录时间"),
+                ] {
                     row.col(|ui| {
                         ui.strong(title);
                     });
@@ -923,13 +946,13 @@ impl App {
                         host.host.clone(),
                         host.port.to_string(),
                         if host.algorithm.is_empty() {
-                            "未知".into()
+                            tr("未知").into()
                         } else {
                             host.algorithm.clone()
                         },
                         host.fingerprint.clone(),
                         host.confirmed_at.map_or_else(
-                            || "未知".into(),
+                            || tr("未知").into(),
                             |time| {
                                 let now = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
@@ -937,13 +960,25 @@ impl App {
                                     .as_secs();
                                 let elapsed = now.saturating_sub(time);
                                 if elapsed >= 86_400 {
-                                    format!("{} 天前", elapsed / 86_400)
+                                    if crate::i18n::is_en() {
+                                        format!("{}d ago", elapsed / 86_400)
+                                    } else {
+                                        format!("{} 天前", elapsed / 86_400)
+                                    }
                                 } else if elapsed >= 3_600 {
-                                    format!("{} 小时前", elapsed / 3_600)
+                                    if crate::i18n::is_en() {
+                                        format!("{}h ago", elapsed / 3_600)
+                                    } else {
+                                        format!("{} 小时前", elapsed / 3_600)
+                                    }
                                 } else if elapsed >= 60 {
-                                    format!("{} 分钟前", elapsed / 60)
+                                    if crate::i18n::is_en() {
+                                        format!("{}m ago", elapsed / 60)
+                                    } else {
+                                        format!("{} 分钟前", elapsed / 60)
+                                    }
                                 } else {
-                                    "刚刚".into()
+                                    tr("刚刚").into()
                                 }
                             },
                         ),
@@ -966,7 +1001,11 @@ impl App {
                                 if i == 4
                                     && let Some(timestamp) = host.confirmed_at
                                 {
-                                    format!("{value} · {timestamp}（Unix 秒 / UTC）")
+                                    if crate::i18n::is_en() {
+                                        format!("{value} · {timestamp} (Unix sec / UTC)")
+                                    } else {
+                                        format!("{value} · {timestamp}（Unix 秒 / UTC）")
+                                    }
                                 } else {
                                     value
                                 },
@@ -979,7 +1018,7 @@ impl App {
                 });
             });
         if self.config.known_hosts.is_empty() {
-            ui.weak("尚无已信任的主机");
+            ui.weak(tr("尚无已信任的主机"));
         }
 
         let host = selected.as_ref().and_then(|(name, port)| {
@@ -992,14 +1031,14 @@ impl App {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(host.is_some(), egui::Button::new("复制指纹"))
+                .add_enabled(host.is_some(), egui::Button::new(tr("复制指纹")))
                 .clicked()
                 && let Some(host) = host
             {
                 ui.ctx().copy_text(host.fingerprint.clone());
             }
             if ui
-                .add_enabled(host.is_some(), egui::Button::new("核验 / 更新 / 移除…"))
+                .add_enabled(host.is_some(), egui::Button::new(tr("核验 / 更新 / 移除…")))
                 .clicked()
                 && let Some(host) = host
             {

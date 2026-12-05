@@ -885,17 +885,21 @@ impl App {
                     && tab.execution_identity() == pending.target
             })
         {
-            self.ai_error = "目标终端已切换或断开，待执行命令已取消".into();
+            self.ai_error = tr("目标终端已切换或断开，待执行命令已取消").into();
             return;
         }
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("ai_command_confirmation")).show(ctx, |ui| {
             ui.set_max_width(600.0);
-            ui.heading("检查并执行 AI 命令");
-            ui.label(format!("目标：{}", pending.target));
-            ui.label(
+            ui.heading(tr("检查并执行 AI 命令"));
+            ui.label(if crate::i18n::is_en() {
+                format!("Target: {}", pending.target)
+            } else {
+                format!("目标：{}", pending.target)
+            });
+            ui.label(tr(
                 "可先修改命令。确认后将向此终端输入命令并按回车，请先检查提示符为空且目标正确。",
-            );
+            ));
             ui.add(
                 egui::TextEdit::multiline(&mut pending.command)
                     .font(egui::TextStyle::Monospace)
@@ -906,14 +910,14 @@ impl App {
             let validation =
                 check_ai_command_with_list(&pending.command, &self.config.ai.blocked_commands);
             if let Err(error) = validation {
-                ui.colored_label(Color32::RED, error);
+                ui.colored_label(Color32::RED, tr(error));
             }
             ui.horizontal(|ui| {
-                if ui.button("取消").clicked() {
+                if ui.button(tr("取消")).clicked() {
                     decision = Some(false);
                 }
                 if ui
-                    .add_enabled(validation.is_ok(), egui::Button::new("确认执行"))
+                    .add_enabled(validation.is_ok(), egui::Button::new(tr("确认执行")))
                     .clicked()
                 {
                     decision = Some(true);
@@ -1093,26 +1097,26 @@ impl App {
                         .max_height(conversation_height)
                         .show(ui, |ui| {
                             if self.ai_show_history {
-                                ui.heading("对话历史");
-                                if self.ai_history.threads.is_empty() { ui.weak("暂无历史对话"); }
+                                ui.heading(tr("对话历史"));
+                                if self.ai_history.threads.is_empty() { ui.weak(tr("暂无历史对话")); }
                                 for thread in &self.ai_history.threads {
                                     ui.horizontal(|ui| {
                                         if ui.selectable_label(self.ai_thread_id == Some(thread.id), &thread.title).clicked() { open_thread = Some(thread.id); }
-                                        if ui.small_button("删除").clicked() { delete_thread = Some(thread.id); }
+                                        if ui.small_button(tr("删除")).clicked() { delete_thread = Some(thread.id); }
                                     });
                                 }
                             } else if self.ai_messages.is_empty() {
                                 ui.centered_and_justified(|ui| {
                                     ui.vertical_centered(|ui| {
                                         ui.add_space(28.0);
-                                        ui.heading("终端助手");
-                                        ui.label("告诉我你想了解什么，我来帮你分析");
-                                        ui.weak("选择终端文字后可添加到输入框；命令可复制或确认执行");
-                                        if ui.button("生成查看目录的命令").clicked() {
+                                        ui.heading(tr("终端助手"));
+                                        ui.label(tr("告诉我你想了解什么，我来帮你分析"));
+                                        ui.weak(tr("选择终端文字后可添加到输入框；命令可复制或确认执行"));
+                                        if ui.button(tr("生成查看目录的命令")).clicked() {
                                             self.agent_mode = true;
                                             self.agent_execute = false;
                                             self.ai_command_mode = true;
-                                            self.ai_draft = "生成查看当前目录文件的命令，并说明用途".into();
+                                            self.ai_draft = tr("生成查看当前目录文件的命令，并说明用途").into();
                                         }
                                     });
                                 });
@@ -1153,25 +1157,25 @@ impl App {
                                                                 .and_then(|id| self.tabs.iter().find(|t| t.id == id && t.connected))
                                                                 .map(|tab| executable_code(code, language, tab.local && tab.local_shell == rshell_core::local::Shell::System, &self.config.ai.blocked_commands));
                                                             let disabled_reason = match &executable {
-                                                                None => "请先选择已连接的目标终端",
-                                                                Some(Err(reason)) => reason,
-                                                                Some(Ok(_)) => "点击后检查完整命令和目标，再确认执行",
+                                                                None => tr("请先选择已连接的目标终端"),
+                                                                Some(Err(reason)) => tr(reason),
+                                                                Some(Ok(_)) => tr("点击后检查完整命令和目标，再确认执行"),
                                                             };
-                                                            let language_label = if language.is_empty() { "代码".to_owned() } else {
+                                                            let language_label = if language.is_empty() { tr("代码").to_owned() } else {
                                                                 let mut label: String = language.chars().take(12).collect();
                                                                 if language.chars().count() > 12 { label.push('…'); }
                                                                 label
                                                             };
                                                             ui.weak(language_label).on_hover_text(language);
                                                             ui.add_space((ui.available_width() - 90.0).max(0.0));
-                                                            let execute_button = ui.button(RichText::new("执行").color(ui.visuals().hyperlink_color)).on_hover_text(disabled_reason);
+                                                            let execute_button = ui.button(RichText::new(tr("执行")).color(ui.visuals().hyperlink_color)).on_hover_text(disabled_reason);
                                                             if execute_button.clicked() {
                                                                 match executable {
                                                                     Some(Ok(command)) => selected_command = Some(command.to_owned()),
                                                                     _ => self.ai_error = disabled_reason.to_owned(),
                                                                 }
                                                             }
-                                                            if toolbar_icon(ui, 4, 0.9).on_hover_text("复制代码").clicked() { ui.ctx().copy_text(code.to_owned()); }
+                                                            if toolbar_icon(ui, 4, 0.9).on_hover_text(tr("复制代码")).clicked() { ui.ctx().copy_text(code.to_owned()); }
                                                         });
                                                         ui.separator();
                                                         ui.add(egui::Label::new(highlighted_code(ui, code)).wrap().selectable(true));
@@ -1182,7 +1186,7 @@ impl App {
                                     });
                                     ui.horizontal(|ui| {
                                         ui.add_space((ui.available_width() - 25.0).max(0.0));
-                                        if toolbar_icon(ui, 4, 0.9).on_hover_text("复制回复").clicked() { ui.ctx().copy_text(message.content.clone()); }
+                                        if toolbar_icon(ui, 4, 0.9).on_hover_text(tr("复制回复")).clicked() { ui.ctx().copy_text(message.content.clone()); }
                                     });
                                 }
                             } }
@@ -1191,10 +1195,10 @@ impl App {
                                 ui.spinner();
                             }
                             if !self.ai_error.is_empty() {
-                                ui.colored_label(Color32::RED, &self.ai_error);
+                                ui.colored_label(Color32::RED, tr(&self.ai_error));
                             }
-                            if self.ai_export.is_some() { ui.label("正在导出…"); }
-                            if !self.ai_notice.is_empty() { ui.label(&self.ai_notice); }
+                            if self.ai_export.is_some() { ui.label(tr("正在导出…")); }
+                            if !self.ai_notice.is_empty() { ui.label(tr(&self.ai_notice)); }
                         });
                     if let Some(id) = open_thread { self.open_ai_history(id); }
                     if let Some(id) = delete_thread {
@@ -1218,7 +1222,7 @@ impl App {
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                 let connection_name = self.ai_selected_connection
                                     .and_then(|id| self.tabs.iter().find(|tab| tab.id == id && tab.connected))
-                                    .map(|tab| tab.title.clone()).unwrap_or_else(|| "选择连接".into());
+                                    .map(|tab| tab.title.clone()).unwrap_or_else(|| tr("选择连接").into());
                                 let connection_tip = connection_name.clone();
                                 ui.horizontal(|ui| {
                                 let connection_width = (ui.available_width() - if self.agent_mode { 130.0 } else { 0.0 }).clamp(65.0, 180.0);
@@ -1227,7 +1231,7 @@ impl App {
                                     .width(connection_width)
                                     .truncate()
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut self.ai_selected_connection, None, "不选择连接");
+                                        ui.selectable_value(&mut self.ai_selected_connection, None, tr("不选择连接"));
                                         for tab in self.tabs.iter().filter(|tab| tab.command_ready()) {
                                             ui.selectable_value(&mut self.ai_selected_connection, Some(tab.id), &tab.title);
                                         }
@@ -1250,7 +1254,7 @@ impl App {
                                             .frame(egui::Frame::NONE)
                                             .id(draft_id)
                                             .char_limit(8000)
-                                            .hint_text("输入问题，或从终端右键添加选中内容…\nEnter 发送 · Shift+Enter 换行"))
+                                            .hint_text(tr("输入问题，或从终端右键添加选中内容…\nEnter 发送 · Shift+Enter 换行")))
                                     }).inner;
                                 typing = input.has_focus();
                                 if enter_send { send_clicked = true; }
@@ -1262,7 +1266,7 @@ impl App {
                                         |ui| {
                                             let ready = !self.ai_draft.trim().is_empty() && self.ai_history_loaded && !self.ai_request_busy();
                                             if self.ai_request_busy() {
-                                                if ui.button("停止").on_hover_text("取消本次请求，保留问题和草稿").clicked() { self.stop_ai_request(); }
+                                                if ui.button(tr("停止")).on_hover_text(tr("取消本次请求，保留问题和草稿")).clicked() { self.stop_ai_request(); }
                                             } else if crate::composer_icons::send_button(ui, ready, accent).clicked()
                                             {
                                                 send_clicked = true;
@@ -1271,7 +1275,7 @@ impl App {
                                         },
                                     );
                                 });
-                                if !self.ai_history_loaded { ui.weak("正在读取加密对话历史…"); }
+                                if !self.ai_history_loaded { ui.weak(tr("正在读取加密对话历史…")); }
                             });
                         });
                     }
@@ -1309,29 +1313,29 @@ impl App {
         ui.add_sized(
             [ui.available_width(), 40.0],
             egui::TextEdit::singleline(&mut self.ai_settings_filter)
-                .hint_text("搜索 AI 设置或模型配置…"),
+                .hint_text(tr("搜索 AI 设置或模型配置…")),
         );
         ui.add_space(12.0);
         let filter = self.ai_settings_filter.trim().to_lowercase();
         let show_models = filter.is_empty()
-            || "ai 配置 模型 model api".contains(&filter)
+            || "ai 配置 模型 model api profiles".contains(&filter)
             || self.config.ai.profiles.iter().any(|p| {
                 format!("{} {}", p.name, p.model)
                     .to_lowercase()
                     .contains(&filter)
             });
-        let show_fonts = filter.is_empty() || "ai 对话字体 字号 font".contains(&filter);
-        let show_blocklist = filter.is_empty() || "ai 命令 黑名单 安全 blocked".contains(&filter);
+        let show_fonts = filter.is_empty() || "ai 对话字体 字号 font typography".contains(&filter);
+        let show_blocklist = filter.is_empty() || "ai 命令 黑名单 安全 blocked denylist".contains(&filter);
         ui.add_enabled_ui(!self.ai_busy() && self.ai_editor.is_none(), |ui| {
             if filter.is_empty() || "claude code agent 智能体".contains(&filter) { self.draw_claude_settings(ui); }
             if show_models {
                 ui.horizontal(|ui| {
-                    ui.strong("AI 配置列表");
+                    ui.strong(tr("AI 配置列表"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("＋ 新增配置").color(Color32::WHITE),
+                                    RichText::new(tr("＋ 新增配置")).color(Color32::WHITE),
                                 )
                                 .fill(accent),
                             )
@@ -1346,7 +1350,7 @@ impl App {
                     });
                 });
                 if self.config.ai.profiles.is_empty() {
-                    ui.weak("尚无模型配置，添加 OpenAI 或 Anthropic 接口后即可开始对话；会执行模式需要 Anthropic 接口。");
+                    ui.weak(tr("尚无模型配置，添加 OpenAI 或 Anthropic 接口后即可开始对话；会执行模式需要 Anthropic 接口。"));
                 }
                 for profile in self.config.ai.profiles.clone() {
                     let is_default = self.config.ai.default_id == Some(profile.id);
@@ -1364,7 +1368,7 @@ impl App {
                                 ui.strong(&profile.name);
                                 if is_default {
                                     ui.label(
-                                        RichText::new(" 默认 ")
+                                        RichText::new(tr(" 默认 "))
                                             .small()
                                             .color(Color32::WHITE)
                                             .background_color(accent),
@@ -1375,21 +1379,21 @@ impl App {
                                     |ui| {
                                         if ui
                                             .button(
-                                                RichText::new("删除")
+                                                RichText::new(tr("删除"))
                                                     .color(Color32::from_rgb(196, 68, 68)),
                                             )
                                             .clicked()
                                         {
                                             self.ai_delete = Some(profile.id);
                                         }
-                                        if ui.button("编辑").clicked() {
+                                        if ui.button(tr("编辑")).clicked() {
                                             self.ai_editor = Some(AiEditor {
                                                 profile: profile.clone(),
                                                 key: String::new(),
                                                 error: String::new(),
                                             });
                                         }
-                                        if !is_default && ui.button("设为默认").clicked() {
+                                        if !is_default && ui.button(tr("设为默认")).clicked() {
                                             self.submit(
                                                 Action::DefaultAi(profile.id),
                                                 Pending::AiUpdate,
@@ -1398,7 +1402,7 @@ impl App {
                                     },
                                 );
                             });
-                            ui.weak(format!("{} · {}", if profile.api_format == rshell_core::ai::ApiFormat::Anthropic { "Anthropic Messages" } else { "OpenAI 兼容" }, profile.model));
+                            ui.weak(format!("{} · {}", if profile.api_format == rshell_core::ai::ApiFormat::Anthropic { "Anthropic Messages" } else { tr("OpenAI 兼容") }, profile.model));
                         });
                 }
                 ui.add_space(8.0);
@@ -1413,17 +1417,17 @@ impl App {
                     .inner_margin(12.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.strong("AI 命令黑名单");
-                        ui.weak("内置高危规则始终生效。此处可额外禁止命令名，每行一个；只匹配命令的第一个单词，不区分大小写。");
+                        ui.strong(tr("AI 命令黑名单"));
+                        ui.weak(tr("内置高危规则始终生效。此处可额外禁止命令名，每行一个；只匹配命令的第一个单词，不区分大小写。"));
                         let draft = self.ai_blocklist_draft.get_or_insert_with(|| self.config.ai.blocked_commands.join("\n"));
-                        ui.add(egui::TextEdit::multiline(draft).desired_width(f32::INFINITY).desired_rows(4).hint_text("例如：curl"));
+                        ui.add(egui::TextEdit::multiline(draft).desired_width(f32::INFINITY).desired_rows(4).hint_text(tr("例如：curl")));
                         let commands: Vec<String> = draft.lines().map(|line| line.trim().to_ascii_lowercase()).filter(|line| !line.is_empty()).collect();
                         let mut candidate = self.config.ai.clone();
                         candidate.blocked_commands = commands.clone();
                         if let Err(error) = candidate.validate() {
                             ui.colored_label(Color32::RED, error.to_string());
                         }
-                        if ui.add_enabled(candidate.validate().is_ok() && commands != self.config.ai.blocked_commands, egui::Button::new("保存黑名单")).clicked() {
+                        if ui.add_enabled(candidate.validate().is_ok() && commands != self.config.ai.blocked_commands, egui::Button::new(tr("保存黑名单"))).clicked() {
                             self.submit(Action::AiBlockedCommands(commands), Pending::AiUpdate);
                         }
                     });
@@ -1441,36 +1445,36 @@ impl App {
                         let mut size = self.config.ai.chat_font_size;
                         let mut monospace = self.config.ai.chat_monospace;
                         ui.horizontal(|ui| {
-                            ui.strong("AI 对话字体");
+                            ui.strong(tr("AI 对话字体"));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button("重置").clicked() {
+                                    if ui.button(tr("重置")).clicked() {
                                         size = 12.0;
                                         monospace = false;
                                     }
                                 },
                             );
                         });
-                        ui.weak("单独设置 AI 消息和输入框的字体，不影响终端或全局界面。");
+                        ui.weak(tr("单独设置 AI 消息和输入框的字体，不影响终端或全局界面。"));
                         ui.horizontal_top(|ui| {
                             let family_width = (ui.available_width() - 150.0).max(140.0);
                             ui.vertical(|ui| {
-                                ui.label("AI 对话字体");
+                                ui.label(tr("AI 对话字体"));
                                 egui::ComboBox::from_id_salt("ai_font_family")
                                     .width(family_width)
                                     .selected_text(if monospace {
-                                        "等宽字体"
+                                        tr("等宽字体")
                                     } else {
-                                        "跟随界面字体"
+                                        tr("跟随界面字体")
                                     })
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut monospace, false, "跟随界面字体");
-                                        ui.selectable_value(&mut monospace, true, "等宽字体");
+                                        ui.selectable_value(&mut monospace, false, tr("跟随界面字体"));
+                                        ui.selectable_value(&mut monospace, true, tr("等宽字体"));
                                     });
                             });
                             ui.vertical(|ui| {
-                                ui.label("AI 对话字号");
+                                ui.label(tr("AI 对话字号"));
                                 egui::ComboBox::from_id_salt("ai_font_size")
                                     .width(100.0)
                                     .selected_text(format!("{size:.0}"))
@@ -1483,7 +1487,7 @@ impl App {
                                             );
                                         }
                                     });
-                                ui.weak("10–24 · 默认 12");
+                                ui.weak(tr("10–24 · 默认 12"));
                             });
                         });
                         if size != self.config.ai.chat_font_size
@@ -1497,11 +1501,11 @@ impl App {
                     });
             }
             if !show_models && !show_fonts && !show_blocklist {
-                ui.weak("没有匹配的 AI 设置");
+                ui.weak(tr("没有匹配的 AI 设置"));
             }
         });
         if self.ai_busy() {
-            ui.label("正在保存 AI 配置…");
+            ui.label(tr("正在保存 AI 配置…"));
         }
     }
     pub(super) fn draw_ai_editor(&mut self, ctx: &egui::Context) {
@@ -1509,14 +1513,14 @@ impl App {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("编辑 AI 配置")
+            egui::Window::new(tr("编辑 AI 配置"))
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(500.0)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("接口类型");
+                        ui.label(tr("接口类型"));
                         egui::ComboBox::from_id_salt("ai_api_format")
                             .selected_text(match editor.profile.api_format { rshell_core::ai::ApiFormat::OpenAi => "OpenAI Chat Completions", rshell_core::ai::ApiFormat::Anthropic => "Anthropic Messages" })
                             .show_ui(ui, |ui| {
@@ -1528,16 +1532,16 @@ impl App {
                         .num_columns(2)
                         .spacing([14.0, 12.0])
                         .show(ui, |ui| {
-                            ui.label("配置名称");
+                            ui.label(tr("配置名称"));
                             ui.text_edit_singleline(&mut editor.profile.name);
                             ui.end_row();
-                            ui.label("API 基础地址");
+                            ui.label(tr("API 基础地址"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut editor.profile.base_url)
                                     .desired_width(340.0),
                             );
                             ui.end_row();
-                            ui.label("模型名称");
+                            ui.label(tr("模型名称"));
                             ui.text_edit_singleline(&mut editor.profile.model);
                             ui.end_row();
                             ui.label("API Key");
@@ -1545,25 +1549,25 @@ impl App {
                                 editor.profile.remember_key,
                                 egui::TextEdit::singleline(&mut editor.key)
                                     .password(true)
-                                    .hint_text("留空保留已保存的密钥"),
+                                    .hint_text(tr("留空保留已保存的密钥")),
                             );
                             ui.end_row();
                         });
                     ui.checkbox(
                         &mut editor.profile.remember_key,
-                        "加密保存 API Key（当前系统用户）",
+                        tr("加密保存 API Key（当前系统用户）"),
                     );
-                    ui.weak("取消勾选并保存会删除原密钥；密钥不写入配置 JSON。");
-                    ui.weak("填写服务商对应协议的基础地址与模型 ID。Anthropic 地址可带 /v1；选择接口类型不会自动转换服务商协议。会执行模式只支持 Anthropic 格式。");
+                    ui.weak(tr("取消勾选并保存会删除原密钥；密钥不写入配置 JSON。"));
+                    ui.weak(tr("填写服务商对应协议的基础地址与模型 ID。Anthropic 地址可带 /v1；选择接口类型不会自动转换服务商协议。会执行模式只支持 Anthropic 格式。"));
                     if editor.profile.base_url.starts_with("http://") {
-                        ui.label("HTTP 不加密传输，仅建议用于可信本机服务。");
+                        ui.label(tr("HTTP 不加密传输，仅建议用于可信本机服务。"));
                     }
                     if !editor.error.is_empty() {
                         ui.colored_label(Color32::RED, &editor.error);
                     }
                     ui.horizontal(|ui| {
-                        save = ui.button("保存").clicked();
-                        cancel = ui.button("取消").clicked();
+                        save = ui.button(tr("保存")).clicked();
+                        cancel = ui.button(tr("取消")).clicked();
                     });
                 });
             if save {
@@ -1601,7 +1605,7 @@ impl App {
             }
         }
         if let Some(id) = self.ai_delete {
-            egui::Window::new("删除 AI 配置")
+            egui::Window::new(tr("删除 AI 配置"))
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
@@ -1612,17 +1616,21 @@ impl App {
                         .iter()
                         .find(|p| p.id == id)
                         .map(|p| p.name.as_str())
-                        .unwrap_or("此配置");
-                    ui.label(format!("删除「{name}」及其已保存的 API Key？"));
+                        .unwrap_or(tr("此配置"));
+                    ui.label(if crate::i18n::is_en() {
+                        format!("Delete \"{name}\" and its saved API key?")
+                    } else {
+                        format!("删除「{name}」及其已保存的 API Key？")
+                    });
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(!self.ai_busy(), egui::Button::new("确认删除"))
+                            .add_enabled(!self.ai_busy(), egui::Button::new(tr("确认删除")))
                             .clicked()
                             && self.submit(Action::DeleteAi(id), Pending::AiUpdate)
                         {
                             self.ai_delete = None;
                         }
-                        if ui.button("取消").clicked() {
+                        if ui.button(tr("取消")).clicked() {
                             self.ai_delete = None;
                         }
                     });

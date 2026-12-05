@@ -1,5 +1,5 @@
 use crate::composer_icons::{self, Icon};
-use crate::i18n::tr;
+use crate::i18n::{is_en, tr};
 use eframe::egui;
 use rshell_core::{
     connection::Connection,
@@ -157,7 +157,7 @@ fn file_row(ui: &mut egui::Ui, entry: &Entry, selected: bool, index: usize) -> e
         ),
     );
     let metadata = if entry.directory {
-        "文件夹".into()
+        tr("文件夹").into()
     } else {
         format!("{} · {}", file_kind(&entry.name), size(entry.size))
     };
@@ -202,7 +202,7 @@ fn file_kind(name: &str) -> String {
         .and_then(|e| e.to_str())
         .filter(|e| e.len() <= 8)
         .map(|e| e.to_uppercase())
-        .unwrap_or_else(|| "文件".into())
+        .unwrap_or_else(|| tr("文件").into())
 }
 fn matches_filter(state: &State, filter: usize) -> bool {
     match filter {
@@ -215,12 +215,12 @@ fn matches_filter(state: &State, filter: usize) -> bool {
 }
 fn state_style(state: &State, dark: bool) -> (&'static str, egui::Color32) {
     let (label, light, night) = match state {
-        State::Running => ("传输中", [24, 90, 174], [114, 177, 255]),
-        State::Done => ("已完成", [22, 117, 66], [99, 214, 147]),
-        State::Failed => ("失败", [183, 41, 41], [255, 133, 133]),
-        State::Paused => ("已暂停", [140, 94, 8], [237, 193, 95]),
-        State::Pausing => ("正在暂停", [140, 94, 8], [237, 193, 95]),
-        State::Waiting => ("等待中", [91, 100, 112], [176, 184, 198]),
+        State::Running => (tr("传输中"), [24, 90, 174], [114, 177, 255]),
+        State::Done => (tr("已完成"), [22, 117, 66], [99, 214, 147]),
+        State::Failed => (tr("失败"), [183, 41, 41], [255, 133, 133]),
+        State::Paused => (tr("已暂停"), [140, 94, 8], [237, 193, 95]),
+        State::Pausing => (tr("正在暂停"), [140, 94, 8], [237, 193, 95]),
+        State::Waiting => (tr("等待中"), [91, 100, 112], [176, 184, 198]),
     };
     let c = if dark { night } else { light };
     (label, egui::Color32::from_rgb(c[0], c[1], c[2]))
@@ -301,36 +301,45 @@ impl Browser {
         let response = egui::Modal::new(egui::Id::unique("sftp-file-action")).show(ctx, |ui| {
             ui.set_max_width(440.0);
             ui.heading(if action.new_name.is_some() {
-                "重命名"
+                tr("重命名")
             } else {
-                "确认删除"
+                tr("确认删除")
             });
             ui.label(if action.remote {
-                format!("远程主机：{title}")
+                if is_en() {
+                    format!("Remote host: {title}")
+                } else {
+                    format!("远程主机：{title}")
+                }
             } else {
-                "本地电脑".into()
+                tr("本地电脑").into()
             });
             ui.label(&action.path);
             let valid = if let Some(name) = &mut action.new_name {
                 ui.text_edit_singleline(name);
                 let valid = transfer::safe_name(name).is_ok();
                 if !valid {
-                    ui.colored_label(ui.visuals().error_fg_color, "请输入有效的单个文件名");
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        tr("请输入有效的单个文件名"),
+                    );
                 }
                 valid
             } else {
-                ui.label("永久删除，不进入回收站。文件夹及其全部内容将递归删除。此操作无法撤销。");
+                ui.label(tr(
+                    "永久删除，不进入回收站。文件夹及其全部内容将递归删除。此操作无法撤销。",
+                ));
                 true
             };
             ui.horizontal(|ui| {
-                cancel = ui.button("取消").clicked();
+                cancel = ui.button(tr("取消")).clicked();
                 confirm = ui
                     .add_enabled(
                         valid && (!action.remote || connection.is_some()),
                         egui::Button::new(if action.new_name.is_some() {
-                            "保存名称"
+                            tr("保存名称")
                         } else {
-                            "确认删除"
+                            tr("确认删除")
                         }),
                     )
                     .clicked();
@@ -570,7 +579,11 @@ impl Browser {
                             self.path = path;
                             self.entries = entries;
                             self.remote_selected = None;
-                            self.status = format!("{} 项", self.entries.len());
+                            self.status = if is_en() {
+                                format!("{} items", self.entries.len())
+                            } else {
+                                format!("{} 项", self.entries.len())
+                            };
                         }
                         Err(e) => self.status = e,
                         _ => {}
@@ -593,7 +606,11 @@ impl Browser {
                             self.local_dir = path;
                             self.local_entries = entries;
                             self.local_selected = None;
-                            self.local_status = format!("{} 项", self.local_entries.len());
+                            self.local_status = if is_en() {
+                                format!("{} items", self.local_entries.len())
+                            } else {
+                                format!("{} 项", self.local_entries.len())
+                            };
                         }
                         Err(e) => self.local_status = e,
                     }
@@ -1007,13 +1024,17 @@ impl Browser {
                             }
                         }
                         if !self.name_filters[index].is_empty() {
-                            ui.label(format!("匹配 {} / {} 项", visible.len(), entries.len()));
+                            ui.label(if is_en() {
+                                format!("Matched {} / {}", visible.len(), entries.len())
+                            } else {
+                                format!("匹配 {} / {} 项", visible.len(), entries.len())
+                            });
                         } else {
-                            ui.label(if remote {
+                            ui.label(tr(if remote {
                                 &self.status
                             } else {
                                 &self.local_status
-                            });
+                            }));
                         }
                     },
                 );
@@ -1091,10 +1112,10 @@ impl Browser {
                                     ui.horizontal(|ui| {
                                         let (direction, tooltip) = match &task.request {
                                             Request::Upload { local, remote } => {
-                                                ("上传", format!("{} → {remote}", local.display()))
+                                                (tr("上传"), format!("{} → {remote}", local.display()))
                                             }
                                             Request::Download { local, remote } => {
-                                                ("下载", format!("{remote} → {}", local.display()))
+                                                (tr("下载"), format!("{remote} → {}", local.display()))
                                             }
                                             _ => unreachable!(),
                                         };
@@ -1126,7 +1147,7 @@ impl Browser {
                                         ui.label(size(task.bytes));
 
                                         if task.state == State::Running
-                                            && ui.small_button("暂停").clicked()
+                                            && ui.small_button(tr("暂停")).clicked()
                                         {
                                             if let Some(job) = &task.job {
                                                 job.cancel();
@@ -1134,21 +1155,21 @@ impl Browser {
                                             task.state = State::Pausing;
                                         }
                                         if matches!(task.state, State::Paused | State::Failed)
-                                            && ui.small_button("继续").clicked()
+                                            && ui.small_button(tr("继续")).clicked()
                                         {
                                             task.state = State::Waiting;
                                         }
                                         if task.job.is_none()
                                             && ui
-                                                .small_button("移除")
-                                                .on_hover_text("移除队列记录；保留未完成的临时文件")
+                                                .small_button(tr("移除"))
+                                                .on_hover_text(tr("移除队列记录；保留未完成的临时文件"))
                                                 .clicked()
                                         {
                                             remove = Some(index);
                                         }
                                     });
                                     if !task.detail.is_empty() {
-                                        ui.colored_label(color, &task.detail);
+                                        ui.colored_label(color, tr(&task.detail));
                                     }
                                 });
                             ui.add_space(3.0);
@@ -1162,7 +1183,7 @@ impl Browser {
                 self.action = Some(action);
             }
             self.action_dialog(ui.ctx(), runtime, connection, title);
-            ui.weak("同名文件不覆盖；关闭面板后台继续。续传记录仅保留在当前会话，关闭会话或退出程序后不保留。");
+            ui.weak(tr("同名文件不覆盖；关闭面板后台继续。续传记录仅保留在当前会话，关闭会话或退出程序后不保留。"));
         }
         if let Some(path) = remote_nav {
             self.list_remote(runtime, connection, path);
