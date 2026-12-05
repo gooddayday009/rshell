@@ -23,6 +23,7 @@ pub(super) struct State {
     mfa: Vec<String>,
     mfa_kind: String,
     mfa_focus: bool,
+    logout_confirmation: bool,
     approval: bool,
     status: String,
     error: String,
@@ -101,8 +102,14 @@ impl State {
                 String::new()
             },
             mfa_focus: smoke_mfa,
+            logout_confirmation: false,
             approval: false,
-            status: "未登录；缓存仅供查看".into(),
+            status: if smoke_mfa {
+                "等待二次验证"
+            } else {
+                "未登录 · 缓存仅供查看"
+            }
+            .into(),
             error: String::new(),
             generation: Uuid::new_v4(),
             job: None,
@@ -116,7 +123,7 @@ impl State {
         }
     }
     pub fn modal_open(&self) -> bool {
-        self.open || self.choice.is_some() || !self.mfa.is_empty()
+        self.open || self.logout_confirmation || self.choice.is_some() || !self.mfa.is_empty()
     }
     fn authenticated(&self) -> bool {
         self.client.as_ref().is_some_and(Client::logged_in)
@@ -736,59 +743,69 @@ impl App {
             let mut open = true;
             egui::Window::new("JumpServer 堡垒机配置")
                 .id(egui::Id::unique("jumpserver_settings"))
-                .open(&mut open).default_width(580.0)
-                .default_pos(ctx.content_rect().center() - egui::vec2(290.0, 330.0))
+                .open(&mut open).default_width(624.0)
+                .max_width((ctx.content_rect().width() - 40.0).min(760.0))
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .collapsible(false)
                 .resizable(true).show(ctx, |ui| {
+                    settings_view::dialog_style(ui, self.config.ui_font_size);
                     let state = &mut self.jumpserver;
                     let busy = state.busy();
-                    ui.horizontal(|ui| {
-                        ui.strong("JumpServer");
-                        ui.weak("v4.10.2 社区版 · SSH 中转");
-                    });
-                    ui.separator();
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.spacing_mut().button_padding.y = 4.0;
                     egui::ScrollArea::vertical().id_salt("jumpserver_form")
-                        .max_height((ctx.content_rect().height() - 260.0).max(180.0))
+                        .max_height((ctx.content_rect().height() - 220.0).max(180.0))
                         .show(ui, |ui| {
                         ui.add_enabled_ui(!busy, |ui| {
-                            let field_width = (ui.available_width() - 120.0).clamp(160.0, 430.0);
-                            ui.strong("连接信息");
-                            egui::Grid::new("jumpserver_fields").min_col_width(90.0).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                            let field_width = (ui.available_width() - 168.0).max(180.0);
+                            egui::Grid::new("jumpserver_fields")
+                                .min_col_width(128.0)
+                                .max_col_width(field_width)
+                                .num_columns(2)
+                                .spacing([16.0, 6.0])
+                                .striped(true)
+                                .show(ui, |ui| {
+                                ui.strong("配置项"); ui.strong("值"); ui.end_row();
+                                ui.strong("连接信息"); ui.label(""); ui.end_row();
                                 for (label, text) in [("实例名称", &mut state.draft.name), ("Web / API 地址", &mut state.draft.url)] {
                                     ui.label(label); ui.add(egui::TextEdit::singleline(text).desired_width(field_width)); ui.end_row();
                                 }
                                 ui.label("KoKo SSH 主机");
-                                ui.horizontal(|ui| {
-                                    ui.add(egui::TextEdit::singleline(&mut state.draft.ssh_host).desired_width((field_width - 110.0).max(100.0)));
-                                    ui.label("端口");
-                                    ui.add(egui::DragValue::new(&mut state.draft.ssh_port).range(1..=65535));
-                                }); ui.end_row();
-                            });
-                            ui.checkbox(&mut state.draft.allow_http, "允许 HTTP（密码、验证码和令牌将明文传输）");
-                            ui.add_space(8.0); ui.separator(); ui.strong("登录设置");
-                            egui::Grid::new("jumpserver_login").min_col_width(90.0).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut state.draft.ssh_host).desired_width(field_width)); ui.end_row();
+                                ui.label("KoKo SSH 端口");
+                                ui.add(egui::DragValue::new(&mut state.draft.ssh_port).range(1..=65535)); ui.end_row();
+                                ui.label("HTTP");
+                                ui.checkbox(&mut state.draft.allow_http, "允许 HTTP（密码、验证码和令牌将明文传输）"); ui.end_row();
+                                ui.strong("登录设置"); ui.label(""); ui.end_row();
                                 ui.label("用户名"); ui.add(egui::TextEdit::singleline(&mut state.draft.username).desired_width(field_width)); ui.end_row();
                                 ui.label("密码"); ui.add(egui::TextEdit::singleline(&mut *state.password).password(true).desired_width(field_width)); ui.end_row();
-                            });
-                            ui.horizontal_wrapped(|ui| {
+                                ui.label("登录状态");
                                 ui.checkbox(&mut state.draft.remember, "记住登录状态").on_hover_text("使用 系统凭据存储保存登录令牌，不保存密码");
+                                ui.end_row();
                                 ui.label("登录保持时间");
-                                ui.add(egui::DragValue::new(&mut state.draft.keep_minutes).range(1..=43200).suffix(" 分钟"));
-                            });
-                            ui.checkbox(&mut state.draft.remember_password, "记住密码，到期自动登录 / 异常断线重连")
-                                .on_hover_text("密码仅保存到 系统凭据存储；需要 MFA 时弹出验证码窗口。取消勾选并保存配置会删除密码。");
-                            ui.small("有效期以本地与服务端较短值为准；延长保持时间需重新登录。");
-                            ui.add_space(8.0); ui.separator(); ui.strong("资产同步");
-                            ui.horizontal_wrapped(|ui| {
+                                ui.add(egui::DragValue::new(&mut state.draft.keep_minutes).range(1..=43200).suffix(" 分钟"))
+                                    .on_hover_text("有效期以本地与服务端较短值为准。延长保持时间需重新登录。");
+                                ui.end_row();
+                                ui.label("密码保存");
+                                ui.checkbox(&mut state.draft.remember_password, "记住密码，到期自动登录 / 异常断线重连")
+                                    .on_hover_text("密码仅保存到系统凭据存储。需要二次验证时会打开验证码弹窗。取消勾选并保存配置会删除密码。");
+                                ui.end_row();
+                                ui.strong("资产同步"); ui.label(""); ui.end_row();
+                                ui.label("同步策略");
                                 ui.checkbox(&mut state.draft.auto_sync, "自动刷新授权资产");
+                                ui.end_row();
+                                ui.label("刷新间隔");
                                 ui.add_enabled(state.draft.auto_sync, egui::DragValue::new(&mut state.draft.sync_interval_minutes).range(1..=43200).suffix(" 分钟"));
+                                ui.end_row();
+                                if let Some(client) = &state.client && client.logged_in() {
+                                    ui.label("组织");
+                                    let before = state.draft.org_id.clone();
+                                    egui::ComboBox::from_id_salt("jumpserver_org").selected_text(client.organizations.iter().find(|o| o.id == state.draft.org_id).map(|o| o.name.as_str()).unwrap_or("请选择组织"))
+                                        .show_ui(ui, |ui| { for org in &client.organizations { ui.selectable_value(&mut state.draft.org_id, org.id.clone(), &org.name); } });
+                                    if before != state.draft.org_id { action = 5; }
+                                    ui.end_row();
+                                }
                             });
-                            if let Some(client) = &state.client && client.logged_in() {
-                                ui.label(format!("已登录：{} · 剩余 {} 分钟", client.username, client.remaining_seconds().div_ceil(60)));
-                                let before = state.draft.org_id.clone();
-                                egui::ComboBox::from_label("组织").selected_text(client.organizations.iter().find(|o| o.id == state.draft.org_id).map(|o| o.name.as_str()).unwrap_or("请选择组织"))
-                                    .show_ui(ui, |ui| { for org in &client.organizations { ui.selectable_value(&mut state.draft.org_id, org.id.clone(), &org.name); } });
-                                if before != state.draft.org_id { action = 5; }
-                            }
                             ui.add_space(8.0); ui.separator();
                             egui::CollapsingHeader::new("默认连接账号（可选）").id_salt("jumpserver_account_preferences").show(ui, |ui| {
                                 if !state.settings.same_identity(&state.draft) { state.preference_accounts.clear(); }
@@ -816,86 +833,141 @@ impl App {
                     });
                     ui.separator();
                     ui.horizontal_wrapped(|ui| { if busy { ui.spinner(); } ui.label(&state.status); });
+                    if let Some(client) = &state.client && client.logged_in() {
+                        ui.weak(format!("登录账号 {} · 剩余 {} 分钟", client.username, client.remaining_seconds().div_ceil(60)));
+                    }
                     if let Some(snapshot) = &state.snapshot {
                         let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(snapshot.timestamp);
                         ui.small(format!("上次成功同步：{elapsed} 秒前 · {} 个资产", snapshot.assets.len()));
                     }
-                    if !state.error.is_empty() { ui.colored_label(Color32::LIGHT_RED, &state.error); }
+                    if !state.error.is_empty() { ui.colored_label(ui.visuals().error_fg_color, &state.error); }
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(!busy, egui::Button::new("登录并同步").fill(ui.visuals().selection.bg_fill)).clicked() { action = 2; }
+                        if ui.add_enabled(!busy, egui::Button::new("登录并同步").selected(true)).clicked() { action = 2; }
                         if ui.add_enabled(!busy, egui::Button::new("保存配置")).clicked() { action = 1; }
                         if ui.add_enabled(!busy && state.authenticated(), egui::Button::new("立即同步")).clicked() { action = 3; }
                         if busy && ui.button("取消请求").clicked() { state.cancel(); state.status = "请求已取消".into(); }
                         if ui.button("关闭").clicked() { state.open = false; }
                     });
-                    if ui.small_button("退出登录 / 清除已保存登录").on_hover_text("已有终端保持连接，可通过终端的断开操作结束会话").clicked() { action = 4; }
+                    if ui.small_button("退出并清除已保存登录…").clicked() {
+                        state.logout_confirmation = true;
+                    }
                 });
             self.jumpserver.open &= open;
         }
         if !self.jumpserver.mfa.is_empty() {
-            egui::Modal::new(egui::Id::unique("jumpserver_mfa")).show(ctx, |ui| {
+            self.jumpserver.logout_confirmation = false;
+        }
+        if self.jumpserver.logout_confirmation {
+            let response =
+                egui::Modal::new(egui::Id::unique("jumpserver_logout")).show(ctx, |ui| {
+                    settings_view::dialog_style(ui, self.config.ui_font_size);
+                    ui.set_width(400.0);
+                    ui.heading("退出 JumpServer 登录？");
+                    ui.label("此操作会清除本机保存的登录状态和密码。已连接的终端可继续使用。");
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("退出并清除").clicked() {
+                            action = 4;
+                        }
+                        ui.button("取消").clicked()
+                    })
+                    .inner
+                });
+            if response.inner || response.should_close() || action == 4 {
+                self.jumpserver.logout_confirmation = false;
+            }
+        }
+        if !self.jumpserver.mfa.is_empty() {
+            let response = egui::Modal::new(egui::Id::unique("jumpserver_mfa")).show(ctx, |ui| {
+                settings_view::dialog_style(ui, self.config.ui_font_size);
                 let state = &mut self.jumpserver;
-                ui.set_max_width(420.0);
+                ui.set_width(400.0);
                 ui.heading("JumpServer MFA 验证");
-                ui.label(format!(
+                ui.weak(format!(
                     "{} · {}",
                     state.settings.name, state.settings.username
                 ));
-                ui.label("请输入验证码以继续登录并同步资产。");
+                ui.separator();
                 let busy = state.busy();
+                let mut enter = false;
                 ui.add_enabled_ui(!busy, |ui| {
                     let previous = state.mfa_kind.clone();
-                    egui::ComboBox::from_label("认证方式")
-                        .selected_text(&state.mfa_kind)
-                        .show_ui(ui, |ui| {
-                            for kind in &state.mfa {
-                                ui.selectable_value(&mut state.mfa_kind, kind.clone(), kind);
-                            }
-                        });
+                    ui.label("认证方式");
+                    if state.mfa.len() > 1 {
+                        egui::ComboBox::from_id_salt("jumpserver_mfa_method")
+                            .selected_text(mfa_label(&state.mfa_kind))
+                            .show_ui(ui, |ui| {
+                                for kind in &state.mfa {
+                                    ui.selectable_value(
+                                        &mut state.mfa_kind,
+                                        kind.clone(),
+                                        mfa_label(kind),
+                                    );
+                                }
+                            });
+                    } else {
+                        ui.strong(mfa_label(&state.mfa_kind));
+                    }
                     if previous != state.mfa_kind {
                         state.code.zeroize();
                         state.mfa_focus = true;
                     }
-                    let input = ui.add(
-                        egui::TextEdit::singleline(&mut *state.code)
-                            .id(egui::Id::unique("jumpserver_mfa_code"))
-                            .password(true)
-                            .hint_text("验证码")
-                            .desired_width(280.0),
-                    );
-                    if state.mfa_focus {
-                        input.request_focus();
-                        state.mfa_focus = false;
+                    ui.label("验证码");
+                    ui.horizontal(|ui| {
+                        let send_code = matches!(state.mfa_kind.as_str(), "sms" | "email");
+                        let width = if send_code {
+                            ui.available_width() - 132.0
+                        } else {
+                            ui.available_width()
+                        };
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut *state.code)
+                                .id(egui::Id::unique("jumpserver_mfa_code"))
+                                .password(true)
+                                .hint_text("输入二次验证码")
+                                .desired_width(width.max(116.0)),
+                        );
+                        if state.mfa_focus {
+                            input.request_focus();
+                            state.mfa_focus = false;
+                        }
+                        enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if send_code && ui.button("发送验证码").clicked() {
+                            action = 7;
+                        }
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if busy {
+                        ui.spinner();
                     }
-                    let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.weak(&state.status);
+                });
+                if !state.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &state.error);
+                }
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_submit = !busy && !state.code.trim().is_empty();
                     if ui
-                        .add_enabled(
-                            !state.code.trim().is_empty(),
-                            egui::Button::new("验证并继续"),
-                        )
+                        .add_enabled(can_submit, egui::Button::new("验证并继续").selected(true))
                         .clicked()
-                        || (enter && !state.code.trim().is_empty())
+                        || (enter && can_submit)
                     {
                         action = 6;
                     }
-                    if matches!(state.mfa_kind.as_str(), "sms" | "email")
-                        && ui.button("发送验证码").clicked()
-                    {
-                        action = 7;
+                    if ui.button("取消验证").clicked() {
+                        action = 9;
                     }
                 });
-                if busy {
-                    ui.spinner();
-                }
-                ui.label(&state.status);
-                if !state.error.is_empty() {
-                    ui.colored_label(Color32::LIGHT_RED, &state.error);
-                }
-                if ui.button("取消验证").clicked() {
-                    action = 9;
-                }
             });
+            if response.is_top_modal
+                && !response.any_popup_open
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                action = 9;
+            }
         }
         match action {
             1 | 2 => match self.jumpserver.draft.validate() {
@@ -1136,6 +1208,15 @@ impl App {
                 self.jumpserver.code.zeroize();
             }
         }
+    }
+}
+
+fn mfa_label(kind: &str) -> &str {
+    match kind {
+        "otp" => "身份验证器",
+        "sms" => "短信验证码",
+        "email" => "邮件验证码",
+        _ => kind,
     }
 }
 
@@ -1553,9 +1634,20 @@ mod tests {
         app.jumpserver.code.push_str("123456");
         frame(&mut app, &ctx);
         assert_eq!(app.jumpserver.code.as_str(), "123456");
-        app.jumpserver.cancel();
+        frame_events(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         assert!(app.jumpserver.code.is_empty());
         assert!(!app.jumpserver.modal_open());
+        assert!(app.jumpserver.auto_auth_blocked);
     }
 
     #[test]

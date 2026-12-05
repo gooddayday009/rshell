@@ -16,6 +16,8 @@ mod mcp_view;
 mod session_tree;
 #[path = "settings_view.rs"]
 mod settings_view;
+#[path = "shortcut_view.rs"]
+mod shortcut_view;
 #[path = "transfer_view.rs"]
 mod transfer_view;
 #[path = "update_view.rs"]
@@ -888,6 +890,8 @@ pub struct App {
     host_editor: Option<HostEditor>,
     keys: key_manager::KeyManager,
     config: Config,
+    #[cfg(windows)]
+    native_chrome: Option<(bool, crate::ui_appearance::Colors)>,
     path: PathBuf,
     runtime: tokio::runtime::Runtime,
     tabs: Vec<Tab>,
@@ -899,6 +903,9 @@ pub struct App {
     tab_strip_width: f32,
     tab_scroll_offset: f32,
     shortcut_offset: f32,
+    shortcut_manager: bool,
+    shortcut_selection: Option<Uuid>,
+    shortcut_info: Option<Uuid>,
     filter: String,
     session_search: session_tree::Search,
     sessions_zoom: f32,
@@ -1363,9 +1370,46 @@ impl App {
         smoke: bool,
     ) -> anyhow::Result<Self> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        if smoke && std::env::args().any(|a| a == "--smoke-session-tree") {
+        let smoke_shortcut_manager =
+            smoke && std::env::args().any(|a| a == "--smoke-shortcut-manager");
+        if smoke_shortcut_manager
+            || (smoke && std::env::args().any(|a| a == "--smoke-session-tree"))
+        {
             session_tree::smoke_fixture(&mut config);
         }
+        if smoke_shortcut_manager {
+            config.shortcut_profiles = config.profiles.iter().take(2).map(|p| p.id).collect();
+        }
+        if smoke && std::env::args().any(|a| a == "--smoke-host-keys") {
+            config.known_hosts = [
+                (
+                    "app01.example.invalid",
+                    22,
+                    "ssh-ed25519",
+                    "SHA256:demo-app01",
+                ),
+                ("db02.example.invalid", 2222, "ssh-rsa", "SHA256:demo-db02"),
+                (
+                    "bastion.example.invalid",
+                    22,
+                    "ssh-ed25519",
+                    "SHA256:demo-bastion",
+                ),
+            ]
+            .into_iter()
+            .map(|(host, port, algorithm, fingerprint)| KnownHost {
+                host: host.into(),
+                port,
+                algorithm: algorithm.into(),
+                fingerprint: fingerprint.into(),
+                public_key: String::new(),
+                confirmed_at: None,
+            })
+            .collect();
+        }
+        let shortcut_selection = smoke_shortcut_manager
+            .then(|| config.shortcut_profiles.first().copied())
+            .flatten();
         if smoke && std::env::args().any(|a| a == "--smoke-light") {
             config.light_theme = true;
         }
@@ -1414,6 +1458,8 @@ impl App {
             host_editor: None,
             keys: key_manager::KeyManager::default(),
             config,
+            #[cfg(windows)]
+            native_chrome: None,
             path,
             runtime,
             tabs: vec![],
@@ -1425,6 +1471,9 @@ impl App {
             tab_strip_width: 0.0,
             tab_scroll_offset: 0.0,
             shortcut_offset: 0.0,
+            shortcut_manager: smoke_shortcut_manager,
+            shortcut_selection,
+            shortcut_info: None,
             filter: String::new(),
             session_search: Default::default(),
             sessions_zoom,
@@ -3156,12 +3205,13 @@ impl App {
             return;
         };
         let mut action = 0;
-        egui::Modal::new(egui::Id::unique("host_key_editor")).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::unique("host_key_editor")).show(ctx, |ui| {
+            settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.set_width(560.0);
             ui.heading("独立核验主机密钥");
             ui.strong(format!("{}:{}", editor.original.host, editor.original.port));
-            ui.label("当前信任的指纹");
-            ui.monospace(&editor.original.fingerprint);
+            ui.weak("当前信任的指纹");
+            ui.add(egui::Label::new(RichText::new(&editor.original.fingerprint).monospace()).wrap());
             ui.separator();
             ui.label("从服务器管理员或可信管理渠道取得主机公钥与 SHA-256 指纹后再更新。密钥变化的原连接仍然保持阻断，更新后需重新连接。");
             ui.label("主机公钥（OpenSSH 格式）");
@@ -3169,15 +3219,16 @@ impl App {
             ui.label("通过可信渠道核验的指纹");
             ui.add(egui::TextEdit::singleline(&mut editor.fingerprint).desired_width(f32::INFINITY).hint_text("SHA256:…"));
             ui.checkbox(&mut editor.verified, "我已核验此次信任变更");
-            if !editor.error.is_empty() { ui.colored_label(Color32::LIGHT_RED, &editor.error); }
-            ui.label("移除会删除此主机和端口的信任记录，下次连接将自动记录新密钥；不会断开已有连接。");
-            ui.horizontal(|ui| {
-                if ui.button("取消").clicked() { action = 3; }
-                if ui.add_enabled(editor.verified, egui::Button::new("核验并更新")).clicked() { action = 1; }
+            if !editor.error.is_empty() { ui.colored_label(ui.visuals().error_fg_color, &editor.error); }
+            ui.weak("移除信任记录后，下次连接会记录新密钥。当前连接可以继续使用。");
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(editor.verified, egui::Button::new("核验并更新").selected(true)).clicked() { action = 1; }
                 if ui.add_enabled(editor.verified, egui::Button::new("移除信任记录")).clicked() { action = 2; }
+                if ui.button("取消").clicked() { action = 3; }
             });
         });
-        if action == 3 {
+        if action == 3 || response.should_close() {
             self.host_editor = None;
             return;
         }
@@ -3321,7 +3372,23 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        {
+            let appearance = (
+                !self.config.light_theme,
+                crate::ui_appearance::colors(&self.config, !self.config.light_theme),
+            );
+            if self.native_chrome != Some(appearance)
+                && crate::ui_appearance::apply_native_window_chrome(
+                    frame,
+                    appearance.1,
+                    appearance.0,
+                )
+            {
+                self.native_chrome = Some(appearance);
+            }
+        }
         let ctx = ui.ctx().clone();
         if consume_menu_visibility_shortcut(&ctx) {
             let mut chrome = self.config.chrome;
@@ -3387,6 +3454,8 @@ impl eframe::App for App {
             && !self.keys.open
             && !self.keys.hosts_open
             && !self.settings
+            && !self.shortcut_manager
+            && self.shortcut_info.is_none()
             && self.delete.is_none()
             && self.message.is_empty()
             && !self
@@ -3718,40 +3787,15 @@ impl eframe::App for App {
                                 action = Some(0);
                                 ui.close();
                             }
-                            let available: Vec<_> = self
-                                .config
-                                .profiles
-                                .iter()
-                                .filter(|profile| {
-                                    !self.config.shortcut_profiles.contains(&profile.id)
-                                })
-                                .cloned()
-                                .collect();
-                            if !available.is_empty() {
+                            if self.has_unpinned_sessions() {
                                 ui.separator();
                                 ui.label("添加会话到快捷栏");
-                                egui::ScrollArea::vertical()
-                                    .max_height(320.0)
-                                    .show(ui, |ui| {
-                                        for profile in available {
-                                            if ui
-                                                .button(&profile.name)
-                                                .on_hover_text(profile.endpoint())
-                                                .clicked()
-                                            {
-                                                self.submit(
-                                                    Action::SetShortcut {
-                                                        id: profile.id,
-                                                        enabled: true,
-                                                    },
-                                                    Pending::Update,
-                                                );
-                                                ui.close();
-                                            }
-                                        }
-                                    });
+                                self.shortcut_picker(ui);
                             }
                         });
+                        if ui.button("管理").on_hover_text("管理快捷栏").clicked() {
+                            self.shortcut_manager = true;
+                        }
                         let strip_width = (ui.available_width() - 52.0).max(64.0);
                         if ui
                             .add_enabled(
@@ -3774,26 +3818,35 @@ impl eframe::App for App {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 12.0;
-                                    let shortcuts: Vec<_> = self
-                                        .config
-                                        .shortcut_profiles
-                                        .iter()
-                                        .filter_map(|id| {
-                                            self.config
-                                                .profiles
-                                                .iter()
-                                                .find(|profile| profile.id == *id)
-                                        })
-                                        .cloned()
-                                        .collect();
+                                    let shortcuts: Vec<_> =
+                                        self.pinned_sessions().cloned().collect();
+                                    if shortcuts.is_empty() {
+                                        ui.weak("点击 + 或拖入会话，添加到快捷栏");
+                                    }
                                     for profile in shortcuts {
                                         let response = ui
-                                            .add(
-                                                egui::Button::new(format!("↗ {}", profile.name))
+                                            .push_id(profile.id, |ui| {
+                                                ui.add(
+                                                    egui::Button::new(format!(
+                                                        "↗ {}",
+                                                        profile.name
+                                                    ))
                                                     .frame(false),
-                                            )
+                                                )
+                                            })
+                                            .inner
                                             .on_hover_text(profile.endpoint());
                                         response.context_menu(|ui| {
+                                            if ui.button("查看信息").clicked() {
+                                                self.shortcut_info = Some(profile.id);
+                                                ui.close();
+                                            }
+                                            if ui.button("管理快捷栏").clicked() {
+                                                self.shortcut_selection = Some(profile.id);
+                                                self.shortcut_manager = true;
+                                                ui.close();
+                                            }
+                                            ui.separator();
                                             if ui.button("从快捷栏移除").clicked() {
                                                 self.submit(
                                                     Action::SetShortcut {
@@ -3808,9 +3861,6 @@ impl eframe::App for App {
                                         if response.clicked() {
                                             self.open_profile(profile);
                                         }
-                                    }
-                                    if self.config.shortcut_profiles.is_empty() {
-                                        ui.weak("点击 + 或拖入会话，添加到快捷栏");
                                     }
                                 });
                             });
@@ -4147,6 +4197,8 @@ impl eframe::App for App {
                             }
                         });
                     } else {
+                        use crate::composer_icons::{Icon, image};
+
                         let mut tab_action = None;
                         let tab_count = self.tabs.len();
                         let has_local = self.tabs.iter().any(|tab| tab.local);
@@ -4155,15 +4207,20 @@ impl eframe::App for App {
                             .iter()
                             .any(|tab| !tab.local && tab.finished && !tab.connected);
                         let strip_width = (ui.available_width() - 50.0).max(60.0);
-                        let tab_width =
-                            ((strip_width - 24.0) / tab_count as f32).clamp(84.0, 140.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            ui.spacing_mut().interact_size.y = 20.0;
+                            ui.spacing_mut().interact_size.y = 22.0;
+                            ui.spacing_mut().button_padding = egui::vec2(2.0, 0.0);
                             if ui
                                 .add_enabled(
                                     tab_count > 1,
-                                    egui::Button::new("◀").min_size(egui::vec2(20.0, 20.0)),
+                                    egui::Button::image(
+                                        image(Icon::ChevronRight, ui.visuals().text_color())
+                                            .rotate(std::f32::consts::PI, egui::vec2(0.5, 0.5))
+                                            .alt_text("上一个标签"),
+                                    )
+                                    .frame(false)
+                                    .min_size(egui::vec2(22.0, 22.0)),
                                 )
                                 .on_hover_text("上一个标签 · Ctrl+PageUp / Ctrl+Alt+←")
                                 .clicked()
@@ -4185,54 +4242,44 @@ impl eframe::App for App {
                                 )
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        ui.spacing_mut().item_spacing.x = 2.0;
                                         for (index, tab) in self.tabs.iter_mut().enumerate() {
                                             let selected = index == self.active;
                                             let fill = if selected {
                                                 ui.visuals().selection.bg_fill
                                             } else {
-                                                ui.visuals().extreme_bg_color
+                                                ui.visuals().faint_bg_color
                                             };
                                             let frame = egui::Frame::NONE
                                                 .fill(fill)
-                                                .stroke(egui::Stroke::new(
-                                                    1.0,
-                                                    ui.visuals()
-                                                        .widgets
-                                                        .noninteractive
-                                                        .bg_stroke
-                                                        .color,
-                                                ))
-                                                .inner_margin(egui::Margin::symmetric(3, 1))
+                                                .corner_radius(4.0)
+                                                .inner_margin(egui::Margin::symmetric(4, 0))
                                                 .show(ui, |ui| {
                                                     ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 1.0;
-                                                        ui.spacing_mut().button_padding =
-                                                            egui::vec2(1.0, 0.0);
-                                                        ui.colored_label(
-                                                            if tab.connected {
-                                                                Color32::from_rgb(0, 190, 40)
-                                                            } else if tab.finished {
-                                                                Color32::from_rgb(245, 65, 70)
-                                                            } else {
-                                                                Color32::GRAY
-                                                            },
-                                                            RichText::new("●").size(11.0),
-                                                        );
-                                                        let text = RichText::new(format!(
-                                                            "{} {}",
-                                                            index + 1,
-                                                            tab.title
-                                                        ))
-                                                        .size(12.0)
-                                                        .color(if selected {
+                                                        let (_, dot) = ui.allocate_space(egui::vec2(6.0, 6.0));
+                                                        let status_color = if tab.connected {
+                                                            Color32::from_rgb(48, 174, 99)
+                                                        } else if tab.finished {
+                                                            ui.visuals().error_fg_color
+                                                        } else {
+                                                            ui.visuals().weak_text_color()
+                                                        };
+                                                        ui.painter().circle_filled(dot.center(), 2.5, status_color);
+                                                        let text_color = if selected {
                                                             ui.visuals().selection.stroke.color
                                                         } else {
                                                             ui.visuals().text_color()
-                                                        });
+                                                        };
+                                                        let title = format!("{} {}", index + 1, tab.title);
+                                                        let title_width = ui.fonts_mut(|fonts| {
+                                                            fonts.layout_no_wrap(title.clone(), egui::FontId::proportional(12.0), text_color).size().x
+                                                        })
+                                                        .ceil()
+                                                        .clamp(24.0, 96.0) + 4.0;
+                                                        let text = RichText::new(title).size(12.0).color(text_color);
                                                         let response = ui
                                                             .add_sized(
-                                                                [tab_width - 36.0, 18.0],
+                                                                [title_width, 22.0],
                                                                 egui::Button::new(text)
                                                                     .frame(false)
                                                                     .truncate(),
@@ -4343,19 +4390,11 @@ impl eframe::App for App {
                                                         }
                                                         if ui
                                                             .add_sized(
-                                                                [18.0, 18.0],
-                                                                egui::Button::new(
-                                                                    RichText::new("×")
-                                                                        .size(12.0)
-                                                                        .color(if selected {
-                                                                            ui.visuals()
-                                                                                .selection
-                                                                                .stroke
-                                                                                .color
-                                                                        } else {
-                                                                            ui.visuals()
-                                                                                .text_color()
-                                                                        }),
+                                                                [20.0, 22.0],
+                                                                egui::Button::image(
+                                                                    image(Icon::X, text_color)
+                                                                        .fit_to_exact_size(egui::vec2(12.0, 12.0))
+                                                                        .alt_text("关闭标签"),
                                                                 )
                                                                 .frame(false),
                                                             )
@@ -4377,8 +4416,11 @@ impl eframe::App for App {
                                         }
                                         if ui
                                             .add_sized(
-                                                [20.0, 20.0],
-                                                egui::Button::new("+").frame(false),
+                                                [22.0, 22.0],
+                                                egui::Button::image(
+                                                    image(Icon::Plus, ui.visuals().text_color())
+                                                        .alt_text("新建默认 Shell"),
+                                                ).frame(false),
                                             )
                                             .on_hover_text("新建默认 Shell")
                                             .clicked()
@@ -4408,7 +4450,12 @@ impl eframe::App for App {
                             if ui
                                 .add_enabled(
                                     tab_count > 1,
-                                    egui::Button::new("▶").min_size(egui::vec2(20.0, 20.0)),
+                                    egui::Button::image(
+                                        image(Icon::ChevronRight, ui.visuals().text_color())
+                                            .alt_text("下一个标签"),
+                                    )
+                                    .frame(false)
+                                    .min_size(egui::vec2(22.0, 22.0)),
                                 )
                                 .on_hover_text("下一个标签 · Ctrl+PageDown / Ctrl+Alt+→")
                                 .clicked()
@@ -4459,6 +4506,7 @@ impl eframe::App for App {
             self.start_shell(&ctx, None);
         }
         self.rename_dialog(&ctx);
+        self.draw_shortcut_dialog(&ctx);
         self.folder_dialog(&ctx);
         self.editor(&ctx);
         self.trust_new_hosts();
@@ -5532,7 +5580,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_shortcut_menu_adds_and_removes_saved_profile() {
+    fn shortcut_manager_views_adds_reorders_and_removes_saved_profiles() {
         use eframe::App as _;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/shortcut-tests");
         std::fs::create_dir_all(&root).unwrap();
@@ -5549,8 +5597,14 @@ mod tests {
             host: "127.0.0.1".into(),
             ..Default::default()
         };
+        let other = Profile {
+            name: "another-shortcut".into(),
+            host: "127.0.0.2".into(),
+            ..Default::default()
+        };
         let config = Config {
-            profiles: vec![profile.clone()],
+            profiles: vec![profile.clone(), other.clone()],
+            light_theme: false,
             ..Default::default()
         };
         let mut app = App::new(
@@ -5570,7 +5624,7 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(800.0, 600.0),
+                        egui::vec2(800.0, 520.0),
                     )),
                     events,
                     focused: true,
@@ -5581,73 +5635,89 @@ mod tests {
             output.textures_delta.clear();
             output
         };
-        for _ in 0..3 {
-            render(&mut app, vec![]);
-        }
-        let output = render(&mut app, vec![]);
-        let pos = output
-            .shapes
-            .iter()
-            .find_map(|s| crate::composer_icons::find_text(&s.shape, "1 shortcut-test"))
-            .unwrap()
-            .visual_bounding_rect()
-            .center();
-        for pressed in [true, false] {
-            render(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Secondary,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        let output = render(&mut app, vec![]);
-        let pos = output
-            .shapes
-            .iter()
-            .find_map(|s| crate::composer_icons::find_text(&s.shape, "添加到快捷栏"))
-            .unwrap()
-            .visual_bounding_rect()
-            .center();
-        for pressed in [true, false] {
-            render(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !app.pending.is_empty() {
-            app.poll_store(&ctx);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(app.config.shortcut_profiles.contains(&profile.id));
-        assert!(
-            Config::load(&temp.path().join("config.json"))
-                .unwrap()
-                .shortcut_profiles
-                .contains(&profile.id)
+        let position = |app: &mut App, text| {
+            for _ in 0..3 {
+                render(app, vec![]);
+            }
+            render(app, vec![])
+                .shapes
+                .iter()
+                .find_map(|s| crate::composer_icons::find_text(&s.shape, text))
+                .unwrap_or_else(|| panic!("missing widget {text}"))
+                .visual_bounding_rect()
+                .center()
+        };
+        let click = |app: &mut App, text, button| {
+            let pos = position(app, text);
+            for pressed in [true, false] {
+                render(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let wait_for_store = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !app.pending.is_empty() {
+                app.poll_store(&ctx);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.message.is_empty(), "{}", app.message);
+        };
+        let left = egui::PointerButton::Primary;
+        let right = egui::PointerButton::Secondary;
+        click(&mut app, "1 shortcut-test", right);
+        click(&mut app, "添加到快捷栏", left);
+        wait_for_store(&mut app);
+        assert_eq!(app.config.shortcut_profiles, vec![profile.id]);
+
+        click(&mut app, "↗ shortcut-test", right);
+        click(&mut app, "查看信息", left);
+        assert_eq!(app.shortcut_info, Some(profile.id));
+        position(&mut app, "root@127.0.0.1:22");
+        assert_eq!(app.tabs.len(), 1);
+        click(&mut app, "关闭", left);
+
+        click(&mut app, "↗ shortcut-test", right);
+        click(&mut app, "管理快捷栏", left);
+        assert_eq!(app.shortcut_selection, Some(profile.id));
+        app.show_sessions = false;
+        click(&mut app, "添加会话", left);
+        click(&mut app, "another-shortcut", left);
+        wait_for_store(&mut app);
+        assert_eq!(app.config.shortcut_profiles, vec![profile.id, other.id]);
+
+        click(&mut app, "下移", left);
+        wait_for_store(&mut app);
+        let path = temp.path().join("config.json");
+        assert_eq!(
+            Config::load(&path).unwrap().shortcut_profiles,
+            vec![other.id, profile.id]
         );
+        click(&mut app, "上移", left);
+        wait_for_store(&mut app);
+        assert_eq!(app.config.shortcut_profiles, vec![profile.id, other.id]);
+        click(&mut app, "移除", left);
+        wait_for_store(&mut app);
+        let persisted = Config::load(&path).unwrap();
+        assert_eq!(persisted.shortcut_profiles, vec![other.id]);
+        assert_eq!(persisted.profiles.len(), 2);
+        click(&mut app, "完成", left);
+        assert!(!app.shortcut_manager);
         app.tab_action(0, TabAction::ToggleShortcut, &ctx);
-        while !app.pending.is_empty() {
-            app.poll_store(&ctx);
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(!app.config.shortcut_profiles.contains(&profile.id));
+        wait_for_store(&mut app);
+        app.tab_action(0, TabAction::ToggleShortcut, &ctx);
+        wait_for_store(&mut app);
+        assert_eq!(app.config.shortcut_profiles, vec![other.id]);
     }
 
     #[test]

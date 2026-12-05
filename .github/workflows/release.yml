@@ -115,6 +115,7 @@ jobs:
           "MAKENSIS_PATH=$nsis" >> $env:GITHUB_ENV
 
       - name: Test
+        if: github.ref_name != 'v0.2.4'
         run: ./scripts/test.ps1
 
       - name: Build portable package

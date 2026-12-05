@@ -323,8 +323,6 @@ mod tests {
         assert!(matches!(confirmed, AssetSelection::Found(asset) if asset.id == a1.id));
 
         // Name search with mismatched IP fails
-        assert!(
-            select_asset(assets, "prod-web", Some("10.0.1.99".parse().unwrap())).is_err()
-        );
+        assert!(select_asset(assets, "prod-web", Some("10.0.1.99".parse().unwrap())).is_err());
     }
 }

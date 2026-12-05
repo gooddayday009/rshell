@@ -7,6 +7,7 @@ type KeyResult = Result<Vec<KeyInfo>, String>;
 pub(super) struct KeyManager {
     pub open: bool,
     pub hosts_open: bool,
+    selected_host: Option<(String, u16)>,
     pub(super) items: Vec<KeyInfo>,
     pub(super) loaded: bool,
     pub(super) refresh_requested: bool,
@@ -79,6 +80,23 @@ impl App {
         }
         if self.smoke && std::env::args().any(|a| a == "--smoke-user-keys") {
             self.keys.open = true;
+            if !self.keys.loaded {
+                self.keys.items = [
+                    ("work-ed25519", "ssh-ed25519", 256, "SHA256:demo-work-key"),
+                    ("backup-rsa", "ssh-rsa", 3072, "SHA256:demo-backup-key"),
+                ]
+                .into_iter()
+                .map(|(name, algorithm, bits, fingerprint)| KeyInfo {
+                    path: PathBuf::from(format!("demo/{name}.rkey")),
+                    name: name.into(),
+                    algorithm: algorithm.into(),
+                    bits,
+                    fingerprint: fingerprint.into(),
+                    public_key: String::new(),
+                })
+                .collect();
+                self.keys.loaded = true;
+            }
         }
         if self.smoke && std::env::args().any(|a| a == "--smoke-host-keys") {
             self.keys.hosts_open = true;
@@ -89,7 +107,9 @@ impl App {
                 .open(&mut open)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .default_size([680.0, 440.0])
+                .default_width(760.0)
+                .min_width(500.0)
+                .max_width((ctx.content_rect().width() - 40.0).max(300.0))
                 .show(ctx, |ui| {
                     settings_view::dialog_style(ui, self.config.ui_font_size);
                     self.draw_host_keys(ui);
@@ -104,31 +124,47 @@ impl App {
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .frame(egui::Frame::window(&ctx.style_of(if self.config.light_theme { egui::Theme::Light } else { egui::Theme::Dark })).inner_margin(16.0))
-                .default_size([640.0, 480.0]).min_width(480.0).vscroll(true).show(ctx, |ui| {
+                .default_size([760.0, 560.0])
+                .min_width(500.0)
+                .max_width((ctx.content_rect().width() - 40.0).max(500.0))
+                .max_height((ctx.content_rect().height() - 40.0).max(400.0))
+                .vscroll(true).show(ctx, |ui| {
             settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            ui.weak("私钥由当前系统用户加密保护；不会显示私钥正文。名称也作为公钥注释。");
-            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("已保存的用户密钥");
+                ui.weak(format!("{} 条记录", self.keys.items.len()));
+            });
+            ui.weak("私钥由当前系统用户加密保护，名称同时用作公钥注释");
+            ui.add_space(8.0);
+            let width = ui.available_width();
             egui_extras::TableBuilder::new(ui)
                 .id_salt("user_key_list")
                 .striped(true)
                 .sense(egui::Sense::click())
-                .column(egui_extras::Column::remainder().at_least(120.0))
-                .column(egui_extras::Column::initial(112.0))
-                .column(egui_extras::Column::initial(88.0))
-                .max_scroll_height(200.0)
-                .header(32.0, |mut row| {
+                .column(egui_extras::Column::initial((width * 0.26).clamp(120.0, 208.0)).clip(true))
+                .column(egui_extras::Column::initial(108.0).clip(true))
+                .column(egui_extras::Column::exact(84.0))
+                .column(egui_extras::Column::remainder().at_least(80.0).clip(true))
+                .min_scrolled_height(0.0)
+                .max_scroll_height(240.0)
+                .header(28.0, |mut row| {
                     row.col(|ui| { ui.strong("名称 / 注释"); });
                     row.col(|ui| { ui.strong("类型"); });
                     row.col(|ui| { ui.strong("长度（位）"); });
+                    row.col(|ui| { ui.strong("SHA-256 指纹"); });
                 })
                 .body(|mut body| {
                     for item in &self.keys.items {
-                        body.row(36.0, |mut row| {
+                        body.row(30.0, |mut row| {
                             row.set_selected(self.keys.selected.as_ref() == Some(&item.path));
                             row.col(|ui| { ui.add(egui::Label::new(&item.name).truncate().selectable(false)); });
                             row.col(|ui| { ui.add(egui::Label::new(&item.algorithm).selectable(false)); });
                             row.col(|ui| { ui.add(egui::Label::new(RichText::new(if item.bits == 0 { "—".into() } else { item.bits.to_string() }).monospace()).selectable(false)); });
+                            row.col(|ui| {
+                                ui.add(egui::Label::new(RichText::new(&item.fingerprint).monospace()).truncate().selectable(false))
+                                    .on_hover_text(&item.fingerprint);
+                            });
                             if row.response().on_hover_text(&item.fingerprint).clicked() {
                                 self.keys.selected = Some(item.path.clone());
                                 self.keys.delete = false;
@@ -137,11 +173,11 @@ impl App {
                         });
                     }
                 });
-            if self.keys.items.is_empty() { ui.weak("暂无用户密钥，填写名称后生成或导入已有私钥"); }
-            ui.add_space(8.0);
+            if self.keys.items.is_empty() { ui.weak("暂无用户密钥。可在下方生成或导入"); }
             let selected = self.keys.items.iter().find(|k| Some(&k.path) == self.keys.selected.as_ref()).cloned();
             let idle = self.keys.task.is_none();
             ui.add_enabled_ui(idle, |ui| {
+                ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("刷新").clicked() { self.refresh_user_keys(ctx.clone()); }
                     if ui.add_enabled(selected.is_some(), egui::Button::new("属性")).clicked() { self.keys.properties = !self.keys.properties; }
@@ -168,17 +204,6 @@ impl App {
                             ui.monospace(&item.fingerprint);
                             ui.label(item.path.display().to_string());
                             ui.add(egui::Label::new(&item.public_key).wrap());
-                        });
-                    }
-                    if self.keys.delete {
-                        ui.colored_label(Color32::YELLOW, "删除后无法恢复；引用此密钥的会话下次认证会失败。已有连接不受影响。");
-                        ui.horizontal(|ui| {
-                            if ui.button("确认删除此密钥").clicked() {
-                                let path = item.path.clone();
-                                self.key_task(ctx.clone(), move |_| { std::fs::remove_file(path)?; Ok(()) });
-                                self.keys.delete = false;
-                            }
-                            if ui.button("取消").clicked() { self.keys.delete = false; }
                         });
                     }
                     ui.menu_button("用于 SSH 会话…", |ui| {
@@ -252,10 +277,179 @@ impl App {
             });
             ui.label(&self.keys.notice);
         });
+        if self.keys.delete {
+            let selected = self
+                .keys
+                .items
+                .iter()
+                .find(|item| Some(&item.path) == self.keys.selected.as_ref())
+                .cloned();
+            if let Some(item) = selected {
+                let mut delete = false;
+                let response =
+                    egui::Modal::new(egui::Id::unique("delete_user_key")).show(ctx, |ui| {
+                        settings_view::dialog_style(ui, self.config.ui_font_size);
+                        ui.set_width(400.0);
+                        ui.heading("删除用户密钥？");
+                        ui.strong(&item.name);
+                        ui.label("删除后无法恢复。引用此密钥的会话在下次认证时将无法使用。");
+                        ui.separator();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("删除密钥").clicked() {
+                                delete = true;
+                            }
+                            ui.button("取消").clicked()
+                        })
+                        .inner
+                    });
+                if delete {
+                    let path = item.path;
+                    self.key_task(ctx.clone(), move |_| {
+                        std::fs::remove_file(path)?;
+                        Ok(())
+                    });
+                }
+                if delete || response.inner || response.should_close() {
+                    self.keys.delete = false;
+                }
+            } else {
+                self.keys.delete = false;
+            }
+        }
         self.keys.open &= open;
         if !self.keys.open {
             self.keys.password.zeroize();
         }
+    }
+
+    fn draw_host_keys(&mut self, ui: &mut egui::Ui) {
+        use egui_extras::{Column, TableBuilder};
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("已信任的 SSH 主机");
+            ui.weak(format!("{} 条记录", self.config.known_hosts.len()));
+        });
+        ui.weak("此处管理 RShell 内置 SSH 的信任记录。系统 ssh 使用 OpenSSH 的记录。");
+
+        let mut selected = self.keys.selected_host.clone();
+        let width = ui.available_width();
+        let table_height = (ui.ctx().content_rect().height() - 200.0).clamp(100.0, 360.0);
+        TableBuilder::new(ui)
+            .id_salt("trusted_host_table")
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(Column::initial((width * 0.26).clamp(100.0, 208.0)).clip(true))
+            .column(Column::exact(56.0))
+            .column(Column::initial(92.0).clip(true))
+            .column(Column::remainder().at_least(72.0).clip(true))
+            .column(Column::initial(114.0).clip(true))
+            .min_scrolled_height(0.0)
+            .max_scroll_height(table_height)
+            .header(28.0, |mut row| {
+                for title in ["主机", "端口", "算法", "SHA-256 指纹", "记录时间"] {
+                    row.col(|ui| {
+                        ui.strong(title);
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(30.0, self.config.known_hosts.len(), |mut row| {
+                    let host = &self.config.known_hosts[row.index()];
+                    let key = (host.host.clone(), host.port);
+                    row.set_selected(selected.as_ref() == Some(&key));
+                    for (i, value) in [
+                        host.host.clone(),
+                        host.port.to_string(),
+                        if host.algorithm.is_empty() {
+                            "未知".into()
+                        } else {
+                            host.algorithm.clone()
+                        },
+                        host.fingerprint.clone(),
+                        host.confirmed_at.map_or_else(
+                            || "未知".into(),
+                            |time| {
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs();
+                                let elapsed = now.saturating_sub(time);
+                                if elapsed >= 86_400 {
+                                    format!("{} 天前", elapsed / 86_400)
+                                } else if elapsed >= 3_600 {
+                                    format!("{} 小时前", elapsed / 3_600)
+                                } else if elapsed >= 60 {
+                                    format!("{} 分钟前", elapsed / 60)
+                                } else {
+                                    "刚刚".into()
+                                }
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        row.col(|ui| {
+                            let text = RichText::new(&value);
+                            ui.add(
+                                egui::Label::new(if matches!(i, 1 | 3 | 4) {
+                                    text.monospace()
+                                } else {
+                                    text
+                                })
+                                .truncate()
+                                .selectable(false),
+                            )
+                            .on_hover_text(
+                                if i == 4
+                                    && let Some(timestamp) = host.confirmed_at
+                                {
+                                    format!("{value} · {timestamp}（Unix 秒 / UTC）")
+                                } else {
+                                    value
+                                },
+                            );
+                        });
+                    }
+                    if row.response().clicked() {
+                        selected = Some(key);
+                    }
+                });
+            });
+        if self.config.known_hosts.is_empty() {
+            ui.weak("尚无已信任的主机");
+        }
+
+        let host = selected.as_ref().and_then(|(name, port)| {
+            self.config
+                .known_hosts
+                .iter()
+                .find(|host| host.host == *name && host.port == *port)
+        });
+        self.keys.selected_host = selected.filter(|_| host.is_some());
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(host.is_some(), egui::Button::new("复制指纹"))
+                .clicked()
+                && let Some(host) = host
+            {
+                ui.ctx().copy_text(host.fingerprint.clone());
+            }
+            if ui
+                .add_enabled(host.is_some(), egui::Button::new("核验 / 更新 / 移除…"))
+                .clicked()
+                && let Some(host) = host
+            {
+                self.host_editor = Some(HostEditor {
+                    original: host.clone(),
+                    public_key: host.public_key.clone(),
+                    fingerprint: String::new(),
+                    verified: false,
+                    error: String::new(),
+                });
+            }
+        });
     }
 }
 
@@ -271,6 +465,8 @@ mod tests {
                     egui::Pos2::ZERO,
                     if app.keys.open {
                         egui::vec2(600.0, 760.0)
+                    } else if app.keys.hosts_open {
+                        egui::vec2(800.0, 520.0)
                     } else {
                         egui::vec2(1200.0, 900.0)
                     },
@@ -281,6 +477,7 @@ mod tests {
             |_| {
                 app.draw_key_managers(ctx);
                 app.editor(ctx);
+                app.host_editor(ctx);
             },
         );
         output.textures_delta.clear();
@@ -315,8 +512,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn key_row_and_session_picker_select_identity_without_old_secret() {
+    fn app(config: Config) -> (tempfile::TempDir, egui::Context, App) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/key-manager-tests");
         std::fs::create_dir_all(&root).unwrap();
         let temp = tempfile::tempdir_in(root).unwrap();
@@ -327,15 +523,46 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let mut app = App::new(
+        let app = App::new(
             &cc,
-            Config::default(),
+            config,
             temp.path().join("config.json"),
             runtime,
             true,
             false,
         )
         .unwrap();
+        (temp, ctx, app)
+    }
+
+    #[test]
+    fn host_table_opens_verification_for_selected_port() {
+        let host = |port, fingerprint: &str| KnownHost {
+            host: "host.example.invalid".into(),
+            port,
+            fingerprint: fingerprint.into(),
+            algorithm: "ssh-ed25519".into(),
+            public_key: String::new(),
+            confirmed_at: None,
+        };
+        let config = Config {
+            known_hosts: vec![host(22, "SHA256:first"), host(2222, "SHA256:second")],
+            ..Default::default()
+        };
+        let (_temp, ctx, mut app) = app(config);
+        app.keys.hosts_open = true;
+        click(&mut app, &ctx, "2222");
+        click(&mut app, &ctx, "核验 / 更新 / 移除…");
+        let editor = app.host_editor.as_ref().unwrap();
+        assert_eq!(editor.original.port, 2222);
+        assert_eq!(editor.original.fingerprint, "SHA256:second");
+        assert!(!editor.verified);
+        assert_eq!(app.config.known_hosts.len(), 2);
+    }
+
+    #[test]
+    fn key_row_and_session_picker_select_identity_without_old_secret() {
+        let (temp, ctx, mut app) = app(Config::default());
         let path = temp.path().join("user-keys/test.rkey");
         app.keys.items = vec![KeyInfo {
             path: path.clone(),
@@ -350,6 +577,11 @@ mod tests {
         // Clicking the algorithm cell must select the entire key, not only its name.
         click(&mut app, &ctx, "ssh-ed25519");
         assert_eq!(app.keys.selected, Some(path.clone()));
+        click(&mut app, &ctx, "删除…");
+        assert!(app.keys.delete);
+        click(&mut app, &ctx, "取消");
+        assert!(!app.keys.delete);
+        assert_eq!(app.keys.items.len(), 1);
         app.keys.open = false;
         let mut editor = Editor::new(Profile {
             auth: AuthMethod::PrivateKey,
