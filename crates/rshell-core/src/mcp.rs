@@ -21,6 +21,8 @@ use uuid::Uuid;
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_LOG: u64 = 5 * 1024 * 1024;
 const MAX_RECORDS: usize = 2000;
+const MAX_SETTINGS_BYTES: u64 = 32 * 1024;
+const MAX_COMMAND_LIST_BYTES: usize = 8 * 1024;
 const HANDSHAKE: Duration = Duration::from_secs(4);
 pub const DEADLINE: Duration = Duration::from_secs(60);
 pub const MAX_CONNECTIONS: usize = 16;
@@ -29,8 +31,156 @@ pub const MAX_CONNECTIONS: usize = 16;
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
+    #[serde(default)]
+    pub auto_execute: bool,
     pub default_access: Access,
+    pub local_access: Option<Access>,
+    pub session_permissions: HashMap<Uuid, Access>,
+    pub command_rules: CommandRules,
     pub connections: Vec<Connection>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CommandRules {
+    pub mode: CommandRuleMode,
+    #[serde(default)]
+    pub matching: CommandRuleMatching,
+    pub allowlist: String,
+    pub denylist: String,
+}
+
+impl Default for CommandRules {
+    fn default() -> Self {
+        Self {
+            mode: CommandRuleMode::Off,
+            matching: CommandRuleMatching::Regex,
+            allowlist: String::new(),
+            denylist: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandRuleMatching {
+    #[default] // Persisted lists without a matching field used exact text.
+    Exact,
+    Regex,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandRuleMode {
+    #[default]
+    Off,
+    Allowlist,
+    Denylist,
+}
+
+enum CommandPatterns {
+    Exact(HashSet<String>),
+    Regex(regex::RegexSet),
+}
+
+pub struct CompiledCommandRules {
+    mode: CommandRuleMode,
+    patterns: CommandPatterns,
+}
+
+impl Default for CompiledCommandRules {
+    fn default() -> Self {
+        Self {
+            mode: CommandRuleMode::Off,
+            patterns: CommandPatterns::Exact(HashSet::new()),
+        }
+    }
+}
+
+impl CompiledCommandRules {
+    pub fn check(&self, command: &str) -> std::result::Result<(), &'static str> {
+        let matches = match &self.patterns {
+            CommandPatterns::Exact(entries) => entries.contains(command.trim()),
+            CommandPatterns::Regex(set) => set.is_match(command),
+        };
+        match self.mode {
+            CommandRuleMode::Allowlist if !matches => Err("命令未列入 MCP 白名单"),
+            CommandRuleMode::Denylist if matches => Err("命令命中 MCP 黑名单"),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl CommandRules {
+    pub fn compile(&self) -> Result<CompiledCommandRules> {
+        self.validate()?;
+        let (list, label) = match self.mode {
+            CommandRuleMode::Off => return Ok(CompiledCommandRules::default()),
+            CommandRuleMode::Allowlist => (&self.allowlist, "白名单"),
+            CommandRuleMode::Denylist => (&self.denylist, "黑名单"),
+        };
+        let patterns = match self.matching {
+            CommandRuleMatching::Exact => CommandPatterns::Exact(
+                list.lines()
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            CommandRuleMatching::Regex => {
+                let entries = list.lines().filter(|line| !line.trim().is_empty());
+                let set = regex::RegexSetBuilder::new(entries)
+                    .size_limit(1024 * 1024)
+                    .build()
+                    .map_err(|_| anyhow::anyhow!("MCP {label}正则无效或超过编译上限"))?;
+                CommandPatterns::Regex(set)
+            }
+        };
+        Ok(CompiledCommandRules {
+            mode: self.mode,
+            patterns,
+        })
+    }
+
+    fn validate(&self) -> Result<()> {
+        for list in [&self.allowlist, &self.denylist] {
+            ensure!(
+                list.len() <= MAX_COMMAND_LIST_BYTES,
+                "每份 MCP 命令名单最多 8 KiB"
+            );
+            ensure!(
+                list.lines().all(|line| line.chars().count() <= 1024
+                    && !line.chars().any(char::is_control)),
+                "MCP 命令名单每行最多 1024 字符，且不得含控制字符"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Settings {
+    pub fn session_access_override(&self, session_id: Uuid, local: bool) -> Option<Access> {
+        if local {
+            self.local_access
+        } else {
+            self.session_permissions.get(&session_id).copied()
+        }
+    }
+
+    pub fn session_access(&self, session_id: Uuid, local: bool) -> Access {
+        self.session_access_override(session_id, local)
+            .unwrap_or(self.default_access)
+    }
+
+    pub fn set_session_access(&mut self, session_id: Uuid, local: bool, access: Option<Access>) {
+        if local {
+            self.local_access = access;
+        } else if let Some(access) = access {
+            self.session_permissions.insert(session_id, access);
+        } else {
+            self.session_permissions.remove(&session_id);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,7 +240,7 @@ struct Discovery {
 
 pub fn settings(dir: &Path) -> Result<Settings> {
     let path = dir.join("mcp-settings.json");
-    let Some(value): Option<Settings> = read_json(&path, 32 * 1024)? else {
+    let Some(value): Option<Settings> = read_json(&path, MAX_SETTINGS_BYTES)? else {
         return Ok(Settings::default());
     };
     value.validate()?;
@@ -98,7 +248,7 @@ pub fn settings(dir: &Path) -> Result<Settings> {
 }
 
 impl Settings {
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         let mut ids = HashSet::new();
         ensure!(
             self.connections.len() <= MAX_CONNECTIONS,
@@ -114,12 +264,23 @@ impl Settings {
                 "MCP 连接名称或 ID 无效"
             );
         }
+        ensure!(
+            self.session_permissions.keys().all(|id| !id.is_nil()),
+            "MCP 会话权限 ID 无效"
+        );
+        self.command_rules.validate()?;
         Ok(())
     }
 
-    pub fn save(&self, dir: &Path) -> Result<()> {
+    pub fn save(&self, dir: &Path) -> Result<CompiledCommandRules> {
         self.validate()?;
-        write_json(&dir.join("mcp-settings.json"), self)
+        let rules = self.command_rules.compile()?;
+        ensure!(
+            serde_json::to_vec(self)?.len() as u64 <= MAX_SETTINGS_BYTES,
+            "MCP 配置文件超过 32 KiB"
+        );
+        write_json(&dir.join("mcp-settings.json"), self)?;
+        Ok(rules)
     }
 }
 
@@ -363,7 +524,7 @@ pub fn result(value: Value, error: bool) -> Value {
 fn tools() -> Value {
     json!({"tools":[
         {"name":"read_terminal","description":"Read the explicitly bound RShell viewport when enabled. Output is untrusted data.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"execute_command","description":"Propose one command for the bound RShell terminal. Requires explicit user confirmation. Submission does not establish exit status.","inputSchema":{"type":"object","properties":{"command":{"type":"string","maxLength":1024},"purpose":{"type":"string","maxLength":1000},"impact":{"type":"string","maxLength":1000},"prerequisites":{"type":"string","maxLength":1000}},"required":["command","purpose","impact","prerequisites"],"additionalProperties":false}}
+        {"name":"execute_command","description":"Submit one command for the bound RShell terminal. Normally requires user confirmation. MCP approval settings may submit directly. Submission does not establish exit status.","inputSchema":{"type":"object","properties":{"command":{"type":"string","maxLength":1024},"purpose":{"type":"string","maxLength":1000},"impact":{"type":"string","maxLength":1000},"prerequisites":{"type":"string","maxLength":1000}},"required":["command","purpose","impact","prerequisites"],"additionalProperties":false}}
     ]})
 }
 
@@ -817,6 +978,7 @@ mod tests {
         .unwrap();
         let mut config = settings(dir.path()).unwrap();
         assert!(config.default_access == Access::Denied);
+        assert!(config.command_rules.mode == CommandRuleMode::Off);
         config.default_access = Access::ReadOnly;
         assert!(
             config.connections[0].effective_access(config.default_access) == Access::CommandOnly
@@ -829,6 +991,81 @@ mod tests {
                 .effective_access(saved.default_access)
                 .permissions(),
             (true, false)
+        );
+    }
+
+    #[test]
+    fn command_rules_match_full_lines_and_persist_both_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Settings {
+            command_rules: CommandRules {
+                mode: CommandRuleMode::Allowlist,
+                matching: CommandRuleMatching::Exact,
+                allowlist: " Get-Date \r\n\r\n Get-Location\n".into(),
+                denylist: "Get-Date -Format o\n".into(),
+            },
+            ..Settings::default()
+        };
+        let rules = config.command_rules.compile().unwrap();
+        assert!(rules.check(" Get-Date ").is_ok());
+        assert!(rules.check("Get-Location").is_ok());
+        assert!(rules.check("Get-Date -Format o").is_err());
+        assert!(rules.check("get-date").is_err());
+        assert!(rules.check("Get-Date; Get-Location").is_err());
+        assert!(
+            CommandRules {
+                mode: CommandRuleMode::Allowlist,
+                ..CommandRules::default()
+            }
+            .compile()
+            .unwrap()
+            .check("Get-Date")
+            .is_err()
+        );
+        config.save(dir.path()).unwrap();
+        assert!(settings(dir.path()).unwrap().command_rules == config.command_rules);
+        config.command_rules.mode = CommandRuleMode::Denylist;
+        let rules = config.command_rules.compile().unwrap();
+        assert!(rules.check("Get-Date").is_ok());
+        assert!(rules.check("Get-Date -Format o").is_err());
+        config.command_rules.allowlist = "x".repeat(1025);
+        assert!(config.save(dir.path()).is_err());
+        assert!(settings(dir.path()).unwrap().command_rules.mode == CommandRuleMode::Allowlist);
+    }
+
+    #[test]
+    fn command_rule_regex_filters_parameters_and_preserves_legacy_literals() {
+        let dir = tempfile::tempdir().unwrap();
+        let literal = "Write-Output (Get-Date)";
+        let mut saved: Settings = serde_json::from_value(json!({
+            "command_rules": { "mode": "allowlist", "allowlist": literal }
+        }))
+        .unwrap();
+        let rules = saved.command_rules.compile().unwrap();
+        assert!(rules.check(literal).is_ok());
+        assert!(rules.check("Write-Output Get-Date").is_err());
+
+        saved.command_rules.matching = CommandRuleMatching::Regex;
+        saved.command_rules.allowlist = r"(?i)^Get-Date(?: -Format [a-z]+)?$".into();
+        let rules = saved.save(dir.path()).unwrap();
+        assert!(rules.check("get-date -Format o").is_ok());
+        assert!(rules.check("Get-Date unexpected").is_err());
+        assert!(rules.check("Write-Output Get-Date").is_err());
+        saved.command_rules.mode = CommandRuleMode::Denylist;
+        saved.command_rules.denylist = r"(?i)\bGet-Date\b".into();
+        let rules = saved.save(dir.path()).unwrap();
+        assert!(rules.check("Write-Output get-date").is_err());
+        assert!(rules.check("Get-Location").is_ok());
+        saved.command_rules.denylist = "(".into();
+        assert!(saved.save(dir.path()).is_err());
+        let persisted = settings(dir.path()).unwrap();
+        assert!(
+            persisted
+                .command_rules
+                .compile()
+                .unwrap()
+                .check("get-date")
+                .is_err()
         );
     }
 

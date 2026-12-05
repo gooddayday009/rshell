@@ -25,6 +25,7 @@ async fn external_mcp_stdio_negotiates_calls_cancels_and_disconnects_on_revocati
             write: true,
             inherit_access: true,
         }],
+        ..Settings::default()
     };
     let (policy, receiver) = watch::channel(Policy {
         settings,

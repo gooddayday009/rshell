@@ -13,11 +13,12 @@ CLI 只主动连接目标服务器，不监听端口。此开关不能隔离同�
   rshell-cli sftp download [连接参数] -- <远端文件> <本地文件>
   rshell-cli sftp sync upload [连接参数] [--dry-run] [--delete] [--json] -- <本地目录> <远端目录>
   rshell-cli sftp sync download [连接参数] [--dry-run] [--delete] [--json] -- <远端目录> <本地目录>
+  rshell-cli search [--json] [-- <会话名或IP关键词>]
 
-连接方式（三选一）：
-  --profile <名称或UUID>         使用已保存 SSH 会话
+连接方式（二选一）：
+  --profile <名称|UUID|IP>       使用已保存 SSH 会话，未匹配本地会话时自动按 JumpServer 资产解析（按名称搜索时需用 IP 确认）
   --host <主机> --user <用户名>  直接连接，可加 --port <1-65535>
-  --jumpserver-asset <UUID>      通过已配置的 JumpServer 执行 exec 或 sftp 操作
+  --jumpserver-ip <IP>           按名称搜索 JumpServer 资产时用于确认目标 IP
   --jumpserver-account <账号>    JumpServer 授权账号别名或用户名，需唯一匹配
   --identity <私钥路径>          直接连接时使用私钥
   --password-stdin               从标准输入第一行读取 SSH 密码、私钥口令或 JumpServer 登录密码
@@ -55,12 +56,14 @@ pub enum Action {
         remote: String,
         upload: bool,
     },
+    Search(Option<String>),
 }
 #[derive(Debug)]
 pub struct Options {
     pub action: Action,
     pub profile: Option<String>,
-    pub jumpserver_asset: Option<uuid::Uuid>,
+    pub jumpserver_asset: Option<String>,
+    pub jumpserver_ip: Option<std::net::IpAddr>,
     pub jumpserver_account: Option<String>,
     pub host: Option<String>,
     pub user: Option<String>,
@@ -84,6 +87,7 @@ impl Options {
             action: Action::Help,
             profile: None,
             jumpserver_asset: None,
+            jumpserver_ip: None,
             jumpserver_account: None,
             host: None,
             user: None,
@@ -111,14 +115,23 @@ impl Options {
                 args.next()
                     .context("sftp 需要 ls、upload、download 或 sync")?,
             )?
+        } else if matches!(command.as_str(), "search" | "ls") {
+            "search".into()
+        } else if command == "jumpserver" {
+            let sub = text(args.next().context("jumpserver 需要 search 或 ls")?)?;
+            match sub.as_str() {
+                "search" | "ls" => "search".into(),
+                "--help" | "-h" => return Ok(options),
+                _ => bail!("未知 jumpserver 操作，支持 search 或 ls"),
+            }
         } else if command == "exec" {
             command
         } else {
-            bail!("未知命令，支持 exec 或 sftp");
+            bail!("未知命令，支持 exec、sftp 或 search");
         };
         if !matches!(
             operation.as_str(),
-            "exec" | "ls" | "upload" | "download" | "sync"
+            "exec" | "ls" | "upload" | "download" | "sync" | "search"
         ) {
             bail!("未知 SFTP 操作");
         }
@@ -162,10 +175,15 @@ impl Options {
                 options.delete = true;
                 continue;
             }
+            if operation == "search" && !flag.starts_with('-') {
+                positional.push(flag.into());
+                continue;
+            }
             if !matches!(
                 flag.as_str(),
                 "--profile"
                     | "--jumpserver-asset"
+                    | "--jumpserver-ip"
                     | "--jumpserver-account"
                     | "--host"
                     | "--user"
@@ -195,8 +213,16 @@ impl Options {
             match flag.as_str() {
                 "--profile" => options.profile = Some(value),
                 "--jumpserver-asset" => {
-                    options.jumpserver_asset = Some(
-                        uuid::Uuid::parse_str(&value).context("JumpServer 资产需要有效 UUID")?,
+                    if value.chars().any(char::is_control) {
+                        bail!("JumpServer 资产标识不能包含控制字符");
+                    }
+                    options.jumpserver_asset = Some(value);
+                }
+                "--jumpserver-ip" => {
+                    options.jumpserver_ip = Some(
+                        value
+                            .parse::<std::net::IpAddr>()
+                            .context("JumpServer 确认 IP 格式无效")?,
                     );
                 }
                 "--jumpserver-account" => options.jumpserver_account = Some(value),
@@ -218,13 +244,41 @@ impl Options {
                 _ => unreachable!(),
             }
         }
-        if options.jumpserver_account.is_some() && options.jumpserver_asset.is_none() {
-            bail!("--jumpserver-account 需要同时指定 --jumpserver-asset");
+        let has_session_selector =
+            options.profile.is_some() || options.jumpserver_asset.is_some();
+        if options.jumpserver_account.is_some() && !has_session_selector {
+            bail!("--jumpserver-account 需要同时指定 --profile（或 --jumpserver-asset）");
+        }
+        if options.jumpserver_ip.is_some() && !has_session_selector {
+            bail!("--jumpserver-ip 需要同时指定 --profile（或 --jumpserver-asset）");
         }
         let direct = options.host.is_some()
             || options.user.is_some()
             || options.port.is_some()
             || options.identity.is_some();
+        if operation == "search" {
+            if options.profile.is_some()
+                || options.jumpserver_asset.is_some()
+                || options.jumpserver_ip.is_some()
+                || options.jumpserver_account.is_some()
+                || direct
+                || options.dry_run
+                || options.delete
+            {
+                bail!("search 仅支持 --json、--password-stdin、--config-dir、--timeout");
+            }
+            if positional.len() > 1 {
+                bail!("search 最多接受一个搜索关键词");
+            }
+            let query = positional
+                .into_iter()
+                .next()
+                .map(text)
+                .transpose()?
+                .filter(|value| !value.trim().is_empty());
+            options.action = Action::Search(query);
+            return Ok(options);
+        }
         if options.jumpserver_asset.is_some() {
             if options.profile.is_some() || direct {
                 bail!("JumpServer 资产不能与 --profile 或直接连接参数混用");
@@ -288,25 +342,30 @@ impl Options {
             _ => unreachable!(),
         };
         if options.jumpserver_asset.is_some() {
-            let remote = match &options.action {
-                Action::List(remote)
-                | Action::Upload { remote, .. }
-                | Action::Download { remote, .. }
-                | Action::Sync { remote, .. } => Some(remote),
-                _ => None,
-            };
-            if let Some(remote) = remote
-                && (!remote.starts_with('/')
-                    || remote.contains('\\')
-                    || remote.split('/').any(|part| matches!(part, "." | ".."))
-                    || remote.chars().any(char::is_control))
-            {
-                bail!(
-                    "JumpServer SFTP 路径必须从 KoKo 根目录 / 开始，不能包含 .、..、反斜杠或控制字符"
-                );
-            }
+            options.validate_jumpserver_sftp_path()?;
         }
         Ok(options)
+    }
+
+    pub fn validate_jumpserver_sftp_path(&self) -> Result<()> {
+        let remote = match &self.action {
+            Action::List(remote)
+            | Action::Upload { remote, .. }
+            | Action::Download { remote, .. }
+            | Action::Sync { remote, .. } => Some(remote),
+            _ => None,
+        };
+        if let Some(remote) = remote
+            && (!remote.starts_with('/')
+                || remote.contains('\\')
+                || remote.split('/').any(|part| matches!(part, "." | ".."))
+                || remote.chars().any(char::is_control))
+        {
+            bail!(
+                "JumpServer SFTP 路径必须从 KoKo 根目录 / 开始，不能包含 .、..、反斜杠或控制字符"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -366,7 +425,26 @@ mod tests {
             ],
             vec!["sftp", "ls", "--profile", "p", "--dry-run", "--", "/"],
             vec!["sftp", "sync", "--profile", "p", "--", "a", "/a"],
-            vec!["exec", "--jumpserver-asset", "not-a-uuid", "--", "id"],
+            vec![
+                "exec",
+                "--jumpserver-asset",
+                "web-01",
+                "--jumpserver-ip",
+                "not-an-ip",
+                "--",
+                "id",
+            ],
+            vec![
+                "exec",
+                "--host",
+                "h",
+                "--user",
+                "u",
+                "--jumpserver-ip",
+                "10.0.0.1",
+                "--",
+                "id",
+            ],
             vec![
                 "exec",
                 "--jumpserver-asset",
@@ -389,8 +467,10 @@ mod tests {
             ],
             vec![
                 "exec",
-                "--profile",
-                "p",
+                "--host",
+                "h",
+                "--user",
+                "u",
                 "--jumpserver-account",
                 "a",
                 "--",

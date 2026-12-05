@@ -80,12 +80,45 @@ async fn run(options: Options) -> Result<u32> {
             "CLI 默认关闭。请在 RShell 设置 → 会话 中启用“启用命令行（CLI）”；未读取凭据、未连接服务器"
         );
     }
-    let (profile, secret) = if let Some(asset) = options.jumpserver_asset {
+    if let Action::Search(ref query) = options.action {
+        search_sessions(&config, query.as_deref(), &options).await?;
+        return Ok(0);
+    }
+    let (profile, secret, is_jumpserver) = if let Some(asset) = options.jumpserver_asset.as_deref()
+    {
         let settings = config
             .jumpserver
             .context("请先在 RShell 中配置 JumpServer")?
             .settings;
-        jumpserver::resolve(settings, asset, &options).await?
+        let (profile, secret) = jumpserver::resolve(settings, asset, &options).await?;
+        (profile, secret, true)
+    } else if let Some(selector) = options.profile.as_deref() {
+        let force_jumpserver =
+            options.jumpserver_ip.is_some() || options.jumpserver_account.is_some();
+        let local = if force_jumpserver {
+            None
+        } else {
+            options.find_local_profile(&config, selector)?
+        };
+        if let Some(profile) = local {
+            if profile.protocol != Protocol::Ssh {
+                bail!("CLI 仅支持 SSH 会话");
+            }
+            profile.validate()?;
+            let secret = if options.password_stdin {
+                stdin_secret().await?
+            } else {
+                saved_secret(directory, profile.clone()).await?
+            };
+            (profile, secret, false)
+        } else if let Some(jumpserver_config) = config.jumpserver {
+            options.validate_jumpserver_sftp_path()?;
+            let (profile, secret) =
+                jumpserver::resolve(jumpserver_config.settings, selector, &options).await?;
+            (profile, secret, true)
+        } else {
+            bail!("找不到已保存会话；--profile 使用完整名称、UUID 或 IP");
+        }
     } else {
         let profile = options.profile(&config)?;
         let secret = if options.password_stdin {
@@ -93,23 +126,22 @@ async fn run(options: Options) -> Result<u32> {
         } else {
             saved_secret(directory, profile.clone()).await?
         };
-        (profile, secret)
+        (profile, secret, false)
     };
     let connecting = Session::connect(profile, secret, path).await;
-    let session = if options.jumpserver_asset.is_some() {
+    let session = if is_jumpserver {
         connecting.context("KoKo SSH 连接或认证失败")?
     } else {
         connecting?
     };
-    let jumpserver_sftp =
-        options.jumpserver_asset.is_some() && !matches!(options.action, Action::Exec(_));
+    let jumpserver_sftp = is_jumpserver && !matches!(options.action, Action::Exec(_));
     let result = async {
         match options.action {
             Action::Exec(command) => {
                 let result = session
                     .exec(&command, &mut tokio::io::stdout(), &mut tokio::io::stderr())
                     .await;
-                if options.jumpserver_asset.is_some() {
+                if is_jumpserver {
                     result
                         .context("KoKo 无 PTY 的 SSH exec 未完成，请检查服务端支持、权限和远端输出")
                 } else {
@@ -201,7 +233,7 @@ async fn run(options: Options) -> Result<u32> {
                 stdout.flush().await?;
                 Ok(0)
             }
-            Action::Help | Action::Version => unreachable!(),
+            Action::Help | Action::Version | Action::Search(_) => unreachable!(),
         }
     }
     .await;
@@ -267,26 +299,101 @@ async fn read_secret(input: impl tokio::io::AsyncRead + Unpin) -> Result<Zeroizi
     ))
 }
 
+async fn search_sessions(config: &Config, query: Option<&str>, options: &Options) -> Result<()> {
+    let needle = query.map(|value| value.trim().to_lowercase());
+    let mut rows: Vec<(&'static str, String, String, String)> = config
+        .profiles
+        .iter()
+        .filter(|profile| {
+            profile.protocol == Protocol::Ssh
+                && needle.as_ref().is_none_or(|q| {
+                    profile.name.to_lowercase().contains(q)
+                        || profile.host.to_lowercase().contains(q)
+                })
+        })
+        .map(|profile| {
+            (
+                "local",
+                profile.name.clone(),
+                profile.host.clone(),
+                profile.id.to_string(),
+            )
+        })
+        .collect();
+    if let Some(jumpserver_config) = config.jumpserver.clone() {
+        let assets = jumpserver::search_assets(jumpserver_config.settings, query, options).await?;
+        for asset in assets {
+            rows.push(("jumpserver", asset.name, asset.address, asset.id.to_string()));
+        }
+    }
+    if options.json {
+        let items: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(source, name, address, id)| {
+                serde_json::json!({
+                    "source": source,
+                    "name": name,
+                    "address": address,
+                    "id": id,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&items)?);
+    } else if rows.is_empty() {
+        eprintln!("未找到匹配的会话");
+    } else {
+        println!("SOURCE\tNAME\tADDRESS\tID");
+        for (source, name, address, id) in &rows {
+            println!("{source}\t{name}\t{address}\t{id}");
+        }
+    }
+    Ok(())
+}
+
 impl Options {
+    fn find_local_profile(&self, config: &Config, selector: &str) -> Result<Option<Profile>> {
+        if let Some(profile) = uuid::Uuid::parse_str(selector)
+            .ok()
+            .and_then(|id| config.profiles.iter().find(|profile| profile.id == id))
+        {
+            return Ok(Some(profile.clone()));
+        }
+        let matches: Vec<_> = config
+            .profiles
+            .iter()
+            .filter(|profile| profile.name == selector)
+            .collect();
+        match matches.as_slice() {
+            [profile] => return Ok(Some((*profile).clone())),
+            [] => {}
+            _ => bail!("会话名称重复，请使用 UUID 指定连接"),
+        }
+        if let Ok(ip) = selector.parse::<std::net::IpAddr>() {
+            let ip_matches: Vec<_> = config
+                .profiles
+                .iter()
+                .filter(|profile| {
+                    profile.protocol == Protocol::Ssh
+                        && profile
+                            .host
+                            .trim()
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|host_ip| host_ip == ip)
+                })
+                .collect();
+            match ip_matches.as_slice() {
+                [profile] => return Ok(Some((*profile).clone())),
+                [] => {}
+                _ => bail!("IP {ip} 匹配到多个本地会话，请使用名称或 UUID 指定连接"),
+            }
+        }
+        Ok(None)
+    }
+
     fn profile(&self, config: &Config) -> Result<Profile> {
         let profile = if let Some(selector) = &self.profile {
-            let by_id = uuid::Uuid::parse_str(selector)
-                .ok()
-                .and_then(|id| config.profiles.iter().find(|profile| profile.id == id));
-            if let Some(profile) = by_id {
-                profile.clone()
-            } else {
-                let matches: Vec<_> = config
-                    .profiles
-                    .iter()
-                    .filter(|profile| profile.name == *selector)
-                    .collect();
-                match matches.as_slice() {
-                    [profile] => (*profile).clone(),
-                    [] => bail!("找不到已保存会话；--profile 使用完整名称或 UUID"),
-                    _ => bail!("会话名称重复，请使用 UUID 指定连接"),
-                }
-            }
+            self.find_local_profile(config, selector)?
+                .context("找不到已保存会话；--profile 使用完整名称、UUID 或 IP")?
         } else {
             Profile {
                 name: "CLI".into(),
