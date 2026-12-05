@@ -10,7 +10,9 @@ pub fn settings(ui: &mut egui::Ui, profile: &mut Profile) {
     ui.label(RichText::new(tr("SSH 隧道")).size(22.0).strong());
     ui.label(tr("认证成功后自动启动；任一规则启动失败将关闭本次连接。"));
     ui.checkbox(&mut profile.tunnel_only, tr("仅建立隧道，不打开远程终端"));
-    ui.weak(tr("修改规则后重新连接生效。断开或关闭所属标签会停止全部转发。"));
+    ui.weak(tr(
+        "修改规则后重新连接生效。断开或关闭所属标签会停止全部转发。",
+    ));
     ui.add_space(10.0);
     let mut remove = None;
     for (index, rule) in profile.tunnels.iter_mut().enumerate() {
@@ -110,7 +112,8 @@ pub fn status(ui: &mut egui::Ui, tab: &Tab) {
             .show(ui, |ui| {
                 for (index, rule) in tab.profile.tunnels.iter().enumerate() {
                     ui.label(
-                        RichText::new(format!("{} · {}", index + 1, tr(rule.kind.label()))).strong(),
+                        RichText::new(format!("{} · {}", index + 1, tr(rule.kind.label())))
+                            .strong(),
                     );
                     ui.label(rule.description());
                     let state = if !rule.enabled {

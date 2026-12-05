@@ -804,7 +804,9 @@ impl App {
                 crate::composer_icons::Icon::Help,
                 ui.visuals().weak_text_color(),
             ))
-            .on_hover_text(tr("外部 AI 客户端通过本机 stdio 接入，由 RShell 管理终端授权。"));
+            .on_hover_text(tr(
+                "外部 AI 客户端通过本机 stdio 接入，由 RShell 管理终端授权。",
+            ));
             if !status.is_empty() {
                 ui.weak(tr(&status));
             }
@@ -927,7 +929,9 @@ impl App {
                 "开启时每条命令都显示确认窗口。关闭后，已授权且已绑定会话的 MCP 命令直接提交，调用仍写入审计历史。",
             ));
             if !require_confirmation {
-                ui.weak(tr("已授权并绑定的命令会直接写入终端并回车，调用仍写入审计历史。"));
+                ui.weak(tr(
+                    "已授权并绑定的命令会直接写入终端并回车，调用仍写入审计历史。",
+                ));
             }
             ui.weak(tr("启动 RShell 后，将连接配置添加到 MCP 客户端。"));
         });
@@ -1180,7 +1184,11 @@ impl App {
                         let applied = current.session_access_override(session_id, local) == access
                             && current.session_access(session_id, local)
                                 == self.mcp.draft.session_access(session_id, local);
-                        let status = if applied { tr("生效") } else { tr("保存后") };
+                        let status = if applied {
+                            tr("生效")
+                        } else {
+                            tr("保存后")
+                        };
                         ui.weak(format!("{status} · {effective} · {source}"));
                     });
                 });

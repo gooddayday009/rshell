@@ -776,28 +776,30 @@ impl DockWorkspace {
         if has_sessions && has_sftp && has_ai {
             return Some(LayoutPreset::ThreePanels);
         }
-        if has_sessions && !has_sftp && !has_ai {
-            if let Some(DockNode::Split {
+        if has_sessions
+            && !has_sftp
+            && !has_ai
+            && let Some(DockNode::Split {
                 axis: SplitAxis::Horizontal,
                 first,
                 ..
             }) = self.root.as_ref()
-                && first.contains(DockItem::Sessions)
-            {
-                return Some(LayoutPreset::Classic);
-            }
+            && first.contains(DockItem::Sessions)
+        {
+            return Some(LayoutPreset::Classic);
         }
-        if has_sessions && !has_sftp && has_ai {
-            if let Some(DockNode::Split {
+        if has_sessions
+            && !has_sftp
+            && has_ai
+            && let Some(DockNode::Split {
                 axis: SplitAxis::Horizontal,
                 second,
                 ..
             }) = self.root.as_ref()
-                && second.contains(DockItem::Sessions)
-                && second.contains(DockItem::AiChat)
-            {
-                return Some(LayoutPreset::RightSide);
-            }
+            && second.contains(DockItem::Sessions)
+            && second.contains(DockItem::AiChat)
+        {
+            return Some(LayoutPreset::RightSide);
         }
         None
     }
@@ -1107,6 +1109,7 @@ impl DockWorkspace {
         }
     }
 
+    #[allow(dead_code)]
     pub fn reorder_or_insert_in_leaf(
         &mut self,
         item: DockItem,
@@ -1297,15 +1300,14 @@ impl DockWorkspace {
             .unwrap_or(term_leaves[0]);
         for &id in tab_ids {
             let item = DockItem::Terminal(id);
-            if !self.is_docked(item) {
-                if let Some(root) = self.root.as_mut()
-                    && let Some((items, active)) = root.find_leaf_mut(target_leaf)
-                {
-                    items.retain(|i| *i != DockItem::EmptyTerminal);
-                    items.push(item);
-                    if active_tab == Some(id) || *active == DockItem::EmptyTerminal {
-                        *active = item;
-                    }
+            if !self.is_docked(item)
+                && let Some(root) = self.root.as_mut()
+                && let Some((items, active)) = root.find_leaf_mut(target_leaf)
+            {
+                items.retain(|i| *i != DockItem::EmptyTerminal);
+                items.push(item);
+                if active_tab == Some(id) || *active == DockItem::EmptyTerminal {
+                    *active = item;
                 }
             }
         }
@@ -1383,10 +1385,9 @@ impl DockWorkspace {
                 .and_then(|r| r.find_leaf_containing(DockItem::Terminal(active_id)))
             && let Some(root) = self.root.as_mut()
             && let Some((_, active)) = root.find_leaf_mut(leaf_id)
+            && active.is_terminal()
         {
-            if active.is_terminal() {
-                *active = DockItem::Terminal(active_id);
-            }
+            *active = DockItem::Terminal(active_id);
         }
 
         // 6. Keep focused_leaf valid

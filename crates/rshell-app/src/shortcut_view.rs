@@ -223,10 +223,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let selected = self.shortcut_selection;
-                for (label, target, before) in [
-                    (tr("↑ 上移"), previous, true),
-                    (tr("↓ 下移"), next, false),
-                ]
+                for (label, target, before) in
+                    [(tr("↑ 上移"), previous, true), (tr("↓ 下移"), next, false)]
                 {
                     if ui
                         .add_enabled(target.is_some(), egui::Button::new(label))
@@ -246,7 +244,8 @@ impl App {
                     .add_enabled(
                         selected.is_some(),
                         egui::Button::new(
-                            egui::RichText::new(tr("移除")).color(egui::Color32::from_rgb(220, 90, 90)),
+                            egui::RichText::new(tr("移除"))
+                                .color(egui::Color32::from_rgb(220, 90, 90)),
                         ),
                     )
                     .on_hover_text(tr("从快捷栏移除"))
@@ -257,9 +256,11 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(
-                        egui::Button::new(egui::RichText::new(tr("完成")).color(egui::Color32::WHITE))
-                            .fill(surface.accent)
-                            .min_size(egui::vec2(72.0, 0.0)),
+                        egui::Button::new(
+                            egui::RichText::new(tr("完成")).color(egui::Color32::WHITE),
+                        )
+                        .fill(surface.accent)
+                        .min_size(egui::vec2(72.0, 0.0)),
                     )
                     .clicked()
                 })

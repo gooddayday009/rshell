@@ -1325,7 +1325,8 @@ impl App {
                     .contains(&filter)
             });
         let show_fonts = filter.is_empty() || "ai 对话字体 字号 font typography".contains(&filter);
-        let show_blocklist = filter.is_empty() || "ai 命令 黑名单 安全 blocked denylist".contains(&filter);
+        let show_blocklist =
+            filter.is_empty() || "ai 命令 黑名单 安全 blocked denylist".contains(&filter);
         ui.add_enabled_ui(!self.ai_busy() && self.ai_editor.is_none(), |ui| {
             if filter.is_empty() || "claude code agent 智能体".contains(&filter) { self.draw_claude_settings(ui); }
             if show_models {

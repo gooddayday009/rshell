@@ -460,7 +460,9 @@ impl App {
                         ui.set_width(400.0);
                         ui.heading(tr("删除用户密钥？"));
                         ui.strong(&item.name);
-                        ui.label(tr("删除后无法恢复。引用此密钥的会话在下次认证时将无法使用。"));
+                        ui.label(tr(
+                            "删除后无法恢复。引用此密钥的会话在下次认证时将无法使用。",
+                        ));
                         ui.separator();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button(tr("删除密钥")).clicked() {
@@ -764,7 +766,9 @@ impl App {
             } else if item.encrypted {
                 ui.weak(tr("留空新密码将移除密钥口令，保留当前系统用户加密保护。"));
             } else {
-                ui.weak(tr("设置后，使用该密钥连接 SSH 或导出私钥时都需要输入该密码。"));
+                ui.weak(tr(
+                    "设置后，使用该密钥连接 SSH 或导出私钥时都需要输入该密码。",
+                ));
             }
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -852,7 +856,9 @@ impl App {
                     );
                     ui.end_row();
                 });
-            ui.weak(tr("导出为有口令保护的 OpenSSH 私钥，目标须为不存在的新文件。"));
+            ui.weak(tr(
+                "导出为有口令保护的 OpenSSH 私钥，目标须为不存在的新文件。",
+            ));
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let primary = egui::Button::new(
@@ -908,7 +914,9 @@ impl App {
                 format!("{} 条记录", self.config.known_hosts.len())
             });
         });
-        ui.weak(tr("此处管理 RShell 内置 SSH 的信任记录。系统 ssh 使用 OpenSSH 的记录。"));
+        ui.weak(tr(
+            "此处管理 RShell 内置 SSH 的信任记录。系统 ssh 使用 OpenSSH 的记录。",
+        ));
 
         let mut selected = self.keys.selected_host.clone();
         let width = ui.available_width();

@@ -989,7 +989,9 @@ impl App {
                 ui.set_width((ctx.content_rect().width() - 40.0).clamp(160.0, 360.0));
                 if dialog.export {
                     ui.heading(tr("设置导出主密码"));
-                    ui.label(tr("导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。"));
+                    ui.label(tr(
+                        "导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。",
+                    ));
                     ui.label(tr("至少 16 个字符，最多 1024 字节。"));
                 } else {
                     ui.heading(tr("输入导出时设置的主密码"));
@@ -1016,16 +1018,17 @@ impl App {
                         .show(ui);
                     confirmation.state.clear_undoer();
                     if !dialog.confirmation.is_empty() && dialog.password != dialog.confirmation {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            tr("两次输入的主密码不同"),
-                        );
+                        ui.colored_label(ui.visuals().error_fg_color, tr("两次输入的主密码不同"));
                     }
                 }
                 let ready = rshell_core::rsh::valid_master_password(&dialog.password)
                     && (!dialog.export || dialog.password == dialog.confirmation);
                 ui.horizontal(|ui| {
-                    let label = if dialog.export { tr("导出") } else { tr("导入") };
+                    let label = if dialog.export {
+                        tr("导出")
+                    } else {
+                        tr("导入")
+                    };
                     let submit = ui.add_enabled(ready, egui::Button::new(label)).clicked();
                     (submit, ui.button(tr("取消")).clicked())
                 })
@@ -1819,8 +1822,8 @@ impl App {
                     .add_enabled(!name.trim().is_empty(), egui::Button::new(tr("确定")))
                     .clicked()
                     || (!name.trim().is_empty() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                cancel =
-                    ui.button(tr("取消")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                cancel = ui.button(tr("取消")).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });
         });
         if accept && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
@@ -3549,6 +3552,7 @@ impl App {
         });
     }
 
+    #[allow(clippy::type_complexity)]
     fn draw_dock_workspace(
         &mut self,
         ui: &mut egui::Ui,
@@ -3695,10 +3699,10 @@ impl App {
                     }
                 }
             }
-            if resp.drag_stopped() {
-                if let Some((item, side)) = self.dock_collapse_candidate.take() {
-                    self.dock.collapse_to_edge(item, side);
-                }
+            if resp.drag_stopped()
+                && let Some((item, side)) = self.dock_collapse_candidate.take()
+            {
+                self.dock.collapse_to_edge(item, side);
             }
         }
 
@@ -3715,8 +3719,8 @@ impl App {
         let mut pending_collapse: Option<(DockItem, EdgeSide)> = None;
         let mut pending_float: Option<(DockItem, egui::Rect)> = None;
         let mut pending_activate: Option<(Uuid, DockItem)> = None;
-        let mut header_drop_zones: Vec<(Uuid, egui::Rect, Vec<(DockItem, egui::Rect)>)> =
-            Vec::new();
+        type HeaderDropZone = (Uuid, egui::Rect, Vec<(DockItem, egui::Rect)>);
+        let mut header_drop_zones: Vec<HeaderDropZone> = Vec::new();
 
         let tab_count = self.tabs.len();
         let has_local = self.tabs.iter().any(|tab| tab.local);
@@ -4090,18 +4094,21 @@ impl App {
                                                         }
                                                     } else if item == DockItem::EmptyTerminal {
                                                         resp.context_menu(|ui| {
-                                                            if ui.button(tr("新选项卡")).clicked() {
+                                                            if ui.button(tr("新选项卡")).clicked()
+                                                            {
                                                                 pending_open_empty = Some(*leaf_id);
                                                                 ui.close();
                                                             }
-                                                            if ui.button(tr("向右分屏")).clicked() {
+                                                            if ui.button(tr("向右分屏")).clicked()
+                                                            {
                                                                 pending_split = Some((
                                                                     *leaf_id,
                                                                     DropSide::Right,
                                                                 ));
                                                                 ui.close();
                                                             }
-                                                            if ui.button(tr("向下分屏")).clicked() {
+                                                            if ui.button(tr("向下分屏")).clicked()
+                                                            {
                                                                 pending_split = Some((
                                                                     *leaf_id,
                                                                     DropSide::Bottom,
@@ -4482,7 +4489,10 @@ impl App {
             }
             if has_win_controls {
                 let win_rect = egui::Rect::from_min_max(
-                    egui::pos2(header_rect.right() - win_controls_w, header_rect.top() + 2.0),
+                    egui::pos2(
+                        header_rect.right() - win_controls_w,
+                        header_rect.top() + 2.0,
+                    ),
                     egui::pos2(header_rect.right() - 2.0, header_rect.bottom() - 2.0),
                 );
                 Self::draw_window_controls(
@@ -4616,10 +4626,11 @@ impl App {
         if let Some((leaf_id, side)) = pending_split {
             self.dock.split_leaf_with_empty_terminal(leaf_id, side);
         }
-        if let Some(leaf_id) = pending_close_empty {
-            if self.dock.close_empty_terminal(leaf_id) && self.dock.terminal_leaf_count() <= 1 {
-                self.terminal_layout = TerminalLayout::Single;
-            }
+        if let Some(leaf_id) = pending_close_empty
+            && self.dock.close_empty_terminal(leaf_id)
+            && self.dock.terminal_leaf_count() <= 1
+        {
+            self.terminal_layout = TerminalLayout::Single;
         }
         if let Some(leaf_id) = pending_open_empty {
             self.dock.focused_leaf = Some(leaf_id);
@@ -4890,11 +4901,8 @@ impl App {
                         } else {
                             pill_bg
                         };
-                        ui.painter().rect_filled(
-                            rect.shrink2(egui::vec2(2.0, 1.0)),
-                            6.0,
-                            fill,
-                        );
+                        ui.painter()
+                            .rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 6.0, fill);
                     }
                     let ink = if hovered && kind == 2 {
                         Color32::WHITE
@@ -5430,8 +5438,10 @@ impl App {
                     let row2_left_rect = egui::Rect::from_min_max(
                         row2_rect.min,
                         egui::pos2(
-                            (row2_rect.right() - row2_controls_w - if row2_controls_w > 0.0 { 4.0 } else { 0.0 })
-                                .max(row2_rect.left() + 80.0),
+                            (row2_rect.right()
+                                - row2_controls_w
+                                - if row2_controls_w > 0.0 { 4.0 } else { 0.0 })
+                            .max(row2_rect.left() + 80.0),
                             row2_rect.bottom(),
                         ),
                     );
@@ -7827,8 +7837,10 @@ mod tab_tests {
         // Add many tabs with long names matching real-world host titles
         app.tabs.clear();
         for i in 0..8 {
-            let mut profile = Profile::default();
-            profile.name = format!("online-new-k8s-20220920 ----172.18.122.22{i}");
+            let profile = Profile {
+                name: format!("online-new-k8s-20220920 ----172.18.122.22{i}"),
+                ..Profile::default()
+            };
             let mut tab = App::make_tab(profile);
             tab.title = format!("online-new-k8s-20220920 ----172.18.122.22{i}");
             app.tabs.push(tab);

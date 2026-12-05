@@ -94,7 +94,7 @@ pub fn detect_system_language() -> Language {
 }
 
 /// 按当前语言返回界面文字；中文模式或词典未收录时返回原文。
-pub fn tr<'a>(text: &'a str) -> &'a str {
+pub fn tr(text: &str) -> &str {
     if language() == Language::Zh {
         return text;
     }
@@ -353,7 +353,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "Click \"Add session\" to pin frequently used servers to the shortcut bar",
     ),
     ("＋ 添加会话", "+ Add session"),
-    ("没有可添加的已保存会话", "No unpinned saved sessions available"),
+    (
+        "没有可添加的已保存会话",
+        "No unpinned saved sessions available",
+    ),
     ("快捷栏为空", "Shortcut bar is empty"),
     ("↑ 上移", "↑ Move up"),
     ("↓ 下移", "↓ Move down"),
@@ -369,26 +372,47 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     // Status & shells
     ("内置Terminal", "Built-in Terminal"),
-    ("RShell 内置 Shell（rubash）", "RShell Built-in Shell (rubash)"),
+    (
+        "RShell 内置 Shell（rubash）",
+        "RShell Built-in Shell (rubash)",
+    ),
     ("RShell 内置 Shell", "RShell Built-in Shell"),
     ("本地 PowerShell", "Local PowerShell"),
     ("已连接", "Connected"),
     ("已连接 · Telnet 明文", "Connected · Telnet (plaintext)"),
     ("已连接 · 仅隧道", "Connected · Tunnel only"),
-    ("已断开 · 按回车进入默认 Shell", "Disconnected · Press Enter for default shell"),
-    ("正在保存首次连接的主机密钥…", "Saving host key for first connection…"),
-    ("等待 SSH 交互式认证", "Waiting for SSH interactive authentication"),
-    ("等待选择 ZMODEM 文件 / 目录", "Waiting for ZMODEM file/folder selection"),
+    (
+        "已断开 · 按回车进入默认 Shell",
+        "Disconnected · Press Enter for default shell",
+    ),
+    (
+        "正在保存首次连接的主机密钥…",
+        "Saving host key for first connection…",
+    ),
+    (
+        "等待 SSH 交互式认证",
+        "Waiting for SSH interactive authentication",
+    ),
+    (
+        "等待选择 ZMODEM 文件 / 目录",
+        "Waiting for ZMODEM file/folder selection",
+    ),
     (
         "JumpServer 会话暂未启用 ZMODEM 传输",
         "ZMODEM transfer is not enabled for JumpServer sessions yet",
     ),
     // Session confirmations, delete, folder, import/export, auth
     ("退出 RShell？", "Exit RShell?"),
-    ("正在运行的会话将断开连接。", "Running sessions will be disconnected."),
+    (
+        "正在运行的会话将断开连接。",
+        "Running sessions will be disconnected.",
+    ),
     ("断开并退出", "Disconnect & exit"),
     ("终止会话？", "Close session?"),
-    ("选中的连接将断开。", "Selected connections will be disconnected."),
+    (
+        "选中的连接将断开。",
+        "Selected connections will be disconnected.",
+    ),
     ("断开并关闭", "Disconnect & close"),
     ("断开连接？", "Disconnect?"),
     ("删除保存的会话？", "Delete saved session?"),
@@ -431,7 +455,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "文件名支持 UTF-8 / GBK。已有中文乱码：选择原 XTS 后点「修复已导入名称」，无需重复导入。",
         "Filenames support UTF-8 / GBK. To fix garbled names already imported, pick the original .xts file and click \"Repair imported names\".",
     ),
-    ("Xshell 导出的 .xts 文件路径", "Path to Xshell .xts export file"),
+    (
+        "Xshell 导出的 .xts 文件路径",
+        "Path to Xshell .xts export file",
+    ),
     ("选择 Xshell 导出文件", "Select Xshell export file"),
     ("Xshell 导出", "Xshell export"),
     ("导入配置和文件夹", "Import sessions and folders"),
@@ -442,7 +469,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("正在后台导入并保存…", "Importing and saving in background…"),
     // Session editor & serial & tunnel
     ("会话设置", "Session settings"),
-    ("正在后台读取 RShell 加密凭据…", "Reading encrypted credentials in background…"),
+    (
+        "正在后台读取 RShell 加密凭据…",
+        "Reading encrypted credentials in background…",
+    ),
     ("连接方式", "Protocol"),
     ("登录设置", "Login"),
     ("SSH 隧道", "SSH tunnels"),
@@ -466,7 +496,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("密码", "Password"),
     ("私钥", "Private key"),
     ("用户密钥", "User key"),
-    ("选择已生成 / 导入的密钥", "Select a generated / imported key"),
+    (
+        "选择已生成 / 导入的密钥",
+        "Select a generated / imported key",
+    ),
     (
         "暂无密钥，请先在用户密钥管理器生成或导入",
         "No keys yet. Generate or import one in User Key Manager.",
@@ -491,7 +524,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("输入登录密码", "Enter login password"),
     ("请输入私钥口令", "Enter private key passphrase"),
     ("未加密的私钥可留空", "Leave blank if unencrypted"),
-    ("复制密码或私钥口令到剪贴板", "Copy password or key passphrase to clipboard"),
+    (
+        "复制密码或私钥口令到剪贴板",
+        "Copy password or key passphrase to clipboard",
+    ),
     (
         "记住密码 / 口令，下次连接自动登录",
         "Remember password / passphrase for automatic login",
@@ -506,7 +542,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("仅连接", "Connect only"),
     ("端口号", "Port"),
     ("可用端口", "Available ports"),
-    ("未发现端口，可手动填写或刷新", "No ports found; enter manually or refresh"),
+    (
+        "未发现端口，可手动填写或刷新",
+        "No ports found; enter manually or refresh",
+    ),
     ("端口检测", "Port scan"),
     ("波特率", "Baud rate"),
     ("常用值", "Presets"),
@@ -523,7 +562,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "认证成功后自动启动；任一规则启动失败将关闭本次连接。",
         "Starts automatically after authentication; if any rule fails to start, the connection closes.",
     ),
-    ("仅建立隧道，不打开远程终端", "Tunnel only (no remote shell)"),
+    (
+        "仅建立隧道，不打开远程终端",
+        "Tunnel only (no remote shell)",
+    ),
     (
         "修改规则后重新连接生效。断开或关闭所属标签会停止全部转发。",
         "Reconnect for rule changes to take effect. Disconnecting or closing the tab stops all forwards.",
@@ -597,7 +639,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "选择后在会话属性中检查并保存；如密钥已设密码，请填写私钥口令。",
         "Review and save in session settings; enter the passphrase if the key is encrypted.",
     ),
-    ("已设置密码（使用时需输入口令）", "Protected (passphrase required)"),
+    (
+        "已设置密码（使用时需输入口令）",
+        "Protected (passphrase required)",
+    ),
     ("未设置", "Not set"),
     ("删除用户密钥？", "Delete user key?"),
     (
@@ -611,7 +656,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("例如：work-ed25519", "e.g. work-ed25519"),
     ("密钥类型", "Key type"),
     ("密钥密码", "Key passphrase"),
-    ("可选：留空表示不设置密码", "Optional: leave blank for no passphrase"),
+    (
+        "可选：留空表示不设置密码",
+        "Optional: leave blank for no passphrase",
+    ),
     ("确认密码", "Confirm passphrase"),
     ("再次输入密钥密码", "Re-enter key passphrase"),
     ("两次输入的密码不一致", "Passphrases do not match"),
@@ -633,7 +681,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("修改密钥密码", "Change key passphrase"),
     ("设置密钥密码", "Set key passphrase"),
     ("当前密码", "Current passphrase"),
-    ("必填：输入当前密钥密码", "Required: enter current passphrase"),
+    (
+        "必填：输入当前密钥密码",
+        "Required: enter current passphrase",
+    ),
     ("新密码", "New passphrase"),
     ("留空可移除密钥密码", "Leave blank to remove passphrase"),
     ("输入新的密钥密码", "Enter new passphrase"),
@@ -650,9 +701,15 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     ("导出私钥", "Export private key"),
     ("当前密钥密码", "Current key passphrase"),
-    ("必填：用于解密当前托管密钥", "Required: to decrypt the managed key"),
+    (
+        "必填：用于解密当前托管密钥",
+        "Required: to decrypt the managed key",
+    ),
     ("导出保护口令", "Export passphrase"),
-    ("必填：用于加密导出的私钥", "Required: to encrypt the exported private key"),
+    (
+        "必填：用于加密导出的私钥",
+        "Required: to encrypt the exported private key",
+    ),
     (
         "导出为有口令保护的 OpenSSH 私钥，目标须为不存在的新文件。",
         "Exports as a passphrase-protected OpenSSH private key to a new file.",
@@ -675,9 +732,18 @@ const ENGLISH: &[(&str, &str)] = &[
         "从服务器管理员或可信管理渠道取得主机公钥与 SHA-256 指纹后再更新。密钥变化的原连接仍然保持阻断，更新后需重新连接。",
         "Obtain the host public key and SHA-256 fingerprint from your server administrator or a trusted channel before updating. Blocked connections remain blocked until you reconnect.",
     ),
-    ("主机公钥（OpenSSH 格式）", "Host public key (OpenSSH format)"),
-    ("通过可信渠道核验的指纹", "Verified fingerprint from trusted channel"),
-    ("我已核验此次信任变更", "I have verified this host key change"),
+    (
+        "主机公钥（OpenSSH 格式）",
+        "Host public key (OpenSSH format)",
+    ),
+    (
+        "通过可信渠道核验的指纹",
+        "Verified fingerprint from trusted channel",
+    ),
+    (
+        "我已核验此次信任变更",
+        "I have verified this host key change",
+    ),
     (
         "移除信任记录后，下次连接会记录新密钥。当前连接可以继续使用。",
         "After removing this entry, the next connection will trust the new key. Existing connections stay open.",
@@ -685,7 +751,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("核验并更新", "Verify & update"),
     ("移除信任记录", "Remove trusted host"),
     // Updates & About
-    ("原生 Rust 终端与 SSH 客户端", "Native Rust terminal & SSH client"),
+    (
+        "原生 Rust 终端与 SSH 客户端",
+        "Native Rust terminal & SSH client",
+    ),
     ("当前版本", "Current version"),
     ("检查更新", "Check for updates"),
     ("重新检查", "Check again"),
@@ -694,7 +763,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "GitHub 发布页面 · gooddayday009/rshell",
         "GitHub Releases · gooddayday009/rshell",
     ),
-    ("正在检查 GitHub 稳定版本…", "Checking latest stable release on GitHub…"),
+    (
+        "正在检查 GitHub 稳定版本…",
+        "Checking latest stable release on GitHub…",
+    ),
     ("发现新版本", "New version available"),
     (
         "当前已是最新稳定版本，可重新下载安装包",
@@ -704,9 +776,15 @@ const ENGLISH: &[(&str, &str)] = &[
         "当前版本高于仓库中的最新稳定版本",
         "Current version is newer than the latest stable release.",
     ),
-    ("下载完成，SHA-256 校验通过", "Download complete, SHA-256 verified"),
+    (
+        "下载完成，SHA-256 校验通过",
+        "Download complete, SHA-256 verified",
+    ),
     ("已打开下载目录", "Opened download folder"),
-    ("更新任务意外结束，请重试", "Update task ended unexpectedly, please retry"),
+    (
+        "更新任务意外结束，请重试",
+        "Update task ended unexpectedly, please retry",
+    ),
     ("下载安装包", "Download installer"),
     ("下载便携 ZIP", "Download portable ZIP"),
     ("安装并重启…", "Install & restart…"),
@@ -763,9 +841,15 @@ const ENGLISH: &[(&str, &str)] = &[
     ("正在读取目录…", "Loading folder…"),
     ("正在操作…", "Working…"),
     ("目录读取已中断", "Directory listing interrupted"),
-    ("传输中断，可重试续传", "Transfer interrupted; retry to resume"),
+    (
+        "传输中断，可重试续传",
+        "Transfer interrupted; retry to resume",
+    ),
     ("请先连接 SSH 会话", "Connect an SSH session first"),
-    ("队列已达 500 项，请清理已完成任务", "Queue is full (500 items); clear completed tasks"),
+    (
+        "队列已达 500 项，请清理已完成任务",
+        "Queue is full (500 items); clear completed tasks",
+    ),
     ("确认删除", "Confirm delete"),
     ("请输入有效的单个文件名", "Enter a valid single filename"),
     (
@@ -801,7 +885,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("收起 AI 对话", "Hide AI chat"),
     ("暂无历史对话", "No chat history yet"),
     ("终端助手", "Terminal Assistant"),
-    ("告诉我你想了解什么，我来帮你分析", "Tell me what you want to investigate"),
+    (
+        "告诉我你想了解什么，我来帮你分析",
+        "Tell me what you want to investigate",
+    ),
     (
         "选择终端文字后可添加到输入框；命令可复制或确认执行",
         "Select text in the terminal to send here; copy or confirm commands to run",
@@ -814,7 +901,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("代码", "Code"),
     ("复制代码", "Copy code"),
     ("复制回复", "Copy reply"),
-    ("请先选择已连接的目标终端", "Select a connected target terminal first"),
+    (
+        "请先选择已连接的目标终端",
+        "Select a connected target terminal first",
+    ),
     (
         "点击后检查完整命令和目标，再确认执行",
         "Click to review full command and target before running",
@@ -826,7 +916,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "输入问题，或从终端右键添加选中内容…\nEnter 发送 · Shift+Enter 换行",
         "Ask a question, or right-click terminal selection to add…\nEnter to send · Shift+Enter for newline",
     ),
-    ("取消本次请求，保留问题和草稿", "Cancel this request and keep your prompt"),
+    (
+        "取消本次请求，保留问题和草稿",
+        "Cancel this request and keep your prompt",
+    ),
     ("正在读取加密对话历史…", "Loading encrypted chat history…"),
     ("会执行", "Execute"),
     ("命令建议", "Commands"),
@@ -903,9 +996,18 @@ const ENGLISH: &[(&str, &str)] = &[
         "停止 Agent 不会撤回或中断已发送的终端命令。",
         "Stopping the Agent does not undo or interrupt commands already sent to the terminal.",
     ),
-    ("命令为空、过长或含控制字符", "Command is empty, too long, or contains control characters"),
-    ("命中内置高危命令黑名单", "Blocked by built-in high-risk command denylist"),
-    ("命中内置高危操作黑名单", "Blocked by built-in high-risk operation denylist"),
+    (
+        "命令为空、过长或含控制字符",
+        "Command is empty, too long, or contains control characters",
+    ),
+    (
+        "命中内置高危命令黑名单",
+        "Blocked by built-in high-risk command denylist",
+    ),
+    (
+        "命中内置高危操作黑名单",
+        "Blocked by built-in high-risk operation denylist",
+    ),
     ("命中自定义命令黑名单", "Blocked by custom command denylist"),
     (
         "请先在 AI 设置中添加并选择默认配置",
@@ -991,7 +1093,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "Affects default colors and ANSI 16 palette; app light/dark mode is independent, and remote truecolor stays unchanged.",
     ),
     ("复制与粘贴", "Copy & Paste"),
-    ("选定文本后自动复制到剪贴板", "Copy selected text to clipboard automatically"),
+    (
+        "选定文本后自动复制到剪贴板",
+        "Copy selected text to clipboard automatically",
+    ),
     (
         "粘贴时自动删除尾部换行和空白",
         "Trim trailing newlines and whitespace when pasting",
@@ -1113,10 +1218,16 @@ const ENGLISH: &[(&str, &str)] = &[
         "Sent verbatim as UTF-8 and stored in plaintext — do not enter secrets.",
     ),
     ("启用 TCP 保持活动", "Enable TCP keepalive"),
-    ("TCP 探测使用系统默认时间。", "TCP probes use OS default intervals."),
+    (
+        "TCP 探测使用系统默认时间。",
+        "TCP probes use OS default intervals.",
+    ),
     ("保存保活设置", "Save keepalive settings"),
     // Settings: AI
-    ("搜索 AI 设置或模型配置…", "Search AI settings or model profiles…"),
+    (
+        "搜索 AI 设置或模型配置…",
+        "Search AI settings or model profiles…",
+    ),
     ("Agent 设置", "Agent settings"),
     (
         "使用会执行 Agent 时，缺少组件会弹出选择框，可下载或选择本机组件；普通对话无需组件。每条命令仍须人工确认。",
@@ -1267,7 +1378,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "使用「继承」的会话会跟随此设置。",
         "Sessions set to \"Inherit\" follow this default.",
     ),
-    ("禁止读取视口和提交命令。", "Blocks both viewport reads and command submissions."),
+    (
+        "禁止读取视口和提交命令。",
+        "Blocks both viewport reads and command submissions.",
+    ),
     (
         "仅允许读取已绑定终端的视口。",
         "Allows reading the bound terminal viewport only.",
@@ -1297,7 +1411,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ("停用名单", "Disabled"),
     ("白名单", "Allowlist"),
     ("黑名单", "Denylist"),
-    ("保留已配置的名单。", "Keeps configured lists without enforcing them."),
+    (
+        "保留已配置的名单。",
+        "Keeps configured lists without enforcing them.",
+    ),
     (
         "仅名单内的命令可进入确认。空白名单拦截所有命令。",
         "Only listed commands are allowed. An empty allowlist blocks all commands.",
@@ -1384,7 +1501,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     ("账号与会话保持", "Account & Session Retention"),
     ("凭据仅存系统凭据存储", "Stored in OS credential store only"),
-    ("已保存密码，留空沿用", "Saved password; leave blank to keep"),
+    (
+        "已保存密码，留空沿用",
+        "Saved password; leave blank to keep",
+    ),
     ("记住登录状态", "Remember login session"),
     (
         "使用后量子加密（ML-KEM-1024）并绑定当前用户与系统盘硬件标识后保存到系统凭据存储，不保存密码",
@@ -1451,20 +1571,35 @@ const ENGLISH: &[(&str, &str)] = &[
     ("取消验证", "Cancel"),
     ("选择 JumpServer 授权账号", "Select JumpServer Account"),
     ("本次连接用户名", "Username for this connection"),
-    ("本次连接密码（不保存）", "Password for this connection (not saved)"),
+    (
+        "本次连接密码（不保存）",
+        "Password for this connection (not saved)",
+    ),
     ("通过 JumpServer 连接", "Connect via JumpServer"),
     ("身份验证器", "Authenticator (OTP)"),
     ("短信验证码", "SMS code"),
     ("邮件验证码", "Email code"),
-    ("查看验证器动态口令", "Enter the code from your authenticator app"),
+    (
+        "查看验证器动态口令",
+        "Enter the code from your authenticator app",
+    ),
     (
         "向绑定手机号发送一次性验证码",
         "Send a one-time code to your phone",
     ),
-    ("向绑定邮箱发送一次性验证码", "Send a one-time code to your email"),
+    (
+        "向绑定邮箱发送一次性验证码",
+        "Send a one-time code to your email",
+    ),
     ("配置保存已提交", "Settings save submitted"),
-    ("配置有未保存修改，请先保存配置", "Unsaved changes; please save settings first"),
-    ("已取消 MFA 验证，请重新登录", "MFA cancelled; please sign in again"),
+    (
+        "配置有未保存修改，请先保存配置",
+        "Unsaved changes; please save settings first",
+    ),
+    (
+        "已取消 MFA 验证，请重新登录",
+        "MFA cancelled; please sign in again",
+    ),
 ];
 
 #[cfg(test)]
@@ -1478,7 +1613,10 @@ mod tests {
         assert_eq!(tr("重新连接"), "重新连接");
         set_language(Language::En);
         assert_eq!(tr("重新连接"), "Reconnect");
-        assert_eq!(tr("启用命令行（CLI）"), "Enable command-line interface (CLI)");
+        assert_eq!(
+            tr("启用命令行（CLI）"),
+            "Enable command-line interface (CLI)"
+        );
         assert_eq!(tr("尚未收录的文字"), "尚未收录的文字");
         set_language(Language::Zh);
     }

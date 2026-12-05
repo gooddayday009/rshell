@@ -319,10 +319,7 @@ impl Browser {
                 ui.text_edit_singleline(name);
                 let valid = transfer::safe_name(name).is_ok();
                 if !valid {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        tr("请输入有效的单个文件名"),
-                    );
+                    ui.colored_label(ui.visuals().error_fg_color, tr("请输入有效的单个文件名"));
                 }
                 valid
             } else {
@@ -1111,12 +1108,14 @@ impl Browser {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         let (direction, tooltip) = match &task.request {
-                                            Request::Upload { local, remote } => {
-                                                (tr("上传"), format!("{} → {remote}", local.display()))
-                                            }
-                                            Request::Download { local, remote } => {
-                                                (tr("下载"), format!("{remote} → {}", local.display()))
-                                            }
+                                            Request::Upload { local, remote } => (
+                                                tr("上传"),
+                                                format!("{} → {remote}", local.display()),
+                                            ),
+                                            Request::Download { local, remote } => (
+                                                tr("下载"),
+                                                format!("{remote} → {}", local.display()),
+                                            ),
                                             _ => unreachable!(),
                                         };
                                         egui::Frame::new()
@@ -1162,7 +1161,9 @@ impl Browser {
                                         if task.job.is_none()
                                             && ui
                                                 .small_button(tr("移除"))
-                                                .on_hover_text(tr("移除队列记录；保留未完成的临时文件"))
+                                                .on_hover_text(tr(
+                                                    "移除队列记录；保留未完成的临时文件",
+                                                ))
                                                 .clicked()
                                         {
                                             remove = Some(index);
