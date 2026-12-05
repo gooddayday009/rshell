@@ -3,6 +3,13 @@ use rshell_core::user_keys::{self, KeyInfo};
 
 type KeyResult = Result<Vec<KeyInfo>, String>;
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum CreateKeyMode {
+    #[default]
+    Generate,
+    Import,
+}
+
 #[derive(Default)]
 pub(super) struct KeyManager {
     pub open: bool,
@@ -17,7 +24,11 @@ pub(super) struct KeyManager {
     rsa: bool,
     bits: usize,
     password: Zeroizing<String>,
+    export_password: Zeroizing<String>,
     pub(super) notice: String,
+    create_open: bool,
+    create_mode: CreateKeyMode,
+    export_private: bool,
     delete: bool,
     properties: bool,
 }
@@ -63,6 +74,8 @@ impl App {
                             {
                                 self.keys.selected = None;
                                 self.keys.properties = false;
+                                self.keys.export_private = false;
+                                self.keys.export_password.zeroize();
                                 self.keys.delete = false;
                             }
                             self.keys.items = items;
@@ -120,85 +133,222 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("用户密钥管理器").open(&mut open)
-                .collapsible(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .frame(egui::Frame::window(&ctx.style_of(if self.config.light_theme { egui::Theme::Light } else { egui::Theme::Dark })).inner_margin(16.0))
-                .default_size([760.0, 560.0])
-                .min_width(500.0)
-                .max_width((ctx.content_rect().width() - 40.0).max(500.0))
-                .max_height((ctx.content_rect().height() - 40.0).max(400.0))
-                .vscroll(true).show(ctx, |ui| {
-            settings_view::dialog_style(ui, self.config.ui_font_size);
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("已保存的用户密钥");
-                ui.weak(format!("{} 条记录", self.keys.items.len()));
-            });
-            ui.weak("私钥由当前系统用户加密保护，名称同时用作公钥注释");
-            ui.add_space(8.0);
-            let width = ui.available_width();
-            egui_extras::TableBuilder::new(ui)
-                .id_salt("user_key_list")
-                .striped(true)
-                .sense(egui::Sense::click())
-                .column(egui_extras::Column::initial((width * 0.26).clamp(120.0, 208.0)).clip(true))
-                .column(egui_extras::Column::initial(108.0).clip(true))
-                .column(egui_extras::Column::exact(84.0))
-                .column(egui_extras::Column::remainder().at_least(80.0).clip(true))
-                .min_scrolled_height(0.0)
-                .max_scroll_height(240.0)
-                .header(28.0, |mut row| {
-                    row.col(|ui| { ui.strong("名称 / 注释"); });
-                    row.col(|ui| { ui.strong("类型"); });
-                    row.col(|ui| { ui.strong("长度（位）"); });
-                    row.col(|ui| { ui.strong("SHA-256 指纹"); });
-                })
-                .body(|mut body| {
-                    for item in &self.keys.items {
-                        body.row(30.0, |mut row| {
-                            row.set_selected(self.keys.selected.as_ref() == Some(&item.path));
-                            row.col(|ui| { ui.add(egui::Label::new(&item.name).truncate().selectable(false)); });
-                            row.col(|ui| { ui.add(egui::Label::new(&item.algorithm).selectable(false)); });
-                            row.col(|ui| { ui.add(egui::Label::new(RichText::new(if item.bits == 0 { "—".into() } else { item.bits.to_string() }).monospace()).selectable(false)); });
-                            row.col(|ui| {
-                                ui.add(egui::Label::new(RichText::new(&item.fingerprint).monospace()).truncate().selectable(false))
-                                    .on_hover_text(&item.fingerprint);
-                            });
-                            if row.response().on_hover_text(&item.fingerprint).clicked() {
-                                self.keys.selected = Some(item.path.clone());
-                                self.keys.delete = false;
-                                self.keys.properties = false;
+        egui::Window::new("用户密钥管理器")
+            .open(&mut open)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .frame(
+                egui::Frame::window(&ctx.style_of(if self.config.light_theme {
+                    egui::Theme::Light
+                } else {
+                    egui::Theme::Dark
+                }))
+                .inner_margin(16.0),
+            )
+            .default_size([740.0, 420.0])
+            .min_width(500.0)
+            .max_width((ctx.content_rect().width() - 40.0).max(500.0))
+            .max_height((ctx.content_rect().height() - 40.0).max(360.0))
+            .vscroll(true)
+            .show(ctx, |ui| {
+                settings_view::dialog_style(ui, self.config.ui_font_size);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                let idle = self.keys.task.is_none();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong("已保存的用户密钥");
+                            ui.weak(format!("{} 条记录", self.keys.items.len()));
+                        });
+                        ui.weak("私钥由当前系统用户加密保护，名称同时用作公钥注释");
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(idle, |ui| {
+                            let primary = egui::Button::new(
+                                RichText::new("新建密钥")
+                                    .strong()
+                                    .color(ui.visuals().selection.stroke.color),
+                            )
+                            .fill(ui.visuals().selection.bg_fill);
+                            if ui.add(primary).clicked() {
+                                self.keys.create_open = true;
+                                self.keys.create_mode = CreateKeyMode::Generate;
+                                self.keys.password.zeroize();
+                            }
+                            if ui.button("刷新").clicked() {
+                                self.refresh_user_keys(ctx.clone());
                             }
                         });
-                    }
+                    });
                 });
-            if self.keys.items.is_empty() { ui.weak("暂无用户密钥。可在下方生成或导入"); }
-            let selected = self.keys.items.iter().find(|k| Some(&k.path) == self.keys.selected.as_ref()).cloned();
-            let idle = self.keys.task.is_none();
-            ui.add_enabled_ui(idle, |ui| {
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("刷新").clicked() { self.refresh_user_keys(ctx.clone()); }
-                    if ui.add_enabled(selected.is_some(), egui::Button::new("属性")).clicked() { self.keys.properties = !self.keys.properties; }
-                    if ui.add_enabled(selected.is_some(), egui::Button::new("删除…")).clicked() { self.keys.delete = true; }
-                    if let Some(item) = &selected {
-                        if ui.button("复制公钥").clicked() { ui.ctx().copy_text(item.public_key.clone()); }
-                        if ui.button("导出公钥…").clicked() {
+                ui.add_space(4.0);
+                let width = ui.available_width();
+                egui_extras::TableBuilder::new(ui)
+                    .id_salt("user_key_list")
+                    .striped(true)
+                    .sense(egui::Sense::click())
+                    .column(
+                        egui_extras::Column::initial((width * 0.26).clamp(120.0, 208.0)).clip(true),
+                    )
+                    .column(egui_extras::Column::initial(108.0).clip(true))
+                    .column(egui_extras::Column::exact(84.0))
+                    .column(egui_extras::Column::remainder().at_least(80.0).clip(true))
+                    .min_scrolled_height(0.0)
+                    .max_scroll_height(260.0)
+                    .header(28.0, |mut row| {
+                        row.col(|ui| {
+                            ui.strong("名称 / 注释");
+                        });
+                        row.col(|ui| {
+                            ui.strong("类型");
+                        });
+                        row.col(|ui| {
+                            ui.strong("长度（位）");
+                        });
+                        row.col(|ui| {
+                            ui.strong("SHA-256 指纹");
+                        });
+                    })
+                    .body(|mut body| {
+                        for item in &self.keys.items {
+                            body.row(30.0, |mut row| {
+                                row.set_selected(self.keys.selected.as_ref() == Some(&item.path));
+                                row.col(|ui| {
+                                    ui.add(
+                                        egui::Label::new(&item.name).truncate().selectable(false),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.add(egui::Label::new(&item.algorithm).selectable(false));
+                                });
+                                row.col(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(if item.bits == 0 {
+                                                "—".into()
+                                            } else {
+                                                item.bits.to_string()
+                                            })
+                                            .monospace(),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&item.fingerprint).monospace(),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    )
+                                    .on_hover_text(&item.fingerprint);
+                                });
+                                if row.response().on_hover_text(&item.fingerprint).clicked() {
+                                    self.keys.selected = Some(item.path.clone());
+                                    self.keys.delete = false;
+                                    self.keys.export_private = false;
+                                    self.keys.export_password.zeroize();
+                                    self.keys.properties = false;
+                                }
+                            });
+                        }
+                    });
+                if self.keys.items.is_empty() {
+                    ui.weak("暂无用户密钥。点击右上角“新建密钥”生成或导入");
+                }
+                let selected = self
+                    .keys
+                    .items
+                    .iter()
+                    .find(|k| Some(&k.path) == self.keys.selected.as_ref())
+                    .cloned();
+                ui.add_enabled_ui(idle, |ui| {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        let has_selection = selected.is_some();
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("属性"))
+                            .clicked()
+                        {
+                            self.keys.properties = !self.keys.properties;
+                        }
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("复制公钥"))
+                            .clicked()
+                            && let Some(item) = &selected
+                        {
+                            ui.ctx().copy_text(item.public_key.clone());
+                            self.keys.notice = "已复制公钥到剪贴板".into();
+                        }
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("导出公钥…"))
+                            .clicked()
+                            && let Some(item) = &selected
+                        {
                             let public = item.public_key.clone();
                             self.key_task(ctx.clone(), move |_| {
-                                if let Some(path) = rfd::FileDialog::new().set_file_name("id_rshell.pub").save_file() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name("id_rshell.pub")
+                                    .save_file()
+                                {
                                     use std::io::Write;
-                                    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+                                    let mut file = std::fs::OpenOptions::new()
+                                        .write(true)
+                                        .create_new(true)
+                                        .open(path)?;
                                     writeln!(file, "{public}")?;
                                 }
                                 Ok(())
                             });
                         }
-                    }
-                });
-                if let Some(item) = &selected {
-                    if self.keys.properties {
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new("导出私钥…"))
+                            .clicked()
+                        {
+                            self.keys.export_private = true;
+                            self.keys.export_password.zeroize();
+                        }
+                        ui.add_enabled_ui(has_selection, |ui| {
+                            ui.menu_button("用于 SSH 会话…", |ui| {
+                                if let Some(item) = &selected {
+                                    for profile in self
+                                        .config
+                                        .profiles
+                                        .clone()
+                                        .into_iter()
+                                        .filter(|p| p.protocol == Protocol::Ssh)
+                                    {
+                                        if ui.button(&profile.name).clicked() {
+                                            let mut editor = Editor::new(profile);
+                                            editor.profile.auth = AuthMethod::PrivateKey;
+                                            editor.profile.key_path =
+                                                item.path.to_string_lossy().into_owned();
+                                            editor.profile.remember_secret = false;
+                                            self.editor = Some(editor);
+                                            self.keys.open = false;
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.weak("选择后在会话属性中检查并保存；托管密钥无需填写口令。");
+                                }
+                            });
+                        });
+                        let delete_text = if has_selection {
+                            RichText::new("删除…").color(ui.visuals().error_fg_color)
+                        } else {
+                            RichText::new("删除…")
+                        };
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new(delete_text))
+                            .clicked()
+                        {
+                            self.keys.delete = true;
+                        }
+                    });
+                    if let Some(item) = &selected
+                        && self.keys.properties
+                    {
                         ui.group(|ui| {
                             ui.label(format!("名称 / 注释：{}", item.name));
                             ui.monospace(&item.fingerprint);
@@ -206,77 +356,17 @@ impl App {
                             ui.add(egui::Label::new(&item.public_key).wrap());
                         });
                     }
-                    ui.menu_button("用于 SSH 会话…", |ui| {
-                        for profile in self.config.profiles.clone().into_iter().filter(|p| p.protocol == Protocol::Ssh) {
-                            if ui.button(&profile.name).clicked() {
-                                let mut editor = Editor::new(profile);
-                                editor.profile.auth = AuthMethod::PrivateKey;
-                                editor.profile.key_path = item.path.to_string_lossy().into_owned();
-                                editor.profile.remember_secret = false;
-                                self.editor = Some(editor);
-                                self.keys.open = false;
-                                ui.close();
-                            }
-                        }
-                        ui.weak("选择后在会话属性中检查并保存；托管密钥无需填写口令。");
-                    });
+                });
+                if !self.keys.notice.is_empty() {
+                    ui.weak(&self.keys.notice);
                 }
-                ui.add_space(8.0);
-                ui.separator();
-                ui.label("生成或导入密钥");
-                egui::Grid::new("user_key_fields").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                ui.label("名称 / 注释");
-                ui.add(egui::TextEdit::singleline(&mut self.keys.name).desired_width(280.0));
-                ui.end_row();
-                ui.label("生成类型");
-                ui.horizontal(|ui| {
-
-                    ui.selectable_value(&mut self.keys.rsa, false, "Ed25519");
-                    ui.selectable_value(&mut self.keys.rsa, true, "RSA");
-                    if self.keys.rsa {
-                        if self.keys.bits == 0 { self.keys.bits = 3072; }
-                        egui::ComboBox::from_id_salt("rsa_bits").selected_text(format!("{} 位", self.keys.bits)).show_ui(ui, |ui| {
-                            for bits in [2048, 3072, 4096] { ui.selectable_value(&mut self.keys.bits, bits, format!("{bits} 位")); }
-                        });
-                    }
-                    if ui.button("生成").clicked() {
-                        let name = self.keys.name.clone();
-                        let bits = self.keys.rsa.then_some(self.keys.bits);
-                        self.key_task(ctx.clone(), move |dir| { user_keys::save(&dir, &user_keys::generate(&name, bits)?, &name)?; Ok(()) });
-                    }
-                });
-                ui.end_row();
-                ui.label("导入 / 导出口令");
-                ui.add(egui::TextEdit::singleline(&mut *self.keys.password).password(true).desired_width(280.0));
-                ui.end_row();
-                });
-                ui.weak("导入支持 OpenSSH / PEM 私钥；导出为有口令保护的 OpenSSH 私钥，目标须为新文件。");
-                ui.horizontal(|ui| {
-                    if ui.button("导入…").clicked() {
-                        let name = self.keys.name.clone();
-                        let password = std::mem::take(&mut self.keys.password);
-                        self.key_task(ctx.clone(), move |dir| {
-                            if let Some(path) = rfd::FileDialog::new().set_title("导入 SSH 私钥").pick_file() {
-                                let key = user_keys::load(path, if password.is_empty() { None } else { Some(password.as_str()) })?;
-                                user_keys::save(&dir, &key, &name)?;
-                            }
-                            Ok(())
-                        });
-                    }
-                    if ui.add_enabled(selected.is_some() && !self.keys.password.is_empty(), egui::Button::new("导出私钥…")).clicked() {
-                        let source = selected.as_ref().unwrap().path.clone();
-                        let password = std::mem::take(&mut self.keys.password);
-                        self.key_task(ctx.clone(), move |_| {
-                            if let Some(path) = rfd::FileDialog::new().set_file_name("id_rshell").save_file() {
-                                user_keys::export_private(&source, &path, password.as_str())?;
-                            }
-                            Ok(())
-                        });
-                    }
-                });
             });
-            ui.label(&self.keys.notice);
-        });
+        if self.keys.create_open {
+            self.draw_create_key_modal(ctx);
+        }
+        if self.keys.export_private {
+            self.draw_export_private_modal(ctx);
+        }
         if self.keys.delete {
             let selected = self
                 .keys
@@ -318,7 +408,237 @@ impl App {
         }
         self.keys.open &= open;
         if !self.keys.open {
+            self.keys.create_open = false;
+            self.keys.export_private = false;
+            self.keys.delete = false;
             self.keys.password.zeroize();
+            self.keys.export_password.zeroize();
+        }
+    }
+
+    fn draw_create_key_modal(&mut self, ctx: &egui::Context) {
+        let idle = self.keys.task.is_none();
+        let mut close = false;
+        let mut submit_generate = false;
+        let mut submit_import = false;
+        let response = egui::Modal::new(egui::Id::unique("create_user_key")).show(ctx, |ui| {
+            settings_view::dialog_style(ui, self.config.ui_font_size);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            ui.set_width(440.0);
+            ui.heading("新建用户密钥");
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut self.keys.create_mode,
+                    CreateKeyMode::Generate,
+                    "生成新密钥",
+                );
+                ui.selectable_value(
+                    &mut self.keys.create_mode,
+                    CreateKeyMode::Import,
+                    "导入私钥",
+                );
+            });
+            ui.separator();
+            let name_ready = !self.keys.name.trim().is_empty();
+            match self.keys.create_mode {
+                CreateKeyMode::Generate => {
+                    egui::Grid::new("create_key_generate_fields")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("名称 / 注释");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.keys.name)
+                                    .hint_text("例如：work-ed25519")
+                                    .desired_width(290.0),
+                            );
+                            ui.end_row();
+                            ui.label("密钥类型");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.keys.rsa, false, "Ed25519");
+                                ui.selectable_value(&mut self.keys.rsa, true, "RSA");
+                                if self.keys.rsa {
+                                    if self.keys.bits == 0 {
+                                        self.keys.bits = 3072;
+                                    }
+                                    egui::ComboBox::from_id_salt("rsa_bits")
+                                        .selected_text(format!("{} 位", self.keys.bits))
+                                        .show_ui(ui, |ui| {
+                                            for bits in [2048, 3072, 4096] {
+                                                ui.selectable_value(
+                                                    &mut self.keys.bits,
+                                                    bits,
+                                                    format!("{bits} 位"),
+                                                );
+                                            }
+                                        });
+                                }
+                            });
+                            ui.end_row();
+                        });
+                    ui.weak("生成后私钥将由当前系统用户加密保存，名称同时用作公钥注释。");
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = egui::Button::new(
+                            RichText::new("生成")
+                                .strong()
+                                .color(ui.visuals().selection.stroke.color),
+                        )
+                        .fill(ui.visuals().selection.bg_fill);
+                        if ui.add_enabled(idle && name_ready, primary).clicked() {
+                            submit_generate = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                CreateKeyMode::Import => {
+                    egui::Grid::new("create_key_import_fields")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("名称 / 注释");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.keys.name)
+                                    .hint_text("例如：prod-bastion")
+                                    .desired_width(290.0),
+                            );
+                            ui.end_row();
+                            ui.label("私钥口令");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut *self.keys.password)
+                                    .password(true)
+                                    .hint_text("无口令可留空")
+                                    .desired_width(290.0),
+                            );
+                            ui.end_row();
+                        });
+                    ui.weak("支持 OpenSSH / PEM 格式私钥，导入后将由当前系统用户加密保存。");
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = egui::Button::new(
+                            RichText::new("选择文件并导入…")
+                                .strong()
+                                .color(ui.visuals().selection.stroke.color),
+                        )
+                        .fill(ui.visuals().selection.bg_fill);
+                        if ui.add_enabled(idle && name_ready, primary).clicked() {
+                            submit_import = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+            }
+        });
+        if submit_generate {
+            let name = std::mem::take(&mut self.keys.name);
+            let bits = self.keys.rsa.then_some(self.keys.bits);
+            self.keys.create_open = false;
+            self.keys.password.zeroize();
+            self.key_task(ctx.clone(), move |dir| {
+                user_keys::save(&dir, &user_keys::generate(&name, bits)?, &name)?;
+                Ok(())
+            });
+        } else if submit_import {
+            let name = std::mem::take(&mut self.keys.name);
+            let password = std::mem::take(&mut self.keys.password);
+            self.keys.create_open = false;
+            self.key_task(ctx.clone(), move |dir| {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("导入 SSH 私钥")
+                    .pick_file()
+                {
+                    let key = user_keys::load(
+                        path,
+                        if password.is_empty() {
+                            None
+                        } else {
+                            Some(password.as_str())
+                        },
+                    )?;
+                    user_keys::save(&dir, &key, &name)?;
+                }
+                Ok(())
+            });
+        } else if close || response.should_close() {
+            self.keys.create_open = false;
+            self.keys.password.zeroize();
+        }
+    }
+
+    fn draw_export_private_modal(&mut self, ctx: &egui::Context) {
+        let selected = self
+            .keys
+            .items
+            .iter()
+            .find(|item| Some(&item.path) == self.keys.selected.as_ref())
+            .cloned();
+        let Some(item) = selected else {
+            self.keys.export_private = false;
+            self.keys.export_password.zeroize();
+            return;
+        };
+        let idle = self.keys.task.is_none();
+        let mut close = false;
+        let mut submit_export = false;
+        let response = egui::Modal::new(egui::Id::unique("export_private_key")).show(ctx, |ui| {
+            settings_view::dialog_style(ui, self.config.ui_font_size);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            ui.set_width(420.0);
+            ui.heading("导出私钥");
+            ui.label(format!("密钥：{}（{}）", item.name, item.algorithm));
+            egui::Grid::new("export_private_key_fields")
+                .num_columns(2)
+                .spacing([14.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("保护口令");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut *self.keys.export_password)
+                            .password(true)
+                            .hint_text("必填：用于加密导出的私钥")
+                            .desired_width(270.0),
+                    );
+                    ui.end_row();
+                });
+            ui.weak("导出为有口令保护的 OpenSSH 私钥，目标须为不存在的新文件。");
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let primary = egui::Button::new(
+                    RichText::new("选择位置并导出…")
+                        .strong()
+                        .color(ui.visuals().selection.stroke.color),
+                )
+                .fill(ui.visuals().selection.bg_fill);
+                if ui
+                    .add_enabled(idle && !self.keys.export_password.is_empty(), primary)
+                    .clicked()
+                {
+                    submit_export = true;
+                }
+                if ui.button("取消").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if submit_export {
+            let source = item.path;
+            let password = std::mem::take(&mut self.keys.export_password);
+            self.keys.export_private = false;
+            self.key_task(ctx.clone(), move |_| {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("id_rshell")
+                    .save_file()
+                {
+                    user_keys::export_private(&source, &path, password.as_str())?;
+                }
+                Ok(())
+            });
+        } else if close || response.should_close() {
+            self.keys.export_private = false;
+            self.keys.export_password.zeroize();
         }
     }
 
@@ -598,5 +918,51 @@ mod tests {
         assert!(editor.secret.is_empty());
         assert!(editor.loaded_identity.is_none());
         assert!(!editor.profile.remember_secret);
+    }
+
+    #[test]
+    fn new_key_and_export_private_open_dedicated_modals() {
+        let (temp, ctx, mut app) = app(Config::default());
+        let path = temp.path().join("user-keys/test.rkey");
+        app.keys.items = vec![KeyInfo {
+            path: path.clone(),
+            name: "test-key".into(),
+            algorithm: "ssh-ed25519".into(),
+            bits: 256,
+            fingerprint: "SHA256:test".into(),
+            public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test-key".into(),
+        }];
+        app.keys.loaded = true;
+        app.keys.open = true;
+
+        // Main window no longer embeds the flat generate/import form.
+        let output = render(&mut app, &ctx, vec![]);
+        assert!(
+            !output.shapes.iter().any(|shape| {
+                crate::composer_icons::find_text(&shape.shape, "生成或导入密钥").is_some()
+            }),
+            "flat generate/import form should not appear in the main window"
+        );
+
+        // Clicking "新建密钥" opens the create modal and allows toggling Generate/Import.
+        click(&mut app, &ctx, "新建密钥");
+        assert!(app.keys.create_open);
+        assert!(app.keys.create_mode == CreateKeyMode::Generate);
+        click(&mut app, &ctx, "导入私钥");
+        assert!(app.keys.create_mode == CreateKeyMode::Import);
+        app.keys.password = Zeroizing::new("secret-pass".into());
+        click(&mut app, &ctx, "取消");
+        assert!(!app.keys.create_open);
+        assert!(app.keys.password.is_empty());
+
+        // Selecting a key and clicking "导出私钥…" opens the dedicated export modal.
+        click(&mut app, &ctx, "ssh-ed25519");
+        assert_eq!(app.keys.selected, Some(path));
+        click(&mut app, &ctx, "导出私钥…");
+        assert!(app.keys.export_private);
+        app.keys.export_password = Zeroizing::new("export-pass".into());
+        click(&mut app, &ctx, "取消");
+        assert!(!app.keys.export_private);
+        assert!(app.keys.export_password.is_empty());
     }
 }
