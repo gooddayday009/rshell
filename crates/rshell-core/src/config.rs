@@ -350,6 +350,18 @@ pub struct Config {
     pub shortcuts: Shortcuts,
     #[serde(default)]
     pub session_options: SessionOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_layout: Option<WorkspaceLayoutConfig>,
+    #[serde(default)]
+    pub language: Language,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Language {
+    #[default]
+    Zh,
+    En,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -775,6 +787,116 @@ impl ChromeVisibility {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSlotKind {
+    Sessions,
+    Sftp,
+    AiChat,
+    TerminalSlot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockEdgeSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DockNodeConfig {
+    Split {
+        axis: DockSplitAxis,
+        ratio: f32,
+        first: Box<DockNodeConfig>,
+        second: Box<DockNodeConfig>,
+    },
+    Leaf {
+        items: Vec<DockSlotKind>,
+        active: DockSlotKind,
+    },
+}
+
+impl DockNodeConfig {
+    fn sanitized(&self, depth: usize) -> Option<Self> {
+        if depth > 16 {
+            return None;
+        }
+        match self {
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let ratio = if ratio.is_finite() {
+                    ratio.clamp(0.14, 0.86)
+                } else {
+                    0.5
+                };
+                match (first.sanitized(depth + 1), second.sanitized(depth + 1)) {
+                    (Some(a), Some(b)) => Some(Self::Split {
+                        axis: *axis,
+                        ratio,
+                        first: Box::new(a),
+                        second: Box::new(b),
+                    }),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
+            }
+            Self::Leaf { items, active } => {
+                let mut deduped = Vec::new();
+                for item in items {
+                    if !deduped.contains(item) {
+                        deduped.push(*item);
+                    }
+                }
+                if deduped.is_empty() {
+                    return None;
+                }
+                let active = if deduped.contains(active) {
+                    *active
+                } else {
+                    deduped[0]
+                };
+                Some(Self::Leaf {
+                    items: deduped,
+                    active,
+                })
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceLayoutConfig {
+    pub root: Option<DockNodeConfig>,
+    pub collapsed: Vec<(DockSlotKind, DockEdgeSide)>,
+}
+
+impl WorkspaceLayoutConfig {
+    pub fn sanitized(&self) -> Self {
+        let root = self.root.as_ref().and_then(|node| node.sanitized(0));
+        let mut collapsed = Vec::new();
+        for (slot, side) in &self.collapsed {
+            if *slot != DockSlotKind::TerminalSlot && !collapsed.iter().any(|(s, _)| s == slot) {
+                collapsed.push((*slot, *side));
+            }
+        }
+        Self { root, collapsed }
+    }
+}
+
 fn default_ui_font_size() -> f32 {
     13.0
 }
@@ -813,6 +935,8 @@ impl Default for Config {
             shortcut_profiles: vec![],
             shortcuts: Shortcuts::default(),
             session_options: SessionOptions::default(),
+            workspace_layout: None,
+            language: Language::default(),
         }
     }
 }
@@ -1383,5 +1507,78 @@ mod serial_tests {
         p.serial.stop_bits = 1;
         p.remember_secret = true;
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn workspace_layout_defaults_for_old_config_and_sanitizes() {
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value.as_object_mut().unwrap().remove("workspace_layout");
+        let restored: Config = serde_json::from_value(value).unwrap();
+        assert!(restored.workspace_layout.is_none());
+
+        let dirty = WorkspaceLayoutConfig {
+            root: Some(DockNodeConfig::Split {
+                axis: DockSplitAxis::Horizontal,
+                ratio: 99.0,
+                first: Box::new(DockNodeConfig::Leaf {
+                    items: vec![DockSlotKind::Sessions, DockSlotKind::Sessions],
+                    active: DockSlotKind::AiChat,
+                }),
+                second: Box::new(DockNodeConfig::Split {
+                    axis: DockSplitAxis::Vertical,
+                    ratio: f32::NAN,
+                    first: Box::new(DockNodeConfig::Leaf {
+                        items: vec![],
+                        active: DockSlotKind::Sftp,
+                    }),
+                    second: Box::new(DockNodeConfig::Leaf {
+                        items: vec![DockSlotKind::TerminalSlot],
+                        active: DockSlotKind::TerminalSlot,
+                    }),
+                }),
+            }),
+            collapsed: vec![
+                (DockSlotKind::AiChat, DockEdgeSide::Right),
+                (DockSlotKind::AiChat, DockEdgeSide::Left),
+                (DockSlotKind::TerminalSlot, DockEdgeSide::Left),
+            ],
+        };
+        let clean = dirty.sanitized();
+        let DockNodeConfig::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } = clean.root.as_ref().unwrap()
+        else {
+            panic!("expected split root");
+        };
+        assert_eq!(*axis, DockSplitAxis::Horizontal);
+        assert_eq!(*ratio, 0.86);
+        assert_eq!(
+            **first,
+            DockNodeConfig::Leaf {
+                items: vec![DockSlotKind::Sessions],
+                active: DockSlotKind::Sessions,
+            }
+        );
+        assert_eq!(
+            **second,
+            DockNodeConfig::Leaf {
+                items: vec![DockSlotKind::TerminalSlot],
+                active: DockSlotKind::TerminalSlot,
+            }
+        );
+        assert_eq!(clean.collapsed, vec![(DockSlotKind::AiChat, DockEdgeSide::Right)]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let cfg = Config {
+            workspace_layout: Some(clean.clone()),
+            ..Default::default()
+        };
+        cfg.save(&path).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.workspace_layout, Some(clean));
     }
 }

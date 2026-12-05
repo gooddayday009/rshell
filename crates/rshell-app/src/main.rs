@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod brand;
 mod composer_icons;
+mod dock_layout;
+mod i18n;
 mod terminal_appearance;
 mod terminal_view;
 mod tunnel_view;
@@ -76,6 +79,7 @@ fn run() -> Result<()> {
         .context("RShell 已在运行，或无法锁定配置目录")?;
     let path = dir.join("config.json");
     let config = Config::load(&path)?;
+    i18n::set_language(config.language);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -95,7 +99,8 @@ fn run() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("RShell · Rust SSH Client")
             .with_inner_size(initial_size)
-            .with_decorations(!full_hd_capture)
+            .with_decorations(false)
+            .with_icon(brand::window_icon())
             .with_min_inner_size([800.0, 520.0]),
         ..Default::default()
     };

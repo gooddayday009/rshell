@@ -51,7 +51,15 @@ fn read_managed_raw(bytes: &[u8]) -> Result<(Uuid, String, PrivateKey)> {
         bail!("密钥文件损坏");
     }
     let id = Uuid::from_slice(&rest[..16])?;
-    let plain = crate::credentials::crypt(id, &rest[16..], false)?;
+    let stored = &rest[16..];
+    #[cfg(windows)]
+    let plain = if stored.starts_with(crate::credentials::windows_password_encryption::MAGIC) {
+        crate::credentials::windows_password_encryption::open(id.as_bytes(), stored)?
+    } else {
+        crate::credentials::crypt(id, stored, false)?
+    };
+    #[cfg(not(windows))]
+    let plain = crate::credentials::crypt(id, stored, false)?;
     if v2 {
         if plain.len() < 2 {
             bail!("密钥文件损坏");
@@ -80,6 +88,10 @@ fn encode_managed_v2(id: Uuid, name: &str, key: &PrivateKey) -> Result<Vec<u8>> 
     payload.extend_from_slice(&name_len.to_be_bytes());
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(plain_pem.as_bytes());
+    #[cfg(windows)]
+    let encrypted =
+        crate::credentials::windows_password_encryption::seal(id.as_bytes(), &payload)?;
+    #[cfg(not(windows))]
     let encrypted = crate::credentials::crypt(id, &payload, true)?;
     let mut out = Vec::with_capacity(MAGIC_V2.len() + 16 + encrypted.len());
     out.extend_from_slice(MAGIC_V2);
@@ -313,6 +325,21 @@ mod tests {
         let dir = tempfile::tempdir_in(root).unwrap();
         let key = generate("protected-key", None).unwrap();
         let path = save_with_password(dir.path(), &key, "protected-key", Some("pass-1")).unwrap();
+        #[cfg(windows)]
+        {
+            let raw = fs::read(&path).unwrap();
+            assert!(raw.starts_with(MAGIC_V2));
+            assert!(
+                raw[MAGIC_V2.len() + 16..]
+                    .starts_with(crate::credentials::windows_password_encryption::MAGIC)
+            );
+            let mut tampered_id = raw.clone();
+            tampered_id[MAGIC_V2.len()] ^= 1;
+            let tampered_path = dir.path().join("tampered-id.rkey");
+            fs::write(&tampered_path, &tampered_id).unwrap();
+            assert!(load(&tampered_path, Some("pass-1")).is_err());
+            let _ = fs::remove_file(&tampered_path);
+        }
 
         let items = list(dir.path()).unwrap();
         assert_eq!(items.len(), 1);
@@ -351,11 +378,52 @@ mod tests {
         assert_eq!(load(&path, None).unwrap().public_key(), key.public_key());
 
         change_password(&path, None, Some("pass-3")).unwrap();
+        #[cfg(windows)]
+        {
+            let raw = fs::read(&path).unwrap();
+            assert!(
+                raw[MAGIC_V2.len() + 16..]
+                    .starts_with(crate::credentials::windows_password_encryption::MAGIC)
+            );
+        }
         assert!(list(dir.path()).unwrap()[0].encrypted);
         assert!(load(&path, None).is_err());
         assert_eq!(
             load(&path, Some("pass-3")).unwrap().public_key(),
             key.public_key()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_legacy_dpapi_managed_key() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/key-tests");
+        fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let plain_key = generate("legacy-key", None).unwrap();
+        let key = plain_key
+            .clone()
+            .encrypt(&mut rand::rng(), "legacy-pass")
+            .unwrap();
+        let id = Uuid::new_v4();
+        let pem = key.to_openssh(ssh_key::LineEnding::LF).unwrap();
+        let name = b"legacy-key";
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        payload.extend_from_slice(name);
+        payload.extend_from_slice(pem.as_bytes());
+        let legacy_encrypted = crate::credentials::crypt(id, &payload, true).unwrap();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(MAGIC_V2);
+        raw.extend_from_slice(id.as_bytes());
+        raw.extend_from_slice(&legacy_encrypted);
+        let path = dir.path().join(format!("{id}.rkey"));
+        fs::write(&path, &raw).unwrap();
+
+        assert_eq!(
+            load(&path, Some("legacy-pass")).unwrap().public_key(),
+            plain_key.public_key()
+        );
+        assert!(list(dir.path()).unwrap()[0].encrypted);
     }
 }

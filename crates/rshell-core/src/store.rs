@@ -18,6 +18,8 @@ pub enum Action {
     },
     ScrollbackLines(usize),
     ChromeVisibility(crate::config::ChromeVisibility),
+    WorkspaceLayout(Option<crate::config::WorkspaceLayoutConfig>),
+    Language(crate::config::Language),
     SaveJumpServer(crate::jumpserver::Saved),
     ReadJumpServerToken(Uuid),
     JumpServerPassword {
@@ -534,6 +536,10 @@ impl<C: Credentials> State<C> {
                 candidate.scrollback_lines = lines;
             }
             Action::ChromeVisibility(chrome) => candidate.chrome = chrome,
+            Action::Language(language) => candidate.language = language,
+            Action::WorkspaceLayout(layout) => {
+                candidate.workspace_layout = layout.map(|layout| layout.sanitized());
+            }
             Action::CliEnabled(enabled) => candidate.cli_enabled = enabled,
             Action::Preferences {
                 font_size,

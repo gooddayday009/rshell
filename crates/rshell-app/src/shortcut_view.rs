@@ -1,4 +1,5 @@
 use super::{Action, App, Pending, Profile, Protocol, egui, settings_view};
+use crate::i18n::tr;
 
 impl App {
     pub(super) fn pinned_sessions(&self) -> impl Iterator<Item = &Profile> {
@@ -92,34 +93,104 @@ impl App {
         let response = egui::Modal::new(egui::Id::unique("shortcut_manager")).show(ctx, |ui| {
             settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.set_width((viewport.width() - 36.0).clamp(224.0, 560.0));
-            ui.horizontal_wrapped(|ui| {
-                ui.heading("管理快捷栏");
-                let available = self.has_unpinned_sessions();
-                ui.add_enabled_ui(available, |ui| {
-                    ui.menu_button("添加会话", |ui| self.shortcut_picker(ui))
-                })
-                .inner
-                .response
-                .on_disabled_hover_text("没有可添加的已保存会话");
+            let surface = crate::ui_appearance::modern_surface(&self.config, ui.visuals().dark_mode);
+            let count = self.config.shortcut_profiles.len();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.heading(tr("管理快捷栏"));
+                    ui.weak(if count == 0 {
+                        "点击「添加会话」把常用服务器固定到快捷栏".to_owned()
+                    } else {
+                        format!("已固定 {count} 个会话 · 选中后可调整顺序")
+                    });
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let available = self.has_unpinned_sessions();
+                    ui.add_enabled_ui(available, |ui| {
+                        ui.menu_button("＋ 添加会话", |ui| self.shortcut_picker(ui))
+                    })
+                    .inner
+                    .response
+                    .on_disabled_hover_text("没有可添加的已保存会话");
+                });
             });
+            ui.add_space(4.0);
             ui.separator();
+            ui.add_space(4.0);
             let shortcuts: Vec<_> = self.pinned_sessions().collect();
             let mut selection = self.shortcut_selection;
             egui::ScrollArea::vertical()
-                .max_height((viewport.height() - 190.0).clamp(52.0, 320.0))
+                .max_height((viewport.height() - 210.0).clamp(52.0, 340.0))
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     if shortcuts.is_empty() {
-                        ui.weak("快捷栏为空");
+                        ui.add_space(18.0);
+                        ui.vertical_centered(|ui| ui.weak("快捷栏为空"));
+                        ui.add_space(18.0);
                     }
-                    for profile in &shortcuts {
+                    for (position, profile) in shortcuts.iter().enumerate() {
                         let endpoint = profile.endpoint();
-                        let label = format!("{}  ·  {endpoint}", profile.name);
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 26.0],
-                                egui::Button::selectable(selection == Some(profile.id), &label)
-                                    .truncate(),
-                            )
+                        let selected = selection == Some(profile.id);
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 46.0),
+                            egui::Sense::click(),
+                        );
+                        let fill = if selected {
+                            surface.pill_active_bg
+                        } else if response.hovered() {
+                            surface.pill_bg
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        ui.painter()
+                            .rect_filled(rect, egui::CornerRadius::same(8), fill);
+                        if selected {
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(
+                                    rect.left_top() + egui::vec2(0.0, 8.0),
+                                    egui::vec2(3.0, rect.height() - 16.0),
+                                ),
+                                egui::CornerRadius::same(2),
+                                surface.accent,
+                            );
+                        }
+                        // 序号
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 20.0, rect.center().y),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{}", position + 1),
+                            egui::FontId::proportional(12.0),
+                            ui.visuals().weak_text_color(),
+                        );
+                        let text_left = rect.left() + 40.0;
+                        let text_width = (rect.right() - text_left - 10.0).max(20.0);
+                        for (line, (text, size, color)) in [
+                            (
+                                profile.name.as_str(),
+                                14.0,
+                                ui.visuals().strong_text_color(),
+                            ),
+                            (endpoint.as_str(), 11.5, ui.visuals().weak_text_color()),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let mut job = egui::text::LayoutJob::simple_singleline(
+                                text.to_owned(),
+                                egui::FontId::proportional(size),
+                                color,
+                            );
+                            job.wrap.max_width = text_width;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            job.wrap.overflow_character = Some('…');
+                            let galley = ui.painter().layout_job(job);
+                            let y = rect.top() + if line == 0 { 7.0 } else { 26.0 };
+                            ui.painter().galley(egui::pos2(text_left, y), galley, color);
+                        }
+                        if response
                             .on_hover_text(format!(
                                 "{}\n{}\n{}",
                                 profile.name,
@@ -143,10 +214,13 @@ impl App {
                 .map(|profile| profile.id);
             self.shortcut_selection = selection.filter(|_| index.is_some());
 
+            ui.add_space(4.0);
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 let selected = self.shortcut_selection;
-                for (label, target, before) in [("上移", previous, true), ("下移", next, false)]
+                for (label, target, before) in [("↑ 上移", previous, true), ("↓ 下移", next, false)]
                 {
                     if ui
                         .add_enabled(target.is_some(), egui::Button::new(label))
@@ -157,20 +231,36 @@ impl App {
                     }
                 }
                 if ui
-                    .add_enabled(selected.is_some(), egui::Button::new("查看信息"))
+                    .add_enabled(selected.is_some(), egui::Button::new(tr("查看信息")))
                     .clicked()
                 {
                     self.shortcut_info = selected;
                 }
                 if ui
-                    .add_enabled(selected.is_some(), egui::Button::new("移除"))
-                    .on_hover_text("从快捷栏移除")
+                    .add_enabled(
+                        selected.is_some(),
+                        egui::Button::new(
+                            egui::RichText::new("移除")
+                                .color(egui::Color32::from_rgb(220, 90, 90)),
+                        ),
+                    )
+                    .on_hover_text(tr("从快捷栏移除"))
                     .clicked()
                     && let Some(id) = selected
                 {
                     self.submit(Action::SetShortcut { id, enabled: false }, Pending::Update);
                 }
-                ui.button("完成").clicked()
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("完成").color(egui::Color32::WHITE),
+                        )
+                        .fill(surface.accent)
+                        .min_size(egui::vec2(72.0, 0.0)),
+                    )
+                    .clicked()
+                })
+                .inner
             })
             .inner
         });

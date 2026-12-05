@@ -18,6 +18,11 @@ pub fn read(id: Uuid) -> Result<Option<Zeroizing<String>>> {
     read_target(target(id))
 }
 
+struct DecodedCredential {
+    value: Zeroizing<String>,
+    encrypted: bool,
+}
+
 fn read_target(target: String) -> Result<Option<Zeroizing<String>>> {
     let name: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let mut credential = std::ptr::null_mut();
@@ -28,7 +33,7 @@ fn read_target(target: String) -> Result<Option<Zeroizing<String>>> {
         }
         return Err(error).context("读取 JumpServer Windows 凭据失败");
     }
-    unsafe {
+    let decoded = unsafe {
         let c = &*credential;
         let bytes = if c.CredentialBlobSize > 0 && !c.CredentialBlob.is_null() {
             std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
@@ -39,15 +44,16 @@ fn read_target(target: String) -> Result<Option<Zeroizing<String>>> {
         bytes.fill(0);
         CredFree(credential.cast());
         value
+    }?;
+    if !decoded.encrypted && !decoded.value.is_empty() && decoded.value.len() <= BLOB_LIMIT {
+        // Automatically migrate legacy plaintext credentials to ML-KEM-1024 + system disk + DPAPI.
+        let _ = write_target(target, &decoded.value);
     }
+    Ok(Some(decoded.value))
 }
 
-fn read_blob(
-    identity: &[u8],
-    blob: &[u8],
-    credential: &CREDENTIALW,
-) -> Result<Option<Zeroizing<String>>> {
-    let plaintext = if blob.starts_with(encryption::MAGIC) {
+fn read_blob(identity: &[u8], blob: &[u8], credential: &CREDENTIALW) -> Result<DecodedCredential> {
+    let (plaintext, encrypted) = if blob.starts_with(encryption::MAGIC) {
         let count = credential.AttributeCount as usize;
         ensure!(count <= MAX_CHUNKS, "JumpServer 凭据分段数量无效");
         let mut envelope = blob.to_vec();
@@ -76,37 +82,41 @@ fn read_blob(
                 envelope.extend_from_slice(chunk.context("JumpServer 凭据分段缺失")?);
             }
         }
-        encryption::open(identity, &envelope)?
+        (encryption::open(identity, &envelope)?, true)
     } else {
         ensure!(credential.AttributeCount == 0, "JumpServer 凭据格式无效");
-        Zeroizing::new(blob.to_vec())
+        (Zeroizing::new(blob.to_vec()), false)
     };
-    Ok(Some(Zeroizing::new(
+    let value = Zeroizing::new(
         std::str::from_utf8(&plaintext)
             .context("JumpServer 凭据格式无效")?
             .to_owned(),
-    )))
+    );
+    Ok(DecodedCredential { value, encrypted })
 }
 
 pub fn write(id: Uuid, token: &str) -> Result<()> {
     write_target(target(id), token)
 }
 
-fn write_target(target: String, token: &str) -> Result<()> {
+fn seal_credential_parts(
+    identity: &[u8],
+    token: &str,
+) -> Result<(Vec<u8>, Vec<(Vec<u16>, Vec<u8>)>)> {
     ensure!(
         !token.is_empty() && token.len() <= BLOB_LIMIT,
         "JumpServer 凭据超过 Windows 凭据容量限制"
     );
-    let mut bytes = encryption::seal(target.as_bytes(), token.as_bytes())?;
+    let bytes = encryption::seal(identity, token.as_bytes())?;
     let blob_len = bytes.len().min(BLOB_LIMIT);
-    let (blob, overflow) = bytes.split_at_mut(blob_len);
+    let (blob, overflow) = bytes.split_at(blob_len);
     ensure!(
         overflow.len() <= MAX_CHUNKS * CHUNK_SIZE,
         "JumpServer 加密凭据超过存储容量"
     );
     // Keep the original plaintext capacity by storing overflow in the same
     // Windows credential. A single CredWriteW replaces the blob and attributes.
-    let mut chunks: Vec<_> = overflow
+    let chunks = overflow
         .chunks(CHUNK_SIZE)
         .enumerate()
         .map(|(index, chunk)| {
@@ -120,6 +130,11 @@ fn write_target(target: String, token: &str) -> Result<()> {
             (keyword, value)
         })
         .collect();
+    Ok((blob.to_vec(), chunks))
+}
+
+fn write_target(target: String, token: &str) -> Result<()> {
+    let (mut blob, mut chunks) = seal_credential_parts(target.as_bytes(), token)?;
     let mut attributes: Vec<_> = chunks
         .iter_mut()
         .map(|(keyword, value)| CREDENTIAL_ATTRIBUTEW {
@@ -209,13 +224,75 @@ mod tests {
 
     #[test]
     fn reads_legacy_jumpserver_credential() {
-        let value = read_blob(
+        let decoded = read_blob(
             b"test identity",
             b"legacy password",
             &CREDENTIALW::default(),
         )
-        .unwrap()
         .unwrap();
-        assert_eq!(value.as_str(), "legacy password");
+        assert!(!decoded.encrypted);
+        assert_eq!(decoded.value.as_str(), "legacy password");
+    }
+
+    #[test]
+    fn jumpserver_password_uses_pq_and_disk_bound_encryption() {
+        let id = Uuid::new_v4();
+        let identity = password_target(id);
+        let secret = "jumpserver-synthetic-password";
+        let (mut blob, chunks) = seal_credential_parts(identity.as_bytes(), secret).unwrap();
+        assert!(blob.starts_with(encryption::MAGIC));
+        assert!(!blob.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        assert!(chunks.is_empty());
+
+        let credential = CREDENTIALW {
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            ..Default::default()
+        };
+        let decoded = read_blob(identity.as_bytes(), &blob, &credential).unwrap();
+        assert!(decoded.encrypted);
+        assert_eq!(decoded.value.as_str(), secret);
+
+        // Wrong target identity (e.g. token target or another profile ID) must fail to decrypt.
+        assert!(read_blob(target(id).as_bytes(), &blob, &credential).is_err());
+        assert!(
+            read_blob(
+                password_target(Uuid::new_v4()).as_bytes(),
+                &blob,
+                &credential
+            )
+            .is_err()
+        );
+
+        // Tampering must fail AEAD verification.
+        *blob.last_mut().unwrap() ^= 1;
+        assert!(read_blob(identity.as_bytes(), &blob, &credential).is_err());
+
+        // Long password spanning overflow attributes must roundtrip via PQ encryption.
+        let long_secret = "p".repeat(BLOB_LIMIT);
+        let (mut long_blob, mut long_chunks) =
+            seal_credential_parts(identity.as_bytes(), &long_secret).unwrap();
+        assert!(long_blob.starts_with(encryption::MAGIC));
+        assert!(!long_chunks.is_empty());
+        let mut attrs: Vec<_> = long_chunks
+            .iter_mut()
+            .map(|(keyword, value)| CREDENTIAL_ATTRIBUTEW {
+                Keyword: keyword.as_mut_ptr(),
+                Value: value.as_mut_ptr(),
+                ValueSize: value.len() as u32,
+                Flags: 0,
+            })
+            .collect();
+        let long_credential = CREDENTIALW {
+            CredentialBlobSize: long_blob.len() as u32,
+            CredentialBlob: long_blob.as_mut_ptr(),
+            AttributeCount: attrs.len() as u32,
+            Attributes: attrs.as_mut_ptr(),
+            ..Default::default()
+        };
+        let decoded_long =
+            read_blob(identity.as_bytes(), &long_blob, &long_credential).unwrap();
+        assert!(decoded_long.encrypted);
+        assert_eq!(decoded_long.value.as_str(), long_secret);
     }
 }

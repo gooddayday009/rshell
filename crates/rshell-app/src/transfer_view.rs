@@ -1,4 +1,5 @@
 use crate::composer_icons::{self, Icon};
+use crate::i18n::tr;
 use eframe::egui;
 use rshell_core::{
     connection::Connection,
@@ -675,22 +676,66 @@ impl Browser {
         if !self.open {
             return;
         }
+        let mut open = self.open;
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of(("sftp-native", id)),
+            egui::ViewportBuilder::default()
+                .with_title(format!("SFTP · {title}"))
+                .with_inner_size([1000.0, 630.0])
+                .with_min_inner_size([580.0, 480.0])
+                .with_resizable(true),
+            |ui, class| {
+                if ui.input(|i| i.viewport().close_requested()) {
+                    open = false;
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+                if class == egui::ViewportClass::EmbeddedWindow {
+                    self.show_embedded(ui, runtime, connection, title);
+                } else {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| self.show_embedded(ui, runtime, connection, title));
+                }
+            },
+        );
+        self.open = open;
+        if !open {
+            self.action = None;
+        }
+    }
+
+    pub fn show_embedded(
+        &mut self,
+        ui: &mut egui::Ui,
+        runtime: &tokio::runtime::Handle,
+        connection: Option<&Connection>,
+        title: &str,
+    ) {
+        self.poll(runtime, connection);
+        if self.tasks.iter().any(|t| t.job.is_some())
+            || self.listing.is_some()
+            || self.local_listing.is_some()
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if !self.initialized {
             self.initialized = true;
             self.list_local(runtime, PathBuf::new());
             self.list_remote(runtime, connection, self.path.clone());
         }
-        let mut open = self.open;
         let mut remote_nav = None;
         let mut local_nav = None;
         let mut enqueue = vec![];
         let mut requested_action = None;
         let can_manage = self.mutation.is_none();
-        let mut content = |ui: &mut egui::Ui| {
-            ui.weak("双击打开文件夹 · 右键重命名 / 删除 · 拖到另一栏传输");
+        {
+            ui.weak(tr("双击打开文件夹 · 右键传输 / 重命名 / 删除 · 拖到另一栏传输"));
             let available = ui.available_size();
-            let height = available.y.max(420.0);
-            let top_height = (height * self.queue_split).clamp(230.0, height - 150.0);
+            let height = available.y.max(220.0);
+            let min_top = 110.0_f32.min(height * 0.55);
+            let max_top = (height - 80.0).max(min_top);
+            let top_height = (height * self.queue_split).clamp(min_top, max_top);
             let (area, _) =
                 ui.allocate_exact_size(egui::vec2(available.x, top_height), egui::Sense::hover());
             let split_x = area.left() + area.width() * self.column_split;
@@ -714,9 +759,9 @@ impl Browser {
                     |ui| {
                         ui.set_clip_rect(pane.intersect(ui.clip_rect()));
                         ui.strong(if remote {
-                            "远程主机"
+                            tr("远程主机")
                         } else {
-                            "本地电脑"
+                            tr("本地电脑")
                         });
                         let path = if remote {
                             &mut self.path
@@ -728,8 +773,8 @@ impl Browser {
                         let mut refresh =
                             edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         ui.horizontal_wrapped(|ui| {
-                            refresh |= ui.button("打开 / 刷新").clicked();
-                            if ui.button("上级目录").clicked() {
+                            refresh |= ui.button(tr("打开 / 刷新")).clicked();
+                            if ui.button(tr("上级目录")).clicked() {
                                 if remote {
                                     remote_nav = Some(format!(
                                         "{}/..",
@@ -739,7 +784,7 @@ impl Browser {
                                     local_nav = Some(parent.to_path_buf());
                                 }
                             }
-                            if !remote && ui.button("桌面").clicked() {
+                            if !remote && ui.button(tr("桌面")).clicked() {
                                 local_nav = Some(PathBuf::new());
                             }
                             let selected = if remote {
@@ -750,7 +795,7 @@ impl Browser {
                             if ui
                                 .add_enabled(
                                     selected.is_some(),
-                                    egui::Button::new(if remote { "下载" } else { "上传" }),
+                                    egui::Button::new(if remote { tr("下载") } else { tr("上传") }),
                                 )
                                 .clicked()
                             {
@@ -790,14 +835,14 @@ impl Browser {
                             let changed = ui
                                 .add(
                                     egui::TextEdit::singleline(&mut self.name_filters[index])
-                                        .hint_text("查找当前目录文件名…")
+                                        .hint_text(tr("查找当前目录文件名…"))
                                         .desired_width((ui.available_width() - 48.0).max(60.0)),
                                 )
                                 .changed();
                             let clear = ui
                                 .add_enabled(
                                     !self.name_filters[index].is_empty(),
-                                    egui::Button::new("清除"),
+                                    egui::Button::new(tr("清除")),
                                 )
                                 .clicked();
                             if clear {
@@ -828,11 +873,11 @@ impl Browser {
                                 ui.set_min_height(browser_height);
                                 ui.set_min_width((ui.available_width() - 2.0).max(0.0));
                                 ui.horizontal(|ui| {
-                                    ui.weak("名称");
+                                    ui.weak(tr("名称"));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            ui.weak("大小 / 类型");
+                                            ui.weak(tr("大小 / 类型"));
                                         },
                                     );
                                 });
@@ -862,8 +907,23 @@ impl Browser {
                                                     .into_owned()
                                             };
                                             response.context_menu(|ui| {
+                                                let transfer_label = if remote {
+                                                    tr("传输（下载）")
+                                                } else {
+                                                    tr("传输（上传）")
+                                                };
+                                                if ui.button(transfer_label).clicked() {
+                                                    *selected = Some(i);
+                                                    enqueue.push(DragEntry {
+                                                        remote,
+                                                        name: entry.name.clone(),
+                                                        path: path.clone(),
+                                                    });
+                                                    ui.close();
+                                                }
+                                                ui.separator();
                                                 for (label, rename) in
-                                                    [("重命名…", true), ("删除…", false)]
+                                                    [(tr("重命名…"), true), (tr("删除…"), false)]
                                                 {
                                                     if ui
                                                         .add_enabled(
@@ -900,10 +960,10 @@ impl Browser {
                                         }
                                     });
                                 if visible.is_empty() && !entries.is_empty() {
-                                    ui.weak("没有匹配的文件或文件夹");
+                                    ui.weak(tr("没有匹配的文件或文件夹"));
                                 }
                                 if entries.is_empty() {
-                                    ui.weak("目录为空或尚未加载");
+                                    ui.weak(tr("目录为空或尚未加载"));
                                 }
                             })
                             .response;
@@ -964,8 +1024,8 @@ impl Browser {
                 &mut self.queue_split,
             );
             ui.horizontal(|ui| {
-                ui.strong(format!("传输队列  {} / {MAX_TASKS}", self.tasks.len()));
-                if ui.button("全部暂停").clicked() {
+                ui.strong(format!("{}  {} / {MAX_TASKS}", tr("传输队列"), self.tasks.len()));
+                if ui.button(tr("全部暂停")).clicked() {
                     for t in &mut self.tasks {
                         if let Some(job) = &t.job {
                             job.cancel();
@@ -975,14 +1035,20 @@ impl Browser {
                         }
                     }
                 }
-                if ui.button("清理已完成").clicked() {
+                if ui.button(tr("清理已完成")).clicked() {
                     self.tasks.retain(|t| t.state != State::Done);
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                for (index, label) in ["全部", "进行中", "已完成", "失败", "已暂停"]
-                    .into_iter()
-                    .enumerate()
+                for (index, label) in [
+                    tr("全部"),
+                    tr("进行中"),
+                    tr("已完成"),
+                    tr("失败"),
+                    tr("已暂停"),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let count = self
                         .tasks
@@ -999,7 +1065,7 @@ impl Browser {
                 .max_height((height - top_height - 100.0).max(50.0))
                 .show(ui, |ui| {
                     if self.tasks.is_empty() {
-                        ui.weak("暂无任务。选择文件或文件夹后上传 / 下载，或直接拖动。");
+                        ui.weak(tr("暂无任务。选择文件或文件夹后上传 / 下载，或直接拖动。"));
                     }
                     for (index, task) in self.tasks.iter_mut().enumerate() {
                         if !matches_filter(&task.state, self.task_filter) {
@@ -1087,30 +1153,6 @@ impl Browser {
             }
             self.action_dialog(ui.ctx(), runtime, connection, title);
             ui.weak("同名文件不覆盖；关闭面板后台继续。续传记录仅保留在当前会话，关闭会话或退出程序后不保留。");
-        };
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of(("sftp-native", id)),
-            egui::ViewportBuilder::default()
-                .with_title(format!("SFTP · {title}"))
-                .with_inner_size([1000.0, 630.0])
-                .with_min_inner_size([580.0, 480.0])
-                .with_resizable(true),
-            |ui, class| {
-                if ui.input(|i| i.viewport().close_requested()) {
-                    open = false;
-                }
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
-                if class == egui::ViewportClass::EmbeddedWindow {
-                    content(ui);
-                } else {
-                    egui::CentralPanel::default().show(ui, &mut content);
-                }
-            },
-        );
-        self.open = open;
-        if !open {
-            self.action = None;
         }
         if let Some(path) = remote_nav {
             self.list_remote(runtime, connection, path);

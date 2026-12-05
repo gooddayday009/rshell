@@ -942,10 +942,7 @@ impl App {
             None => self.ai_command = Some(pending),
         }
     }
-    pub(super) fn draw_ai_chat(&mut self, ui: &mut egui::Ui) -> bool {
-        if !self.show_ai_chat {
-            return false;
-        }
+    pub(super) fn draw_ai_chat_body(&mut self, ui: &mut egui::Ui) -> bool {
         let mut typing = false;
         let mut selected_command = None;
         let mut send_clicked = false;
@@ -966,23 +963,8 @@ impl App {
                 egui::FontFamily::Proportional
             },
         );
-        let panel = egui::Panel::right(if self.ai_maximized {
-            "ai_chat_maximized"
-        } else {
-            "ai_chat"
-        })
-        .default_size(380.0)
-        .min_size(300.0)
-        .max_size(520.0)
-        .resizable(true)
-        .frame(egui::Frame::NONE.fill(panel_bg).inner_margin(8.0));
-        let panel = if self.ai_maximized {
-            panel.exact_size(ui.available_width()).resizable(false)
-        } else {
-            panel
-        };
-        panel.show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 7.0);
+        {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 7.0);
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
                 ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(self.config.ai.chat_font_size));
                 ui.visuals_mut().widgets.noninteractive.bg_stroke = border;
@@ -990,34 +972,34 @@ impl App {
                 let current_title = self.ai_thread_id
                     .and_then(|id| self.ai_history.threads.iter().find(|thread| thread.id == id))
                     .map(|thread| thread.title.as_str())
-                    .unwrap_or("当前对话").to_owned();
+                    .unwrap_or(crate::i18n::tr("当前对话")).to_owned();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.add_sized(
                         [(ui.available_width() - 189.0).max(50.0), 24.0],
                         egui::Label::new(RichText::new(current_title).strong()).truncate(),
                     );
-                    if ui.add_enabled_ui(self.ai_history_loaded && !self.ai_request_busy(), |ui| ai_toolbar_icon(ui, AiToolbarAction::New, "新对话（保留当前历史）")).inner.clicked() {
+                    if ui.add_enabled_ui(self.ai_history_loaded && !self.ai_request_busy(), |ui| ai_toolbar_icon(ui, AiToolbarAction::New, crate::i18n::tr("新对话（保留当前历史）"))).inner.clicked() {
                         self.new_ai_chat();
                     }
-                    if ui.add_enabled_ui(!self.ai_messages.is_empty() && self.ai_export.is_none(), |ui| ai_toolbar_icon(ui, AiToolbarAction::Export, "导出当前对话为 Markdown")).inner.clicked() {
+                    if ui.add_enabled_ui(!self.ai_messages.is_empty() && self.ai_export.is_none(), |ui| ai_toolbar_icon(ui, AiToolbarAction::Export, crate::i18n::tr("导出当前对话为 Markdown"))).inner.clicked() {
                         self.export_ai_chat(ui.ctx());
                     }
-                    if ui.add_enabled_ui(self.ai_history_loaded && !self.ai_request_busy(), |ui| ai_toolbar_icon(ui, AiToolbarAction::History, if self.ai_show_history { "返回对话" } else { "对话历史" })).inner.clicked() {
+                    if ui.add_enabled_ui(self.ai_history_loaded && !self.ai_request_busy(), |ui| ai_toolbar_icon(ui, AiToolbarAction::History, if self.ai_show_history { crate::i18n::tr("返回对话") } else { crate::i18n::tr("对话历史") })).inner.clicked() {
                         self.ai_show_history = !self.ai_show_history;
                     }
-                    if ui.add_enabled_ui(self.ai_history_loaded && !self.ai_request_busy(), |ui| ai_toolbar_icon(ui, AiToolbarAction::Clear, "清空当前对话及草稿，并从历史移除当前对话")).inner.clicked() {
+                    if ui.add_enabled_ui(self.ai_history_loaded && !self.ai_request_busy(), |ui| ai_toolbar_icon(ui, AiToolbarAction::Clear, crate::i18n::tr("清空当前对话及草稿，并从历史移除当前对话"))).inner.clicked() {
                         self.clear_ai_chat();
                     }
                     let size_action = if self.ai_maximized { AiToolbarAction::Restore } else { AiToolbarAction::Expand };
-                    if ai_toolbar_icon(ui, size_action, if self.ai_maximized { "还原侧栏" } else { "最大化 AI 面板" }).clicked() {
+                    if ai_toolbar_icon(ui, size_action, if self.ai_maximized { crate::i18n::tr("还原侧栏") } else { crate::i18n::tr("最大化 AI 面板") }).clicked() {
                         self.ai_maximized = !self.ai_maximized;
                     }
-                    if ai_toolbar_icon(ui, AiToolbarAction::Settings, "AI 配置").clicked() {
+                    if ai_toolbar_icon(ui, AiToolbarAction::Settings, crate::i18n::tr("AI 配置")).clicked() {
                         self.settings = true;
                         self.settings_page = settings_view::SettingsPage::Ai;
                     }
-                    if ai_toolbar_icon(ui, AiToolbarAction::Close, "收起 AI 对话").clicked() {
+                    if ai_toolbar_icon(ui, AiToolbarAction::Close, crate::i18n::tr("收起 AI 对话")).clicked() {
                         self.show_ai_chat = false;
                     }
                     });
@@ -1217,7 +1199,7 @@ impl App {
                         });
                     }
                 });
-            });
+        }
         if send_clicked {
             self.send_ai_message();
         }
@@ -1637,7 +1619,23 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                app.draw_ai_chat(ui);
+                if app.show_ai_chat {
+                    let panel = egui::Panel::right(if app.ai_maximized {
+                        "ai_chat_maximized"
+                    } else {
+                        "ai_chat"
+                    })
+                    .default_size(380.0)
+                    .min_size(300.0)
+                    .max_size(520.0)
+                    .resizable(!app.ai_maximized);
+                    let panel = if app.ai_maximized {
+                        panel.exact_size(ui.available_width())
+                    } else {
+                        panel
+                    };
+                    panel.show(ui, |ui| app.draw_ai_chat_body(ui));
+                }
                 if !app.ai_maximized {
                     egui::CentralPanel::default().show(ui, |_| {});
                 }
