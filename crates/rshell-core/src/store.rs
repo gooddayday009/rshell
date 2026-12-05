@@ -1775,6 +1775,7 @@ mod tests {
             toolbar: false,
             address: false,
             shortcuts: false,
+            window_controls: false,
         };
         state.apply(Action::ChromeVisibility(hidden)).unwrap();
         let saved = Config::load(&state.path).unwrap();

@@ -1287,6 +1287,7 @@ impl App {
                 toolbar: false,
                 address: false,
                 shortcuts: false,
+                window_controls: false,
             };
         }
         cc.egui_ctx.set_theme(if config.light_theme {
@@ -1825,6 +1826,7 @@ impl App {
             (tr("工具栏"), &mut chrome.toolbar),
             (tr("地址栏"), &mut chrome.address),
             (tr("快捷栏"), &mut chrome.shortcuts),
+            (tr("窗口控制"), &mut chrome.window_controls),
         ] {
             changed |= ui.checkbox(visible, label).changed();
         }
@@ -3570,7 +3572,10 @@ impl App {
 
         let full_rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full_rect, 0.0, surface.canvas_bg);
-        let padded = full_rect.shrink(6.0);
+        let mut padded = full_rect.shrink(6.0);
+        if !self.config.chrome.has_top_header() {
+            padded.min.y = full_rect.top();
+        }
 
         let left_items: Vec<DockItem> = self
             .dock
@@ -4260,13 +4265,29 @@ impl App {
                     egui::pos2(blank_left, header_rect.top()),
                     egui::pos2(blank_right, header_rect.bottom()),
                 );
-                let drag_blank = ui.interact(
-                    blank_rect,
-                    egui::Id::unique(("dock_header_drag", leaf_id)),
-                    egui::Sense::drag(),
-                );
-                if drag_blank.drag_started() {
-                    egui::DragAndDrop::set_payload(ui.ctx(), DockDragPayload { item: active });
+                let act_as_window_titlebar = !self.config.chrome.has_top_header()
+                    && header_rect.top() <= full_rect.top() + 8.0;
+                if act_as_window_titlebar {
+                    let drag_blank = ui.interact(
+                        blank_rect,
+                        egui::Id::unique(("dock_header_window_drag", leaf_id)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if drag_blank.double_clicked() {
+                        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    } else if drag_blank.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                } else {
+                    let drag_blank = ui.interact(
+                        blank_rect,
+                        egui::Id::unique(("dock_header_drag", leaf_id)),
+                        egui::Sense::drag(),
+                    );
+                    if drag_blank.drag_started() {
+                        egui::DragAndDrop::set_payload(ui.ctx(), DockDragPayload { item: active });
+                    }
                 }
             }
 
@@ -4699,8 +4720,12 @@ impl App {
         use crate::composer_icons::{Icon, image};
         use crate::dock_layout::{DockItem, LayoutPreset};
 
-        // 无边框窗口：标题栏始终显示（承载拖动区与窗口控制），界面栏开关仅控制菜单/工具/快捷栏。
+        // 无边框窗口：边缘缩放始终生效；顶部各栏全部隐藏时不渲染 header，让下方面板自动贴边。
         Self::handle_window_resize(ctx);
+        if !self.config.chrome.has_top_header() {
+            return;
+        }
+        let show_row1 = self.config.chrome.has_top_row();
         let dark = ui.visuals().dark_mode;
         let surface = crate::ui_appearance::modern_surface(&self.config, dark);
 
@@ -4721,8 +4746,8 @@ impl App {
                         .insert(text_style, egui::FontId::proportional(12.5));
                 }
 
-                // Row 1: Unified top bar (Brand + 7 Menus | Tool toggles + Reconnect/Disconnect)
-                {
+                // Row 1: Unified top bar (Brand + 7 Menus | Tool toggles + Reconnect/Disconnect | Window controls)
+                if show_row1 {
                     let (row1_rect, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 28.0),
                         egui::Sense::hover(),
@@ -4739,7 +4764,11 @@ impl App {
                     } else if drag.drag_started() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     }
-                    let controls_w = 126.0_f32;
+                    let controls_w = if self.config.chrome.window_controls {
+                        126.0_f32
+                    } else {
+                        0.0
+                    };
                     let toolbar_w = if self.config.chrome.toolbar {
                         190.0_f32.min(row1_rect.width() * 0.45)
                     } else {
@@ -5081,121 +5110,157 @@ impl App {
                     }
 
                     // Window controls (minimize / maximize-restore / close)
-                    let controls_rect = egui::Rect::from_min_max(
-                        egui::pos2(row1_rect.right() - controls_w, row1_rect.top()),
-                        row1_rect.max,
-                    );
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .id_salt("modern_window_controls")
-                            .max_rect(controls_rect)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                            for kind in 0..3 {
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(controls_w / 3.0, 26.0),
-                                    egui::Sense::click(),
-                                );
-                                let hovered = resp.hovered();
-                                if hovered {
-                                    let fill = if kind == 2 {
-                                        Color32::from_rgb(220, 53, 69)
-                                    } else {
-                                        surface.pill_bg
-                                    };
-                                    ui.painter().rect_filled(
-                                        rect.shrink2(egui::vec2(2.0, 1.0)),
-                                        6.0,
-                                        fill,
+                    if self.config.chrome.window_controls {
+                        let controls_rect = egui::Rect::from_min_max(
+                            egui::pos2(row1_rect.right() - controls_w, row1_rect.top()),
+                            row1_rect.max,
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .id_salt("modern_window_controls")
+                                .max_rect(controls_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                let maximized =
+                                    ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                                for kind in 0..3 {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(controls_w / 3.0, 26.0),
+                                        egui::Sense::click(),
                                     );
-                                }
-                                let ink = if hovered && kind == 2 {
-                                    Color32::WHITE
-                                } else {
-                                    ui.visuals().text_color()
-                                };
-                                let stroke = egui::Stroke::new(1.2, ink);
-                                let c = rect.center();
-                                let p = ui.painter();
-                                match kind {
-                                    0 => {
-                                        p.line_segment(
-                                            [c + egui::vec2(-5.0, 0.0), c + egui::vec2(5.0, 0.0)],
-                                            stroke,
+                                    let hovered = resp.hovered();
+                                    if hovered {
+                                        let fill = if kind == 2 {
+                                            Color32::from_rgb(220, 53, 69)
+                                        } else {
+                                            surface.pill_bg
+                                        };
+                                        ui.painter().rect_filled(
+                                            rect.shrink2(egui::vec2(2.0, 1.0)),
+                                            6.0,
+                                            fill,
                                         );
                                     }
-                                    1 => {
-                                        let r =
-                                            egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
-                                        if maximized {
-                                            let back =
-                                                r.translate(egui::vec2(2.0, -2.0)).shrink(1.0);
-                                            p.rect_stroke(
-                                                back,
-                                                1.0,
+                                    let ink = if hovered && kind == 2 {
+                                        Color32::WHITE
+                                    } else {
+                                        ui.visuals().text_color()
+                                    };
+                                    let stroke = egui::Stroke::new(1.2, ink);
+                                    let c = rect.center();
+                                    let p = ui.painter();
+                                    match kind {
+                                        0 => {
+                                            p.line_segment(
+                                                [
+                                                    c + egui::vec2(-5.0, 0.0),
+                                                    c + egui::vec2(5.0, 0.0),
+                                                ],
                                                 stroke,
-                                                egui::StrokeKind::Inside,
                                             );
-                                            p.rect_filled(
-                                                r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)),
-                                                1.0,
-                                                surface.card_bg,
+                                        }
+                                        1 => {
+                                            let r = egui::Rect::from_center_size(
+                                                c,
+                                                egui::vec2(10.0, 10.0),
                                             );
-                                            p.rect_stroke(
-                                                r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)),
-                                                1.0,
+                                            if maximized {
+                                                let back = r
+                                                    .translate(egui::vec2(2.0, -2.0))
+                                                    .shrink(1.0);
+                                                p.rect_stroke(
+                                                    back,
+                                                    1.0,
+                                                    stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                p.rect_filled(
+                                                    r.shrink(1.0)
+                                                        .translate(egui::vec2(-1.0, 1.0)),
+                                                    1.0,
+                                                    surface.card_bg,
+                                                );
+                                                p.rect_stroke(
+                                                    r.shrink(1.0)
+                                                        .translate(egui::vec2(-1.0, 1.0)),
+                                                    1.0,
+                                                    stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                            } else {
+                                                p.rect_stroke(
+                                                    r,
+                                                    1.5,
+                                                    stroke,
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                            }
+                                        }
+                                        _ => {
+                                            p.line_segment(
+                                                [
+                                                    c + egui::vec2(-5.0, -5.0),
+                                                    c + egui::vec2(5.0, 5.0),
+                                                ],
                                                 stroke,
-                                                egui::StrokeKind::Inside,
                                             );
-                                        } else {
-                                            p.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
+                                            p.line_segment(
+                                                [
+                                                    c + egui::vec2(-5.0, 5.0),
+                                                    c + egui::vec2(5.0, -5.0),
+                                                ],
+                                                stroke,
+                                            );
                                         }
                                     }
-                                    _ => {
-                                        p.line_segment(
-                                            [c + egui::vec2(-5.0, -5.0), c + egui::vec2(5.0, 5.0)],
-                                            stroke,
-                                        );
-                                        p.line_segment(
-                                            [c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, -5.0)],
-                                            stroke,
-                                        );
-                                    }
-                                }
-                                let resp = resp.on_hover_text(match kind {
-                                    0 => tr("最小化"),
-                                    1 => {
-                                        if maximized {
-                                            tr("还原")
-                                        } else {
-                                            tr("最大化")
+                                    let resp = resp.on_hover_text(match kind {
+                                        0 => tr("最小化"),
+                                        1 => {
+                                            if maximized {
+                                                tr("还原")
+                                            } else {
+                                                tr("最大化")
+                                            }
                                         }
-                                    }
-                                    _ => tr("关闭"),
-                                });
-                                if resp.clicked() {
-                                    ctx.send_viewport_cmd(match kind {
-                                        0 => egui::ViewportCommand::Minimized(true),
-                                        1 => egui::ViewportCommand::Maximized(!maximized),
-                                        _ => egui::ViewportCommand::Close,
+                                        _ => tr("关闭"),
                                     });
+                                    if resp.clicked() {
+                                        ctx.send_viewport_cmd(match kind {
+                                            0 => egui::ViewportCommand::Minimized(true),
+                                            1 => egui::ViewportCommand::Maximized(!maximized),
+                                            _ => egui::ViewportCommand::Close,
+                                        });
+                                    }
                                 }
-                            }
-                        },
-                    );
+                            },
+                        );
+                    }
                 }
 
                 // Row 2: Full-width left-aligned Quick Session Capsules
                 if self.config.chrome.shortcuts {
-                    if self.config.chrome.menu || self.config.chrome.toolbar {
+                    if show_row1 {
                         ui.add_space(2.0);
                     }
                     let (row2_rect, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 26.0),
                         egui::Sense::hover(),
                     );
+                    if !show_row1 {
+                        // Row 1 隐藏后，快捷栏空白处承接窗口拖动与双击最大化/还原
+                        let drag = ui.interact(
+                            row2_rect,
+                            ui.scope_id().with("shortcut_titlebar_drag"),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if drag.double_clicked() {
+                            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        } else if drag.drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    }
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .id_salt("modern_shortcuts_left")
@@ -6153,6 +6218,7 @@ mod tests {
                 toolbar: false,
                 address: false,
                 shortcuts: false,
+                window_controls: false,
             },
             ..Default::default()
         };
@@ -6260,6 +6326,147 @@ mod tests {
             assert_eq!(terminal.lock().unwrap().snapshot().history_size, 12);
         }
         assert_eq!(Config::load(&app.path).unwrap().scrollback_lines, 12);
+    }
+
+    #[test]
+    fn chrome_top_bars_collapse_and_snap_to_top_edge() {
+        use eframe::App as _;
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        let render = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let find_text_y = |output: &egui::FullOutput, needle: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == needle => Some(text.pos.y),
+                _ => None,
+            })
+        };
+
+        // 1. 默认状态：Row 1 + 快捷栏均显示
+        let full_out = render(&mut app, vec![]);
+        let full_shortcut_y = find_text_y(&full_out, "快捷管理")
+            .expect("shortcut bar should be visible in default chrome");
+        assert!(
+            full_shortcut_y > 30.0,
+            "shortcut bar should sit below row 1 when row 1 is visible (y={full_shortcut_y})"
+        );
+
+        // 2. 隐藏菜单栏、工具栏与窗口控制：快捷栏自动上移贴边，且空白处可拖动窗口
+        app.config.chrome = rshell_core::config::ChromeVisibility {
+            menu: false,
+            toolbar: false,
+            address: false,
+            shortcuts: true,
+            window_controls: false,
+        };
+        let shortcuts_out = render(&mut app, vec![]);
+        let snapped_shortcut_y = find_text_y(&shortcuts_out, "快捷管理")
+            .expect("shortcut bar should remain visible when only shortcuts is enabled");
+        assert!(
+            snapped_shortcut_y < 20.0 && full_shortcut_y - snapped_shortcut_y > 20.0,
+            "shortcut bar should snap to top edge (before={full_shortcut_y}, after={snapped_shortcut_y})"
+        );
+        // 在快捷栏右侧空白处拖拽应触发 StartDrag
+        let drag_start = egui::pos2(950.0, 14.0);
+        let drag_end = egui::pos2(965.0, 14.0);
+        render(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(drag_start),
+                egui::Event::PointerButton {
+                    pos: drag_start,
+                    pressed: true,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let drag_out = render(&mut app, vec![egui::Event::PointerMoved(drag_end)]);
+        assert!(
+            drag_out
+                .viewport_output
+                .values()
+                .flat_map(|v| v.commands.iter())
+                .any(|c| matches!(c, egui::ViewportCommand::StartDrag)),
+            "dragging blank space in top-snapped shortcut bar should start window drag"
+        );
+        render(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: drag_end,
+                pressed: false,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        // 3. 快捷栏也隐藏：整个 header 消失，Shell/Dock 标签栏贴到最顶边，且空白处可拖动窗口
+        app.config.chrome.shortcuts = false;
+        let tab_title = app.tabs[0].title.clone();
+        let all_hidden_out = render(&mut app, vec![]);
+        assert!(
+            find_text_y(&all_hidden_out, "快捷管理").is_none(),
+            "header should not render when all top chrome bars are hidden"
+        );
+        let tab_y = find_text_y(&all_hidden_out, &tab_title)
+            .expect("terminal tab title should be visible when chrome is hidden");
+        assert!(
+            tab_y < 24.0,
+            "terminal tab bar should snap to top edge when all top bars are hidden (y={tab_y})"
+        );
+        // 在最顶排标签栏右侧空白处拖拽应触发 StartDrag
+        let dock_drag_start = egui::pos2(700.0, 14.0);
+        let dock_drag_end = egui::pos2(715.0, 14.0);
+        render(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(dock_drag_start),
+                egui::Event::PointerButton {
+                    pos: dock_drag_start,
+                    pressed: true,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let dock_drag_out = render(&mut app, vec![egui::Event::PointerMoved(dock_drag_end)]);
+        assert!(
+            dock_drag_out
+                .viewport_output
+                .values()
+                .flat_map(|v| v.commands.iter())
+                .any(|c| matches!(c, egui::ViewportCommand::StartDrag)),
+            "dragging blank space in top-snapped dock tab bar should start window drag"
+        );
     }
 
     #[test]
