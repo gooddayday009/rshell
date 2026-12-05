@@ -809,8 +809,8 @@ impl Client {
         Ok(candidates.into_iter().collect())
     }
 
-    /// Find an active asset in the current organization's live authorization list.
-    pub async fn authorized_asset(&self, id: Uuid) -> Result<Asset> {
+    /// List authorized assets in the current organization's live authorization list.
+    pub async fn authorized_assets(&self) -> Result<Vec<Asset>> {
         ensure!(self.logged_in(), "请先登录 JumpServer");
         ensure!(
             self.organizations
@@ -818,7 +818,12 @@ impl Client {
                 .any(|org| org.id == self.settings.org_id),
             "请选择有权限的组织"
         );
-        let assets: Vec<Asset> = self.list("api/v1/perms/users/self/assets/").await?;
+        self.list("api/v1/perms/users/self/assets/").await
+    }
+
+    /// Find an active asset in the current organization's live authorization list.
+    pub async fn authorized_asset(&self, id: Uuid) -> Result<Asset> {
+        let assets = self.authorized_assets().await?;
         let mut matches = assets.into_iter().filter(|asset| asset.id == id);
         let asset = matches.next().context("当前组织未授权该 JumpServer 资产")?;
         ensure!(matches.next().is_none(), "JumpServer 资产列表包含重复 ID");

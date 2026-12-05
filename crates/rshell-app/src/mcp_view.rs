@@ -1,6 +1,9 @@
 use super::{App, Tab, Terminal};
 use eframe::egui;
-use rshell_core::mcp::{self, Access, Call, Connection, Journal, Policy, Record, Settings};
+use rshell_core::mcp::{
+    self, Access, Call, CommandRuleMatching, CommandRuleMode, CompiledCommandRules, Connection,
+    Journal, Policy, Record, Settings,
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -12,12 +15,15 @@ use uuid::Uuid;
 
 type DiskWork = Box<dyn FnOnce(&Path, &Journal) + Send>;
 type Job<T> = oneshot::Receiver<anyhow::Result<T>>;
+type LoadedSettings = (Settings, CompiledCommandRules, Vec<Record>);
+type SavedSettings = (Settings, CompiledCommandRules);
 
 #[derive(Debug, Hash, PartialEq, Eq)]
 enum Page {
     Access,
     Tools,
     Permissions,
+    CommandRules,
     History,
 }
 
@@ -68,6 +74,7 @@ struct Pending {
     workspace: Option<Uuid>,
     command: String,
     checked: bool,
+    auto_execute: bool,
     stage: Stage,
 }
 
@@ -77,8 +84,9 @@ pub(super) struct State {
     policy: watch::Sender<Policy>,
     service_status: watch::Receiver<String>,
     inbox: mpsc::Receiver<Call>,
-    load: Option<Job<(Settings, Vec<Record>)>>,
-    save: Option<(Settings, Job<()>)>,
+    load: Option<Job<LoadedSettings>>,
+    save: Option<(Settings, Job<SavedSettings>)>,
+    command_rules: CompiledCommandRules,
     clear: Option<Job<()>>,
     clearing: bool,
     draft: Settings,
@@ -89,8 +97,7 @@ pub(super) struct State {
     records: Vec<Record>,
     search: String,
     page: Page,
-    connection_filter: String,
-    only_enabled: bool,
+    session_filter: String,
     only_overrides: bool,
     error: String,
     _service: tokio::task::JoinHandle<()>,
@@ -156,6 +163,7 @@ impl State {
             inbox,
             load: None,
             save: None,
+            command_rules: CompiledCommandRules::default(),
             clear: None,
             clearing: false,
             draft: Settings::default(),
@@ -166,13 +174,16 @@ impl State {
             records: Vec::new(),
             search: String::new(),
             page: Page::Access,
-            connection_filter: String::new(),
-            only_enabled: false,
+            session_filter: String::new(),
             only_overrides: false,
             error: String::new(),
             _service: service,
         };
-        state.load = Some(state.work(|dir, journal| Ok((mcp::settings(dir)?, journal.load()?)))?);
+        state.load = Some(state.work(|dir, journal| {
+            let settings = mcp::settings(dir)?;
+            let rules = settings.command_rules.compile()?;
+            Ok((settings, rules, journal.load()?))
+        })?);
         Ok(state)
     }
 
@@ -201,14 +212,22 @@ impl State {
     }
 
     fn save_settings(&mut self, settings: Settings) {
-        let saving = settings.clone();
+        if let Err(error) = settings.validate() {
+            self.error = format!("保存 MCP 配置失败：{error}");
+            return;
+        }
         let current = self.policy.borrow().settings.clone();
-        self.set_policy(Settings {
-            enabled: false,
-            ..current
-        });
-        match self.work(move |dir, _| saving.save(dir)) {
-            Ok(job) => self.save = Some((settings, job)),
+        match self.work(move |dir, _| {
+            let rules = settings.save(dir)?;
+            Ok((settings, rules))
+        }) {
+            Ok(job) => {
+                self.set_policy(Settings {
+                    enabled: false,
+                    ..current.clone()
+                });
+                self.save = Some((current, job));
+            }
             Err(error) => self.error = error.to_string(),
         }
     }
@@ -289,6 +308,12 @@ fn poll<T>(job: &mut Job<T>) -> Option<anyhow::Result<T>> {
     }
 }
 
+fn ready_job() -> Job<()> {
+    let (tx, rx) = oneshot::channel();
+    let _ = tx.send(Ok(()));
+    rx
+}
+
 fn text_field(args: &serde_json::Value, name: &str, limit: usize) -> Option<String> {
     args[name]
         .as_str()
@@ -343,8 +368,9 @@ impl App {
         if let Some(result) = self.mcp.load.as_mut().and_then(poll) {
             self.mcp.load = None;
             match result {
-                Ok((settings, records)) => {
+                Ok((settings, rules, records)) => {
                     self.mcp.draft = settings.clone();
+                    self.mcp.command_rules = rules;
                     self.mcp.records = records;
                     self.mcp.set_policy(settings);
                 }
@@ -352,16 +378,20 @@ impl App {
             }
         }
         if let Some(result) = self.mcp.save.as_mut().and_then(|(_, job)| poll(job)) {
-            let (settings, _) = self.mcp.save.take().unwrap();
+            let (previous, _) = self.mcp.save.take().unwrap();
             match result {
-                Ok(()) => {
+                Ok((settings, rules)) => {
                     self.mcp
                         .bindings
                         .retain(|id, _| settings.connections.iter().any(|c| c.id == *id));
+                    self.mcp.command_rules = rules;
                     self.mcp.set_policy(settings);
                     self.mcp.error.clear();
                 }
-                Err(error) => self.mcp.error = format!("保存 MCP 配置失败：{error}"),
+                Err(error) => {
+                    self.mcp.set_policy(previous);
+                    self.mcp.error = format!("保存 MCP 配置失败：{error}");
+                }
             }
         }
         if let Some(result) = self.mcp.clear.as_mut().and_then(poll) {
@@ -422,16 +452,6 @@ impl App {
                 .deny(record, call, "cancelled", "本次授权已变化或客户端已取消");
             return;
         }
-        let permitted = if call.method == "read_terminal" {
-            call.connection.read
-        } else {
-            call.connection.write
-        };
-        if !permitted {
-            self.mcp
-                .deny(record, call, "unauthorized", "此连接未启用该权限");
-            return;
-        }
         let (Some(tab), Some(binding)) = (tab, binding) else {
             self.mcp.deny(
                 record,
@@ -441,6 +461,23 @@ impl App {
             );
             return;
         };
+        let (can_read, can_write) = {
+            let policy = self.mcp.policy.borrow();
+            policy
+                .settings
+                .session_access(tab.profile.id, tab.local)
+                .permissions()
+        };
+        let permitted = if call.method == "read_terminal" {
+            can_read
+        } else {
+            can_write
+        };
+        if !permitted {
+            self.mcp
+                .deny(record, call, "unauthorized", "当前会话未启用该 MCP 权限");
+            return;
+        }
         if call.method == "read_terminal" {
             if call
                 .args
@@ -522,7 +559,12 @@ impl App {
             self.mcp.deny(record, call, "invalid_arguments", &error);
             return;
         }
+        if let Err(error) = self.mcp_command_allowed(&command) {
+            self.mcp.deny(record, call, "command_blocked", error);
+            return;
+        }
         record.status = "pending".into();
+        let auto_execute = self.mcp.policy.borrow().settings.auto_execute;
         match self.mcp.record(&record) {
             Ok(job) => {
                 self.mcp.pending = Some(Pending {
@@ -532,6 +574,7 @@ impl App {
                     workspace: self.tabs.get(self.active).map(|tab| tab.id),
                     command,
                     checked: false,
+                    auto_execute,
                     stage: Stage::Recording(job),
                 })
             }
@@ -539,6 +582,10 @@ impl App {
                 .mcp
                 .deny(record, call, "audit_unavailable", &error.to_string()),
         }
+    }
+
+    fn mcp_command_allowed(&self, command: &str) -> Result<(), &'static str> {
+        self.mcp.command_rules.check(command)
     }
 
     fn mcp_target_valid(&self, pending: &Pending) -> bool {
@@ -577,7 +624,13 @@ impl App {
                     self.mcp.pending = Some(pending);
                     return;
                 }
-                Some(Ok(())) => pending.stage = Stage::Confirm,
+                Some(Ok(())) => {
+                    pending.stage = if pending.auto_execute {
+                        Stage::Committing(ready_job())
+                    } else {
+                        Stage::Confirm
+                    };
+                }
                 Some(Err(error)) => {
                     self.mcp.deny(
                         pending.record,
@@ -615,6 +668,11 @@ impl App {
                         "cancelled",
                         "目标或命令校验已变化",
                     );
+                    return;
+                }
+                if let Err(error) = self.mcp_command_allowed(&pending.command) {
+                    self.mcp
+                        .deny(pending.record, pending.call, "command_blocked", error);
                     return;
                 }
                 let tab = self
@@ -685,6 +743,10 @@ impl App {
                             ui.label(egui::RichText::new(format!("{title}  {value}")).weak());
                         }
                         validate_command(&pending.command, &self.config.ai.blocked_commands)
+                            .and_then(|()| {
+                                self.mcp_command_allowed(&pending.command)
+                                    .map_err(str::to_owned)
+                            })
                     })
                     .inner;
                 if let Err(error) = &valid {
@@ -757,6 +819,7 @@ impl App {
                 (Page::Access, "接入方式"),
                 (Page::Tools, "能力"),
                 (Page::Permissions, "权限管理"),
+                (Page::CommandRules, "命令规则"),
                 (Page::History, "历史命令"),
             ] {
                 let tab = egui::Button::new(title)
@@ -771,8 +834,10 @@ impl App {
         ui.add_space(4.0);
 
         let current = self.mcp.policy.borrow().settings.clone();
-        if matches!(self.mcp.page, Page::Access | Page::Permissions)
-            && (self.mcp.save.is_some() || self.mcp.draft != current)
+        if matches!(
+            self.mcp.page,
+            Page::Access | Page::Permissions | Page::CommandRules
+        ) && (self.mcp.save.is_some() || self.mcp.draft != current)
         {
             ui.horizontal(|ui| {
                 if self.mcp.save.is_some() {
@@ -808,6 +873,11 @@ impl App {
                         self.draw_mcp_permissions(ui, &current)
                     });
                 }
+                Page::CommandRules => {
+                    ui.add_enabled_ui(self.mcp.save.is_none(), |ui| {
+                        self.draw_mcp_command_rules(ui);
+                    });
+                }
                 Page::Tools => {
                     for (title, tool, detail) in [
                         (
@@ -818,7 +888,7 @@ impl App {
                         (
                             "提交命令建议",
                             "execute_command",
-                            "在已绑定标签中预览和编辑命令，经用户逐条确认后发送。",
+                            "命令通过规则检查后提交。默认需要逐条确认，关闭审批后可直接发送。",
                         ),
                     ] {
                         mcp_section(ui, |ui| {
@@ -839,6 +909,16 @@ impl App {
                 ui.monospace("stdio");
             });
             ui.checkbox(&mut self.mcp.draft.enabled, "启用本地 MCP 服务");
+            let mut require_confirmation = !self.mcp.draft.auto_execute;
+            if ui
+                .checkbox(&mut require_confirmation, "命令需要逐条审批")
+                .changed()
+            {
+                self.mcp.draft.auto_execute = !require_confirmation;
+            }
+            if !require_confirmation {
+                ui.weak("已授权并绑定的命令会直接写入终端并回车，调用仍写入审计历史。");
+            }
             ui.weak("启动 RShell 后，将连接配置添加到 MCP 客户端。");
         });
         ui.horizontal_wrapped(|ui| {
@@ -886,6 +966,7 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("名称");
                         ui.add(egui::TextEdit::singleline(&mut connection.name).hint_text("连接名称").char_limit(64).desired_width(220.0));
+                        ui.checkbox(&mut connection.enabled, "启用");
                     });
                     let bound = self.mcp.bindings.get(&connection.id)
                         .and_then(|binding| self.tabs.iter().find(|tab| binding.matches(tab)));
@@ -966,7 +1047,7 @@ impl App {
     fn draw_mcp_permissions(&mut self, ui: &mut egui::Ui, current: &Settings) {
         mcp_section(ui, |ui| {
             ui.strong("全局默认权限");
-            ui.weak("使用「继承」的客户端连接会跟随此设置。");
+            ui.weak("使用「继承」的会话会跟随此设置。");
             ui.horizontal_wrapped(|ui| {
                 for access in [Access::Denied, Access::ReadOnly, Access::ReadWrite] {
                     let button = egui::Button::new(access_label(access))
@@ -986,47 +1067,76 @@ impl App {
         });
 
         mcp_section(ui, |ui| {
-            ui.strong("访问控制");
-            let default_access = self.mcp.draft.default_access;
-            let connections = &mut self.mcp.draft.connections;
-            let enabled = connections.iter().filter(|item| item.enabled).count();
-            let overrides = connections
+            ui.strong("会话权限控制");
+            let mut entries: Vec<(Uuid, bool, String, String)> = Vec::new();
+            entries.push((
+                Uuid::nil(),
+                true,
+                "本地终端".into(),
+                "本机 PowerShell / Shell".into(),
+            ));
+            let mut seen = std::collections::HashSet::new();
+            for profile in &self.config.profiles {
+                seen.insert(profile.id);
+                entries.push((profile.id, false, profile.name.clone(), profile.endpoint()));
+            }
+            for tab in &self.tabs {
+                if !tab.local && seen.insert(tab.profile.id) {
+                    entries.push((
+                        tab.profile.id,
+                        false,
+                        tab.profile.name.clone(),
+                        tab.profile.endpoint(),
+                    ));
+                }
+            }
+            let overrides = entries
                 .iter()
-                .filter(|item| !item.inherit_access)
+                .filter(|(id, local, _, _)| {
+                    self.mcp
+                        .draft
+                        .session_access_override(*id, *local)
+                        .is_some()
+                })
                 .count();
             ui.weak(format!(
-                "已启用 {enabled}/{} 个连接 · {overrides} 个单独设置",
-                connections.len()
+                "共 {} 个会话 · {overrides} 个单独设置",
+                entries.len()
             ));
             ui.horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.mcp.connection_filter)
-                        .hint_text("搜索连接")
+                    egui::TextEdit::singleline(&mut self.mcp.session_filter)
+                        .hint_text("搜索会话")
                         .desired_width(170.0)
                         .char_limit(64),
                 );
-                ui.checkbox(&mut self.mcp.only_enabled, "仅已启用");
                 ui.checkbox(&mut self.mcp.only_overrides, "仅单独设置");
             });
-            let query = self.mcp.connection_filter.trim().to_lowercase();
+            let query = self.mcp.session_filter.trim().to_lowercase();
+            let only_overrides = self.mcp.only_overrides;
+            entries.retain(|(id, local, name, detail)| {
+                let has_override = self
+                    .mcp
+                    .draft
+                    .session_access_override(*id, *local)
+                    .is_some();
+                (!only_overrides || has_override)
+                    && (query.is_empty()
+                        || name.to_lowercase().contains(&query)
+                        || detail.to_lowercase().contains(&query))
+            });
             let mut visible = 0;
-            for connection in connections.iter_mut().filter(|item| {
-                (!self.mcp.only_enabled || item.enabled)
-                    && (!self.mcp.only_overrides || !item.inherit_access)
-                    && item.name.to_lowercase().contains(&query)
-            }) {
+            for (session_id, local, name, detail) in entries {
                 visible += 1;
                 ui.separator();
-                ui.push_id(connection.id, |ui| {
+                ui.push_id((session_id, local), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_sized(
-                            [104.0, 28.0],
-                            egui::Label::new(egui::RichText::new(&connection.name).strong())
-                                .truncate(),
+                            [130.0, 28.0],
+                            egui::Label::new(egui::RichText::new(&name).strong()).truncate(),
                         )
-                        .on_hover_text(&connection.name);
-                        ui.checkbox(&mut connection.enabled, "启用");
-                        let original = connection.access_override();
+                        .on_hover_text(&detail);
+                        let original = self.mcp.draft.session_access_override(session_id, local);
                         let mut access = original;
                         egui::ComboBox::from_id_salt("access")
                             .selected_text(original.map_or("继承", access_label))
@@ -1047,38 +1157,84 @@ impl App {
                                 }
                             });
                         if access != original {
-                            connection.inherit_access = access.is_none();
-                            (connection.read, connection.write) =
-                                access.unwrap_or_default().permissions();
+                            self.mcp.draft.set_session_access(session_id, local, access);
                         }
-                        let source = if connection.inherit_access {
+                        let source = if access.is_none() {
                             "全局默认"
                         } else {
                             "单独设置"
                         };
-                        let effective = if connection.enabled {
-                            access_label(connection.effective_access(default_access))
-                        } else {
-                            "已停用"
-                        };
-                        let applied = current.connections.iter().any(|saved| {
-                            saved.id == connection.id
-                                && saved.enabled == connection.enabled
-                                && saved.access_override() == connection.access_override()
-                                && saved.effective_access(current.default_access)
-                                    == connection.effective_access(default_access)
-                        });
+                        let effective =
+                            access_label(self.mcp.draft.session_access(session_id, local));
+                        let applied = current.session_access_override(session_id, local) == access
+                            && current.session_access(session_id, local)
+                                == self.mcp.draft.session_access(session_id, local);
                         let status = if applied { "生效" } else { "保存后" };
                         ui.weak(format!("{status} · {effective} · {source}"));
                     });
                 });
             }
             if visible == 0 {
-                ui.weak(if connections.is_empty() {
-                    "请先在「接入方式」新建连接。"
-                } else {
-                    "没有符合筛选条件的连接。"
-                });
+                ui.weak("没有符合筛选条件的会话。");
+            }
+        });
+    }
+
+    fn draw_mcp_command_rules(&mut self, ui: &mut egui::Ui) {
+        let rules = &mut self.mcp.draft.command_rules;
+        mcp_section(ui, |ui| {
+            ui.label("规则适用于所有获准提交命令的 MCP 连接和会话。");
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut rules.mode, CommandRuleMode::Off, "停用名单");
+                ui.selectable_value(&mut rules.mode, CommandRuleMode::Allowlist, "白名单");
+                ui.selectable_value(&mut rules.mode, CommandRuleMode::Denylist, "黑名单");
+            });
+            ui.weak(match rules.mode {
+                CommandRuleMode::Off => "保留已配置的名单。",
+                CommandRuleMode::Allowlist => "仅名单内的命令可进入确认。空白名单拦截所有命令。",
+                CommandRuleMode::Denylist => "拦截名单内的命令。空黑名单不拦截任何命令。",
+            });
+            match rules.mode {
+                CommandRuleMode::Off => {}
+                CommandRuleMode::Allowlist | CommandRuleMode::Denylist => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(
+                            &mut rules.matching,
+                            CommandRuleMatching::Regex,
+                            "正则匹配",
+                        );
+                        ui.selectable_value(
+                            &mut rules.matching,
+                            CommandRuleMatching::Exact,
+                            "精确匹配",
+                        );
+                    });
+                    let list = if rules.mode == CommandRuleMode::Allowlist {
+                        &mut rules.allowlist
+                    } else {
+                        &mut rules.denylist
+                    };
+                    ui.label(match rules.matching {
+                        CommandRuleMatching::Regex => {
+                            "每行一个正则表达式。搜索整条命令中的匹配，使用 ^ 和 $ 限定边界。"
+                        }
+                        CommandRuleMatching::Exact => {
+                            "每行一条完整命令，包含参数。匹配区分大小写，忽略首尾空白。"
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(list)
+                            .id_salt(if rules.mode == CommandRuleMode::Allowlist {
+                                "mcp_allowlist"
+                            } else {
+                                "mcp_denylist"
+                            })
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(8)
+                            .char_limit(8192)
+                            .code_editor(),
+                    );
+                }
             }
         });
     }
@@ -1247,6 +1403,7 @@ fn status_label(status: &str) -> &str {
         "read" => "已读屏",
         "user_declined" => "用户拒绝",
         "unauthorized" => "权限拒绝",
+        "command_blocked" => "命令规则拦截",
         "timeout" => "超时",
         "cancelled" | "session_changed" => "已取消",
         "session_unavailable" => "目标未连接",
@@ -1299,6 +1456,7 @@ mod tests {
         };
         app.mcp.set_policy(Settings {
             enabled: true,
+            local_access: Some(Access::ReadWrite),
             connections: vec![connection.clone()],
             ..Settings::default()
         });
@@ -1334,11 +1492,20 @@ mod tests {
     }
 
     fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        frame_at_width(app, ctx, events, 800.0)
+    }
+
+    fn frame_at_width(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        width: f32,
+    ) -> egui::FullOutput {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(800.0, 520.0),
+                    egui::vec2(width, 520.0),
                 )),
                 focused: true,
                 events,
@@ -1396,30 +1563,29 @@ mod tests {
 
     #[test]
     fn permissions_page_saves_the_inherited_default_and_keeps_overrides() {
-        let (dir, ctx, mut app, existing) = setup();
+        let (dir, ctx, mut app, _existing) = setup();
+        let mut profile = rshell_core::config::Profile::default();
+        profile.name = "prod-ssh".into();
+        let profile_id = profile.id;
+        app.config.profiles.push(profile);
         let mut settings = app.mcp.policy.borrow().settings.clone();
         settings.enabled = false;
         app.mcp.draft = settings.clone();
         app.mcp.set_policy(settings);
         app.settings = true;
-        click(&mut app, &ctx, "新建连接");
         click(&mut app, &ctx, "权限管理");
         click(&mut app, &ctx, "只读");
         click(&mut app, &ctx, "仅单独设置");
         let shapes = frame(&mut app, &ctx, vec![]).shapes;
         assert!(
-            shapes.iter().any(|shape| crate::composer_icons::find_text(
-                &shape.shape,
-                &existing.name
-            )
-            .is_some())
+            shapes
+                .iter()
+                .any(|shape| crate::composer_icons::find_text(&shape.shape, "本地终端").is_some())
         );
         assert!(
-            !shapes.iter().any(|shape| crate::composer_icons::find_text(
-                &shape.shape,
-                "RShell MCP"
-            )
-            .is_some())
+            !shapes
+                .iter()
+                .any(|shape| crate::composer_icons::find_text(&shape.shape, "prod-ssh").is_some())
         );
         click(&mut app, &ctx, "保存配置");
         let timeout = Instant::now() + Duration::from_secs(5);
@@ -1430,8 +1596,8 @@ mod tests {
         }
         let config = mcp::settings(dir.path()).unwrap();
         assert!(config.default_access == Access::ReadOnly);
-        assert!(config.connections[0].effective_access(config.default_access) == Access::ReadWrite);
-        assert!(config.connections[1].effective_access(config.default_access) == Access::ReadOnly);
+        assert!(config.session_access(Uuid::nil(), true) == Access::ReadWrite);
+        assert!(config.session_access(profile_id, false) == Access::ReadOnly);
         click(&mut app, &ctx, "能力");
         assert!(app.mcp.page == Page::Tools);
         click(&mut app, &ctx, "历史命令");
@@ -1494,14 +1660,172 @@ mod tests {
     }
 
     #[test]
+    fn approval_switch_auto_execute_submits_without_confirmation_and_keeps_audit() {
+        let (dir, ctx, mut app, connection) = setup();
+        let mut settings = app.mcp.policy.borrow().settings.clone();
+        settings.auto_execute = true;
+        app.mcp.set_policy(settings);
+        let mut result = call(
+            &mut app,
+            connection,
+            "execute_command",
+            arguments("Get-Date"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            frame(&mut app, &ctx, vec![]);
+            if let Ok(response) = result.try_recv() {
+                assert!(
+                    response["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("submitted")
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(
+            &app.tabs[0].test_sent[..],
+            [ssh::Command::Input(input)] if input == b"Get-Date\r"
+        ));
+        let records = Journal(dir.path().into()).load().unwrap();
+        assert_eq!(records[0].status, "submitted");
+    }
+
+    #[test]
+    fn mcp_command_rules_reject_requests_and_block_disallowed_edits() {
+        let (dir, ctx, mut app, connection) = setup();
+        let mut settings = app.mcp.policy.borrow().settings.clone();
+        settings.command_rules.mode = CommandRuleMode::Allowlist;
+        settings.command_rules.allowlist = r"^Get-Date(?: -Format .+)?$".into();
+        app.mcp.command_rules = settings.command_rules.compile().unwrap();
+        app.mcp.set_policy(settings);
+        let denied = call(
+            &mut app,
+            connection.clone(),
+            "execute_command",
+            arguments("Get-Location"),
+        )
+        .blocking_recv()
+        .unwrap();
+        assert_eq!(denied["isError"], true);
+        assert!(
+            denied["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("command_blocked")
+        );
+        assert!(app.mcp.pending.is_none());
+        let mut request = call(
+            &mut app,
+            connection,
+            "execute_command",
+            arguments("Get-Date"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app
+            .mcp
+            .pending
+            .as_ref()
+            .is_some_and(|p| matches!(p.stage, Stage::Confirm))
+        {
+            frame(&mut app, &ctx, vec![]);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pending = app.mcp.pending.as_mut().unwrap();
+        pending.command = "Get-Location".into();
+        pending.checked = true;
+        click(&mut app, &ctx, "发送本次命令");
+        assert!(app.tabs[0].test_sent.is_empty());
+        assert!(matches!(
+            request.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        click(&mut app, &ctx, "拒绝");
+        assert_eq!(request.blocking_recv().unwrap()["isError"], true);
+        assert!(
+            Journal(dir.path().into())
+                .load()
+                .unwrap()
+                .iter()
+                .any(|record| {
+                    record.status == "command_blocked" && record.proposed == "Get-Location"
+                })
+        );
+    }
+
+    #[test]
+    fn command_rules_page_saves_both_modes_in_a_dark_narrow_layout() {
+        let (dir, ctx, mut app, _) = setup();
+        ctx.set_visuals(egui::Visuals::dark());
+        app.mcp.draft = app.mcp.policy.borrow().settings.clone();
+        app.settings = true;
+        click(&mut app, &ctx, "命令规则");
+        click(&mut app, &ctx, "白名单");
+        app.mcp.draft.command_rules.allowlist = "Get-Date".into();
+        click(&mut app, &ctx, "黑名单");
+        app.mcp.draft.command_rules.denylist = "Get-Location".into();
+        let narrow = frame_at_width(&mut app, &ctx, vec![], 360.0);
+        for label in ["命令规则", "白名单", "黑名单", "保存配置", "Get-Location"] {
+            assert!(
+                narrow.shapes.iter().any(|shape| {
+                    crate::composer_icons::find_text(&shape.shape, label)
+                        .is_some_and(|text| text.visual_bounding_rect().max.x <= 360.0)
+                }),
+                "missing or clipped UI control {label}"
+            );
+        }
+        click(&mut app, &ctx, "保存配置");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.mcp.save.is_some() {
+            app.poll_mcp(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = mcp::settings(dir.path()).unwrap().command_rules;
+        assert!(saved.mode == CommandRuleMode::Denylist);
+        assert_eq!(saved.allowlist, "Get-Date");
+        assert_eq!(saved.denylist, "Get-Location");
+        assert!(saved.matching == CommandRuleMatching::Regex);
+        assert!(
+            app.mcp_command_allowed("Write-Output Get-Location")
+                .is_err()
+        );
+
+        app.mcp.draft.command_rules.denylist = "(".into();
+        click(&mut app, &ctx, "保存配置");
+        while app.mcp.save.is_some() {
+            app.poll_mcp(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.mcp.error.contains("正则无效"));
+        assert!(app.mcp.policy.borrow().settings.enabled);
+        assert!(
+            app.mcp_command_allowed("Write-Output Get-Location")
+                .is_err()
+        );
+        assert_eq!(
+            mcp::settings(dir.path()).unwrap().command_rules.denylist,
+            "Get-Location"
+        );
+    }
+
+    #[test]
     fn disabled_read_permission_and_disconnected_target_cannot_use_the_terminal() {
-        let (dir, ctx, mut app, mut connection) = setup();
-        connection.read = false;
+        let (dir, ctx, mut app, connection) = setup();
+        let mut settings = app.mcp.policy.borrow().settings.clone();
+        settings.local_access = Some(Access::Denied);
+        app.mcp.set_policy(settings.clone());
         let denied = call(&mut app, connection.clone(), "read_terminal", json!({}))
             .blocking_recv()
             .unwrap();
         assert_eq!(denied["isError"], true);
-        connection.read = true;
+        settings.local_access = Some(Access::ReadWrite);
+        app.mcp.set_policy(settings);
         app.tabs[0]
             .terminal
             .lock()
