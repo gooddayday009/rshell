@@ -699,7 +699,7 @@ pub enum DefaultShell {
 impl DefaultShell {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Builtin => "RShell 内置 Shell（rubash）",
+            Self::Builtin => "内置Terminal",
             Self::GitBash => "Git Bash",
             Self::PowerShell => "本地 PowerShell",
         }
@@ -1625,5 +1625,10 @@ mod serial_tests {
         cfg.save(&path).unwrap();
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.workspace_layout, Some(clean));
+    }
+
+    #[test]
+    fn builtin_default_shell_label_is_builtin_terminal() {
+        assert_eq!(DefaultShell::Builtin.label(), "内置Terminal");
     }
 }

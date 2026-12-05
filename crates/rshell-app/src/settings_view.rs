@@ -586,7 +586,7 @@ impl App {
         }
         let mut open = true;
         let content_height = (ctx.content_rect().height() - 106.0).clamp(300.0, 520.0);
-        let window = egui::Window::new("设置")
+        let window = egui::Window::new(tr("设置"))
             .id(egui::Id::unique("app_settings"))
             .open(&mut open)
             .collapsible(false)
@@ -637,8 +637,8 @@ impl App {
                         ui.set_min_width(480.0);
                         match self.settings_page {
                             SettingsPage::Appearance => {
-                                ui.heading("外观与终端");
-                                ui.weak("调整当前窗口的界面外观与全部终端标签的显示方式。修改后自动保存。");
+                                ui.heading(tr("外观与终端"));
+                                ui.weak(tr("调整当前窗口的界面外观与全部终端标签的显示方式。修改后自动保存。"));
                                 ui.add_space(12.0);
                     {
                         use crate::i18n::tr;
@@ -662,14 +662,14 @@ impl App {
                         ui.weak(tr("切换后立即生效；未收录翻译的文字保持简体中文。"));
                         ui.add_space(12.0);
                     }
-                    ui.strong("界面显示");
-                    ui.label("配色主题");
+                    ui.strong(tr("界面显示"));
+                    ui.label(tr("配色主题"));
                     let palette_name = crate::ui_appearance::PALETTES.iter().find(|(palette, _, _)| *palette == self.config.ui_palette).unwrap().1;
-                    egui::ComboBox::from_id_salt("ui_palette").selected_text(palette_name).width(250.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("ui_palette").selected_text(tr(palette_name)).width(250.0).show_ui(ui, |ui| {
                         for (palette, label, preview) in crate::ui_appearance::PALETTES {
                             ui.horizontal(|ui| {
                                 ui.colored_label(crate::ui_appearance::color(*preview), "●");
-                                if ui.selectable_label(self.config.ui_palette == *palette, *label).clicked() {
+                                if ui.selectable_label(self.config.ui_palette == *palette, tr(*label)).clicked() {
                                     self.submit(Action::UiAppearance { font: None, font_size: None, zoom: None, palette: Some(*palette), custom_colors: None }, Pending::Update);
                                 }
                             });
@@ -679,11 +679,11 @@ impl App {
                         let mut colors = self.config.custom_ui_colors.clone();
                         let mut changed = false;
                         for (label, value) in [
-                            ("背景", &mut colors.background),
-                            ("文字", &mut colors.foreground),
-                            ("强调色", &mut colors.primary),
-                            ("边框", &mut colors.border),
-                            ("侧栏", &mut colors.sidebar),
+                            (tr("背景"), &mut colors.background),
+                            (tr("文字"), &mut colors.foreground),
+                            (tr("强调色"), &mut colors.primary),
+                            (tr("边框"), &mut colors.border),
+                            (tr("侧栏"), &mut colors.sidebar),
                         ] {
                             ui.horizontal(|ui| {
                                 ui.label(label);
@@ -695,16 +695,16 @@ impl App {
                         }
                     }
                     ui.horizontal(|ui| {
-                        ui.label("界面字体");
+                        ui.label(tr("界面字体"));
                         egui::ComboBox::from_id_salt("ui_font")
                             .selected_text(match self.config.ui_font {
                                 rshell_core::config::UiFont::Geist => "Geist",
-                                rshell_core::config::UiFont::System => "系统中文字体",
+                                rshell_core::config::UiFont::System => tr("系统中文字体"),
                             })
                             .show_ui(ui, |ui| {
                                 for (font, label) in [
                                     (rshell_core::config::UiFont::Geist, "Geist"),
-                                    (rshell_core::config::UiFont::System, "系统中文字体"),
+                                    (rshell_core::config::UiFont::System, tr("系统中文字体")),
                                 ] {
                                     if ui.selectable_label(self.config.ui_font == font, label).clicked() {
                                         self.submit(Action::UiAppearance { font: Some(font), font_size: None, zoom: None, palette: None, custom_colors: None }, Pending::Update);
@@ -712,29 +712,36 @@ impl App {
                                 }
                             });
                     });
-                    ui.label("界面字号");
+                    ui.label(tr("界面字号"));
                     let mut ui_size = self.config.ui_font_size;
                     if ui.add(egui::Slider::new(&mut ui_size, 10.0..=22.0)).changed() {
                         self.submit(Action::UiAppearance { font: None, font_size: Some(ui_size), zoom: None, palette: None, custom_colors: None }, Pending::Update);
                     }
-                    ui.label("界面缩放");
+                    ui.label(tr("界面缩放"));
                     let mut zoom = (self.config.ui_zoom * 100.0).round();
                     if ui.add(egui::Slider::new(&mut zoom, 75.0..=150.0).suffix("%")).changed() {
                         self.submit(Action::UiAppearance { font: None, font_size: None, zoom: Some(zoom / 100.0), palette: None, custom_colors: None }, Pending::Update);
                     }
-                    ui.weak("缩放作用于整个窗口，也会放大终端；终端字号可在下方单独调整。系统字体不可用时回退 Geist。");
+                    ui.weak(tr("缩放作用于整个窗口，也会放大终端；终端字号可在下方单独调整。系统字体不可用时回退 Geist。"));
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(10.0);
-                    ui.strong("终端显示");
+                    ui.strong(tr("终端显示"));
                     ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                    ui.label("字体");
+                    ui.label(tr("字体"));
                     let font_name = crate::terminal_appearance::FONTS.iter().find(|(font, _, _)| *font == self.config.terminal_font).unwrap().1;
                     egui::ComboBox::from_id_salt("terminal_font").selected_text(font_name).width(250.0).show_ui(ui, |ui| {
                         for (font, label, _) in crate::terminal_appearance::FONTS {
                             let available = crate::terminal_appearance::font_available(*font);
-                            if ui.add_enabled(available, egui::Button::selectable(self.config.terminal_font == *font, if available { (*label).to_owned() } else { format!("{label}（未安装）") })).clicked() {
+                            let display_label = if available {
+                                (*label).to_owned()
+                            } else if crate::i18n::is_en() {
+                                format!("{label} (not installed)")
+                            } else {
+                                format!("{label}（未安装）")
+                            };
+                            if ui.add_enabled(available, egui::Button::selectable(self.config.terminal_font == *font, display_label)).clicked() {
                                 self.submit(Action::Preferences { font_size: None, terminal_font: Some(*font), terminal_theme: None, light_theme: None, copy_on_select: None, trim_paste: None }, Pending::Update);
                             }
                         }
@@ -742,7 +749,7 @@ impl App {
                     });
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
-                    ui.label("主题");
+                    ui.label(tr("主题"));
                     let theme_name = crate::terminal_appearance::THEMES.iter().find(|(theme, _)| *theme == self.config.terminal_theme).unwrap().1;
                     egui::ComboBox::from_id_salt("terminal_theme").selected_text(theme_name).width(170.0).show_ui(ui, |ui| {
                         for (theme, label) in crate::terminal_appearance::THEMES {
@@ -753,8 +760,8 @@ impl App {
                     });
                     });
                     });
-                    ui.weak("未安装的字体不可选；已有配置在字体缺失时回退 Geist Mono。中文使用系统字体回退。");
-                    ui.label("终端字号");
+                    ui.weak(tr("未安装的字体不可选；已有配置在字体缺失时回退 Geist Mono。中文使用系统字体回退。"));
+                    ui.label(tr("终端字号"));
                     let mut size = self.config.font_size;
                     if ui.add(egui::Slider::new(&mut size, 10.0..=32.0)).changed() {
                         self.submit(
@@ -772,9 +779,9 @@ impl App {
                     ui.add_space(14.0);
                     ui.separator();
                     ui.add_space(10.0);
-                    ui.strong("配色主题");
+                    ui.strong(tr("配色主题"));
                     ui.horizontal(|ui| {
-                        for (label, light) in [("深色界面", false), ("浅色界面", true)] {
+                        for (label, light) in [(tr("深色界面"), false), (tr("浅色界面"), true)] {
                             if ui.add(egui::Button::selectable(self.config.light_theme == light, label)).clicked() {
                                 self.submit(
                                     Action::Preferences {
@@ -791,8 +798,8 @@ impl App {
                         }
                     });
                     ui.add_space(12.0);
-                    ui.strong("终端配色预览");
-                    ui.weak("主题影响默认色和 ANSI 16 色；应用界面明暗单独设置，远端真彩色保持原样。");
+                    ui.strong(tr("终端配色预览"));
+                    ui.weak(tr("主题影响默认色和 ANSI 16 色；应用界面明暗单独设置，远端真彩色保持原样。"));
                     let (background, foreground, ansi) = crate::terminal_appearance::colors(self.config.terminal_theme);
                     egui::Frame::new().fill(egui::Color32::from_rgb(background[0], background[1], background[2])).inner_margin(10.0).show(ui, |ui| {
                         ui.label(egui::RichText::new("RShell  ~/project  $ ls -la").font(crate::terminal_appearance::font_id(self.config.terminal_font, self.config.font_size)).color(egui::Color32::from_rgb(foreground[0], foreground[1], foreground[2])));
@@ -814,32 +821,32 @@ impl App {
                     ui.add_space(14.0);
                     ui.separator();
                     ui.add_space(10.0);
-                    ui.strong("复制与粘贴");
+                    ui.strong(tr("复制与粘贴"));
                     let mut copy = self.config.copy_on_select;
-                    if ui.checkbox(&mut copy, "选定文本后自动复制到剪贴板").changed() {
+                    if ui.checkbox(&mut copy, tr("选定文本后自动复制到剪贴板")).changed() {
                         self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: None, light_theme: None, copy_on_select: Some(copy), trim_paste: None }, Pending::Update);
                     }
                     let mut trim = self.config.trim_paste;
-                    if ui.checkbox(&mut trim, "粘贴时自动删除尾部换行和空白").changed() {
+                    if ui.checkbox(&mut trim, tr("粘贴时自动删除尾部换行和空白")).changed() {
                         self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: None, light_theme: None, copy_on_select: None, trim_paste: Some(trim) }, Pending::Update);
                     }
-                    ui.label("清理后仍包含多行的内容，需要确认后粘贴。");
+                    ui.label(tr("清理后仍包含多行的内容，需要确认后粘贴。"));
                     ui.separator();
-                    ui.strong("配置与使用说明");
-                    ui.label("配置文件");
+                    ui.strong(tr("配置与使用说明"));
+                    ui.label(tr("配置文件"));
                     ui.add(egui::Label::new(self.path.display().to_string()).wrap());
                     ui.horizontal(|ui| {
-                        ui.label("终端回看上限");
+                        ui.label(tr("终端回看上限"));
                         if self.smoke && std::env::args().any(|a| a == "--smoke-history-settings") { ui.scroll_to_cursor(Some(egui::Align::Center)); }
                         let draft = self.scrollback_draft.get_or_insert(self.config.scrollback_lines);
-                        ui.add(egui::DragValue::new(draft).range(0..=rshell_core::config::MAX_SCROLLBACK_LINES).speed(100).suffix(" 行"));
+                        ui.add(egui::DragValue::new(draft).range(0..=rshell_core::config::MAX_SCROLLBACK_LINES).speed(100).suffix(tr(" 行")));
                         let lines = *draft;
-                        if ui.add_enabled(lines != self.config.scrollback_lines, egui::Button::new("应用")).clicked() {
+                        if ui.add_enabled(lines != self.config.scrollback_lines, egui::Button::new(tr("应用"))).clicked() {
                             self.submit(Action::ScrollbackLines(lines), Pending::Update);
                         }
                     });
-                    ui.weak("范围 0–100000 行，0 表示不保留回看。应用到全部终端并保存；降低上限会丢弃超出的旧历史。行数越多，内存占用越大。");
-                    ui.label("Shift + 鼠标可强制选择文本。");
+                    ui.weak(tr("范围 0–100000 行，0 表示不保留回看。应用到全部终端并保存；降低上限会丢弃超出的旧历史。行数越多，内存占用越大。"));
+                    ui.label(tr("Shift + 鼠标可强制选择文本。"));
                     ui.separator();
 
                             }
@@ -885,8 +892,8 @@ impl App {
     }
 
     fn draw_shortcut_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("快捷键");
-        ui.weak("点击键位后按新组合键。需要 Ctrl 或 Alt；Esc 取消录入。修改后自动保存。");
+        ui.heading(tr("快捷键"));
+        ui.weak(tr("点击键位后按新组合键。需要 Ctrl 或 Alt；Esc 取消录入。修改后自动保存。"));
         ui.add_space(12.0);
         let names = [
             "新建默认 Shell",
@@ -903,10 +910,10 @@ impl App {
         let bindings = shortcuts.bindings();
         for (index, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.add_sized([220.0, 32.0], egui::Label::new(*name));
+                ui.add_sized([220.0, 32.0], egui::Label::new(tr(*name)));
                 let binding = bindings[index];
                 let label = if self.shortcut_capture == Some(index) {
-                    "请按快捷键…".into()
+                    tr("请按快捷键…").into()
                 } else {
                     shortcut_label(binding)
                 };
@@ -919,7 +926,7 @@ impl App {
             });
         }
         ui.add_space(10.0);
-        if ui.button("恢复默认快捷键").clicked() {
+        if ui.button(tr("恢复默认快捷键")).clicked() {
             self.shortcut_capture = None;
             self.submit(Action::Shortcuts(Default::default()), Pending::Update);
         }
@@ -958,13 +965,14 @@ impl App {
                         && !modifiers.shift
                         && matches!(key, egui::Key::C | egui::Key::V | egui::Key::X)
                     {
-                        self.message = "Ctrl+C、Ctrl+V、Ctrl+X 已由终端输入和剪贴板保留".into();
+                        self.message =
+                            tr("Ctrl+C、Ctrl+V、Ctrl+X 已由终端输入和剪贴板保留").into();
                     } else if shortcuts.valid() {
                         if self.submit(Action::Shortcuts(shortcuts), Pending::Update) {
                             self.shortcut_capture = None;
                         }
                     } else {
-                        self.message = "快捷键重复，或使用了 Enter、Tab 等保留按键".into();
+                        self.message = tr("快捷键重复，或使用了 Enter、Tab 等保留按键").into();
                     }
                 }
             }
@@ -972,48 +980,48 @@ impl App {
     }
 
     fn draw_session_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("会话");
+        ui.heading(tr("会话"));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let mut enabled = self.config.cli_enabled;
-            if ui.checkbox(&mut enabled, "启用命令行（CLI）").changed() {
+            if ui.checkbox(&mut enabled, tr("启用命令行（CLI）")).changed() {
                 self.submit(Action::CliEnabled(enabled), Pending::Update);
             }
             ui.add(crate::composer_icons::image(crate::composer_icons::Icon::Help, ui.visuals().weak_text_color()))
-                .on_hover_text("默认关闭，旧配置也保持关闭。开启后可从 rshell-cli 执行远端命令和 SFTP 同步，并读取已保存的会话凭据。关闭仅阻止新调用，不中止已运行的任务。此开关不是同一系统用户下的安全隔离边界。");
+                .on_hover_text(tr("默认关闭，旧配置也保持关闭。开启后可从 rshell-cli 执行远端命令和 SFTP 同步，并读取已保存的会话凭据。关闭仅阻止新调用，不中止已运行的任务。此开关不是同一系统用户下的安全隔离边界。"));
         });
-        ui.weak("启用后可使用已保存的会话凭据；不开放网络监听端口。");
+        ui.weak(tr("启用后可使用已保存的会话凭据；不开放网络监听端口。"));
         ui.separator();
         ui.add_enabled_ui(false, |ui| {
             let mut enabled = true;
-            ui.checkbox(&mut enabled, "在单一 RShell 窗口中打开多个会话");
+            ui.checkbox(&mut enabled, tr("在单一 RShell 窗口中打开多个会话"));
         });
-        ui.weak("当前版本通过同一窗口的标签页管理多个会话。");
+        ui.weak(tr("当前版本通过同一窗口的标签页管理多个会话。"));
         let mut options = self.config.session_options.clone();
         use rshell_core::config::DefaultShell;
         let mut selected = options.selected_shell();
         ui.horizontal(|ui| {
-            ui.label("默认 Shell");
+            ui.label(tr("默认 Shell"));
             egui::ComboBox::from_id_salt("default-shell")
-                .selected_text(selected.label())
+                .selected_text(tr(selected.label()))
                 .show_ui(ui, |ui| {
                     for shell in [
                         DefaultShell::Builtin,
                         DefaultShell::GitBash,
                         DefaultShell::PowerShell,
                     ] {
-                        ui.selectable_value(&mut selected, shell, shell.label());
+                        ui.selectable_value(&mut selected, shell, tr(shell.label()));
                     }
                 });
         });
         if selected != options.selected_shell() {
             self.submit(Action::DefaultShell(selected), Pending::Update);
         }
-        ui.weak(
+        ui.weak(tr(
             "用于启动页、新建标签和断开后回车。内置 rubash 不依赖 Git；Git Bash 需要本机安装。",
-        );
+        ));
         if selected == DefaultShell::Builtin {
-            ui.label("程序路径：随 RShell 提供，无需配置");
+            ui.label(tr("程序路径：随 RShell 提供，无需配置"));
         } else {
             let saved = if selected == DefaultShell::GitBash {
                 &options.git_bash_path
@@ -1025,16 +1033,16 @@ impl App {
                 .data(|data| data.get_temp::<String>(id))
                 .unwrap_or_else(|| saved.clone());
             ui.horizontal(|ui| {
-                ui.label("程序路径");
+                ui.label(tr("程序路径"));
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut path)
                         .desired_width((ui.available_width() - 160.0).max(120.0))
-                        .hint_text("未检测到，可填写程序绝对路径"),
+                        .hint_text(tr("未检测到，可填写程序绝对路径")),
                 );
                 if response.changed() {
                     ui.data_mut(|data| data.insert_temp(id, path.clone()));
                 }
-                if ui.button("保存路径").clicked() {
+                if ui.button(tr("保存路径")).clicked() {
                     self.submit(
                         Action::ShellPath {
                             shell: selected,
@@ -1044,28 +1052,28 @@ impl App {
                     );
                     ui.data_mut(|data| data.remove::<String>(id));
                 }
-                if ui.button("自动检测").clicked() {
+                if ui.button(tr("自动检测")).clicked() {
                     self.submit(Action::DetectShellPaths { replace: true }, Pending::Update);
                     ui.data_mut(|data| data.remove::<String>(id));
                 }
             });
         }
-        ui.checkbox(&mut options.confirm_exit, "退出 RShell 时确认断开连接");
-        ui.checkbox(&mut options.confirm_disconnect, "会话终止时确认断开连接");
+        ui.checkbox(&mut options.confirm_exit, tr("退出 RShell 时确认断开连接"));
+        ui.checkbox(&mut options.confirm_disconnect, tr("会话终止时确认断开连接"));
         ui.checkbox(
             &mut options.clear_scrollback_on_close,
-            "清除滚动缓冲区，当连接关闭",
+            tr("清除滚动缓冲区，当连接关闭"),
         );
         ui.checkbox(
             &mut options.auto_save_session,
-            "自动将更改保存到当前会话文件",
+            tr("自动将更改保存到当前会话文件"),
         );
-        ui.weak("自动保存适用于已保存会话的“连接”操作；凭据变更仍需显式保存。");
+        ui.weak(tr("自动保存适用于已保存会话的“连接”操作；凭据变更仍需显式保存。"));
         ui.checkbox(
             &mut options.remember_secret_by_default,
-            "新建 SSH 会话默认记住密码 / 口令",
+            tr("新建 SSH 会话默认记住密码 / 口令"),
         );
-        ui.weak("只影响之后新建的 SSH 会话；保存会话时仍可单独取消勾选。");
+        ui.weak(tr("只影响之后新建的 SSH 会话；保存会话时仍可单独取消勾选。"));
         use rshell_core::store::SessionOption;
         for (field, before, after) in [
             (
@@ -1101,8 +1109,8 @@ impl App {
     }
 
     fn draw_connection_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("保持活动状态");
-        ui.label("SSH 会话默认使用全局设置，保存后在下次连接时生效。");
+        ui.heading(tr("保持活动状态"));
+        ui.label(tr("SSH 会话默认使用全局设置，保存后在下次连接时生效。"));
         ui.add_space(12.0);
         let profiles = &self.config.profiles;
         let default = &self.config.default_keep_alive;
@@ -1117,9 +1125,9 @@ impl App {
             *target = None;
         }
         egui::ComboBox::from_id_salt("keep_alive_profile")
-            .selected_text(selected.map_or("全局默认", |p| p.name.as_str()))
+            .selected_text(selected.map_or(tr("全局默认"), |p| p.name.as_str()))
             .show_ui(ui, |ui| {
-                ui.selectable_value(target, None, "全局默认");
+                ui.selectable_value(target, None, tr("全局默认"));
                 for profile in profiles.iter().filter(|p| p.protocol == Protocol::Ssh) {
                     ui.selectable_value(
                         target,
@@ -1137,7 +1145,7 @@ impl App {
             *draft = settings.unwrap_or(default).clone();
         }
         if target.is_some() {
-            ui.checkbox(inherit, "使用全局默认");
+            ui.checkbox(inherit, tr("使用全局默认"));
         }
         ui.add_space(12.0);
         let mut inherited = default.clone();
@@ -1149,44 +1157,44 @@ impl App {
         ui.add_enabled_ui(!*inherit, |ui| {
             ui.checkbox(
                 &mut settings.ssh_enabled,
-                "连接会话期间发送保持活动状态消息",
+                tr("连接会话期间发送保持活动状态消息"),
             );
             ui.add_enabled_ui(settings.ssh_enabled, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("间隔：");
+                    ui.label(tr("间隔："));
                     ui.add(
                         egui::DragValue::new(&mut settings.ssh_interval_secs)
                             .range(1..=86400)
-                            .suffix(" 秒"),
+                            .suffix(tr(" 秒")),
                     );
                 });
             });
-            ui.checkbox(&mut settings.idle_enabled, "网络空闲时发送字符串");
+            ui.checkbox(&mut settings.idle_enabled, tr("网络空闲时发送字符串"));
             ui.add_enabled_ui(settings.idle_enabled, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("间隔：");
+                    ui.label(tr("间隔："));
                     ui.add(
                         egui::DragValue::new(&mut settings.idle_interval_secs)
                             .range(1..=86400)
-                            .suffix(" 秒"),
+                            .suffix(tr(" 秒")),
                     );
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("字符串：");
+                    ui.label(tr("字符串："));
                     ui.add(
                         egui::TextEdit::singleline(&mut settings.idle_text)
                             .char_limit(1024)
                             .desired_width(180.0),
                     );
                 });
-                ui.label("按 UTF-8 原样发送到远端终端，内容会明文保存，请勿填写秘密。");
+                ui.label(tr("按 UTF-8 原样发送到远端终端，内容会明文保存，请勿填写秘密。"));
             });
-            ui.checkbox(&mut settings.tcp_enabled, "启用 TCP 保持活动");
+            ui.checkbox(&mut settings.tcp_enabled, tr("启用 TCP 保持活动"));
         });
-        ui.small("TCP 探测使用系统默认时间。");
+        ui.small(tr("TCP 探测使用系统默认时间。"));
 
         ui.add_space(16.0);
-        if ui.button("保存保活设置").clicked() {
+        if ui.button(tr("保存保活设置")).clicked() {
             let action = match *target {
                 Some(id) => Action::KeepAlive {
                     id,

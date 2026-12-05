@@ -22,7 +22,7 @@ impl Shell {
         match self {
             Self::System => shell_label(),
             Self::Bash => "Git Bash",
-            Self::Builtin => "RShell 内置 Shell",
+            Self::Builtin => "Terminal",
         }
     }
 }
@@ -421,6 +421,12 @@ fn shell_command() -> CommandBuilder {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn builtin_shell_label_is_terminal() {
+        assert_eq!(Shell::Builtin.label(), "Terminal");
+    }
+
     struct Capture(Arc<Mutex<Vec<u8>>>, rshell_terminal::Terminal);
     impl Terminal for Capture {
         fn output(&mut self, bytes: &[u8]) -> Vec<u8> {

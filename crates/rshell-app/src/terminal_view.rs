@@ -1,4 +1,5 @@
 use crate::app::Tab;
+use crate::i18n::tr;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rshell_core::ssh::Command;
 use rshell_terminal::{Flags, TermMode};
@@ -24,18 +25,18 @@ pub fn show(
             |ui| {
                 ui.style_mut().override_font_id = Some(egui::FontId::proportional(11.0));
                 ui.spacing_mut().interact_size.y = 20.0;
-                if ui.small_button("关闭查找").clicked() {
+                if ui.small_button(tr("关闭查找")).clicked() {
                     tab.show_search = false;
                     tab.focus = true;
                 }
                 if tab.show_search {
-                    let next = ui.small_button("下一个").clicked();
-                    let previous = ui.small_button("上一个").clicked();
+                    let next = ui.small_button(tr("下一个")).clicked();
+                    let previous = ui.small_button(tr("上一个")).clicked();
                     let input = ui.add(
                         egui::TextEdit::singleline(&mut tab.search)
                             .id(ui.scope_id().with(("search", tab.id)))
                             .font(egui::FontId::proportional(11.0))
-                            .hint_text("查找终端历史")
+                            .hint_text(tr("查找终端历史"))
                             .desired_width((ui.available_width() - 4.0).clamp(40.0, 180.0)),
                     );
                     if input.has_focus() {
@@ -51,7 +52,7 @@ pub fn show(
                             previous,
                         );
                         if tab.search_position.is_none() {
-                            ui.label("未找到");
+                            ui.label(tr("未找到"));
                         }
                     }
                 }
@@ -173,13 +174,13 @@ pub fn show(
         response.context_menu(|ui| {
             let selected = tab.terminal.lock().unwrap().selection_text();
             if ui
-                .add_enabled(!selected.is_empty(), egui::Button::new("复制"))
+                .add_enabled(!selected.is_empty(), egui::Button::new(tr("复制")))
                 .clicked()
             {
                 ui.ctx().copy_text(selected.clone());
                 ui.close();
             }
-            if ui.button("粘贴").clicked() {
+            if ui.button(tr("粘贴")).clicked() {
                 tab.focus = true;
                 response.request_focus();
                 ui.ctx()
@@ -190,7 +191,7 @@ pub fn show(
             if ui
                 .add_enabled(
                     !selected.is_empty(),
-                    egui::Button::new("添加选中内容到 AI 对话"),
+                    egui::Button::new(tr("添加选中内容到 AI 对话")),
                 )
                 .clicked()
             {
@@ -714,11 +715,14 @@ pub fn show(
     if let Some(text) = tab.pending_paste.clone() {
         let mut decision = None;
         egui::Modal::new(egui::Id::unique(("paste", tab.id))).show(ui.ctx(), |ui| {
-            ui.heading("确认多行粘贴");
-            ui.label("多行文本可能立即执行命令。请确认目标连接和内容。");
+            ui.heading(tr("确认多行粘贴"));
+            ui.label(tr("多行文本可能立即执行命令。请确认目标连接和内容。"));
             ui.label(format!(
-                "目标：{}@{}:{}",
-                tab.profile.username, tab.profile.host, tab.profile.port
+                "{}{}@{}:{}",
+                tr("目标："),
+                tab.profile.username,
+                tab.profile.host,
+                tab.profile.port
             ));
             egui::ScrollArea::vertical()
                 .max_height(200.0)
@@ -726,10 +730,10 @@ pub fn show(
                     ui.monospace(&text);
                 });
             ui.horizontal(|ui| {
-                if ui.button("取消").clicked() {
+                if ui.button(tr("取消")).clicked() {
                     decision = Some(false);
                 }
-                if ui.button("粘贴").clicked() {
+                if ui.button(tr("粘贴")).clicked() {
                     decision = Some(true);
                 }
             });

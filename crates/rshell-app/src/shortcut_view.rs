@@ -1,5 +1,5 @@
 use super::{Action, App, Pending, Profile, Protocol, egui, settings_view};
-use crate::i18n::tr;
+use crate::i18n::{is_en, tr};
 
 impl App {
     pub(super) fn pinned_sessions(&self) -> impl Iterator<Item = &Profile> {
@@ -59,7 +59,7 @@ impl App {
             let response = egui::Modal::new(egui::Id::unique("shortcut_info")).show(ctx, |ui| {
                 settings_view::dialog_style(ui, self.config.ui_font_size);
                 ui.set_width((viewport.width() - 36.0).clamp(180.0, 420.0));
-                ui.heading("会话信息");
+                ui.heading(tr("会话信息"));
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height((viewport.height() - 120.0).max(60.0))
@@ -67,20 +67,20 @@ impl App {
                         let protocol = match profile.protocol {
                             Protocol::Ssh => "SSH",
                             Protocol::Telnet => "Telnet",
-                            Protocol::Serial => "串口",
+                            Protocol::Serial => tr("串口"),
                         };
                         for (label, value) in [
-                            ("名称", profile.name.clone()),
-                            ("协议", protocol.into()),
-                            ("连接地址", profile.endpoint()),
-                            ("所在文件夹", self.config.folder_path(profile.folder_id)),
+                            (tr("名称"), profile.name.clone()),
+                            (tr("协议"), protocol.into()),
+                            (tr("连接地址"), profile.endpoint()),
+                            (tr("所在文件夹"), self.config.folder_path(profile.folder_id)),
                         ] {
                             ui.weak(label);
                             ui.add(egui::Label::new(value).wrap());
                         }
                     });
                 ui.separator();
-                ui.button("关闭").clicked()
+                ui.button(tr("关闭")).clicked()
             });
             if response.inner || response.should_close() {
                 self.shortcut_info = None;
@@ -101,7 +101,9 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.heading(tr("管理快捷栏"));
                     ui.weak(if count == 0 {
-                        "点击「添加会话」把常用服务器固定到快捷栏".to_owned()
+                        tr("点击「添加会话」把常用服务器固定到快捷栏").to_owned()
+                    } else if is_en() {
+                        format!("{count} pinned · select one to reorder")
                     } else {
                         format!("已固定 {count} 个会话 · 选中后可调整顺序")
                     });
@@ -109,11 +111,11 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let available = self.has_unpinned_sessions();
                     ui.add_enabled_ui(available, |ui| {
-                        ui.menu_button("＋ 添加会话", |ui| self.shortcut_picker(ui))
+                        ui.menu_button(tr("＋ 添加会话"), |ui| self.shortcut_picker(ui))
                     })
                     .inner
                     .response
-                    .on_disabled_hover_text("没有可添加的已保存会话");
+                    .on_disabled_hover_text(tr("没有可添加的已保存会话"));
                 });
             });
             ui.add_space(4.0);
@@ -128,7 +130,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     if shortcuts.is_empty() {
                         ui.add_space(18.0);
-                        ui.vertical_centered(|ui| ui.weak("快捷栏为空"));
+                        ui.vertical_centered(|ui| ui.weak(tr("快捷栏为空")));
                         ui.add_space(18.0);
                     }
                     for (position, profile) in shortcuts.iter().enumerate() {
@@ -221,7 +223,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let selected = self.shortcut_selection;
-                for (label, target, before) in [("↑ 上移", previous, true), ("↓ 下移", next, false)]
+                for (label, target, before) in [
+                    (tr("↑ 上移"), previous, true),
+                    (tr("↓ 下移"), next, false),
+                ]
                 {
                     if ui
                         .add_enabled(target.is_some(), egui::Button::new(label))
@@ -241,7 +246,7 @@ impl App {
                     .add_enabled(
                         selected.is_some(),
                         egui::Button::new(
-                            egui::RichText::new("移除").color(egui::Color32::from_rgb(220, 90, 90)),
+                            egui::RichText::new(tr("移除")).color(egui::Color32::from_rgb(220, 90, 90)),
                         ),
                     )
                     .on_hover_text(tr("从快捷栏移除"))
@@ -252,7 +257,7 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(
-                        egui::Button::new(egui::RichText::new("完成").color(egui::Color32::WHITE))
+                        egui::Button::new(egui::RichText::new(tr("完成")).color(egui::Color32::WHITE))
                             .fill(surface.accent)
                             .min_size(egui::vec2(72.0, 0.0)),
                     )

@@ -139,7 +139,9 @@ impl App {
             .show(ctx, |ui| {
             super::settings_view::dialog_style(ui, self.config.ui_font_size);
             ui.set_width((ctx.content_rect().width() - 72.0).clamp(160.0, 480.0));
-            ui.heading("软件更新");
+            ui.heading("RShell");
+            ui.label(egui::RichText::new(tr("原生 Rust 终端与 SSH 客户端")).weak());
+            ui.add_space(4.0);
             egui::Frame::new()
                 .fill(ui.visuals().faint_bg_color)
                 .corner_radius(8.0)
@@ -147,10 +149,21 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.weak("当前版本");
+                        ui.weak(tr("当前版本"));
                         ui.monospace(concat!("v", env!("CARGO_PKG_VERSION")));
+                        let check_label = if self.updates.release.is_none()
+                            && self.updates.status.is_empty()
+                            && self.updates.error.is_empty()
+                        {
+                            tr("检查更新")
+                        } else {
+                            tr("重新检查")
+                        };
                         if ui
-                            .add_enabled(self.updates.task.is_none(), egui::Button::new("重新检查"))
+                            .add_enabled(
+                                self.updates.task.is_none(),
+                                egui::Button::new(check_label),
+                            )
                             .clicked()
                         {
                             check = true;
@@ -158,16 +171,18 @@ impl App {
                     });
                     if let Some(release) = &self.updates.release {
                         ui.horizontal_wrapped(|ui| {
-                            ui.weak("最新稳定版本");
+                            ui.weak(tr("最新稳定版本"));
                             ui.monospace(format!("v{}", release.version));
                         });
                     }
                 });
             ui.hyperlink_to(
-                "GitHub 发布页面 · gooddayday009/rshell",
+                tr("GitHub 发布页面 · gooddayday009/rshell"),
                 update::RELEASES_URL,
             );
-            ui.label(&self.updates.status);
+            if !self.updates.status.is_empty() {
+                ui.label(tr(&self.updates.status));
+            }
             if self.updates.task.is_some() {
                 if self.updates.total > 0 {
                     let bytes = self.updates.progress.load(Ordering::Relaxed);
@@ -185,16 +200,16 @@ impl App {
                 }
             }
             if !self.updates.error.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &self.updates.error);
+                ui.colored_label(ui.visuals().error_fg_color, tr(&self.updates.error));
             }
             if let Some(release) = &self.updates.release {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for package in &release.packages {
                         let label = if package.installer {
-                            "下载安装包"
+                            tr("下载安装包")
                         } else {
-                            "下载便携 ZIP"
+                            tr("下载便携 ZIP")
                         };
                         if ui
                             .add_enabled(self.updates.task.is_none(), egui::Button::new(label))
@@ -212,25 +227,25 @@ impl App {
             }
             if let Some(path) = &self.updates.downloaded {
                 ui.add_space(4.0);
-                ui.label(format!("文件：{}", path.display()));
+                ui.label(format!("{}{}", tr("文件："), path.display()));
                 if path.to_string_lossy().ends_with("-setup.exe") {
-                    if ui.add_enabled(self.updates.task.is_none(), egui::Button::new("安装并重启…")).clicked() {
+                    if ui.add_enabled(self.updates.task.is_none(), egui::Button::new(tr("安装并重启…"))).clicked() {
                         self.updates.confirm_install = true;
                     }
                     if self.updates.confirm_install {
-                        ui.label("安装将关闭所有 SSH 和本地终端会话，完成后重新打开 RShell。请先保存当前工作。");
+                        ui.label(tr("安装将关闭所有 SSH 和本地终端会话，完成后重新打开 RShell。请先保存当前工作。"));
                         ui.horizontal(|ui| {
-                            if ui.add_enabled(self.updates.task.is_none(), egui::Button::new("确认安装并重启")).clicked() { install = Some(path.clone()); }
-                            if ui.button("暂不安装").clicked() { self.updates.confirm_install = false; }
+                            if ui.add_enabled(self.updates.task.is_none(), egui::Button::new(tr("确认安装并重启"))).clicked() { install = Some(path.clone()); }
+                            if ui.button(tr("暂不安装")).clicked() { self.updates.confirm_install = false; }
                         });
                     }
                 } else {
-                    ui.label(if cfg!(windows) { "自动安装请下载 Windows 安装包；便携 ZIP 可自行解压使用。" } else { "下载 ZIP 后解压，退出 RShell 并将 RShell.app 拖入应用程序目录。" });
+                    ui.label(if cfg!(windows) { tr("自动安装请下载 Windows 安装包；便携 ZIP 可自行解压使用。") } else { tr("下载 ZIP 后解压，退出 RShell 并将 RShell.app 拖入应用程序目录。") });
                 }
                 if ui
                     .add_enabled(
                         self.updates.task.is_none(),
-                        egui::Button::new("打开所在目录"),
+                        egui::Button::new(tr("打开所在目录")),
                     )
                     .clicked()
                 {
@@ -239,14 +254,14 @@ impl App {
             }
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("关闭").clicked() {
+                if ui.button(tr("关闭")).clicked() {
                     self.updates.open = false;
                 }
-                if self.updates.task.is_some() && ui.button("取消任务").clicked() {
+                if self.updates.task.is_some() && ui.button(tr("取消任务")).clicked() {
                     if let Some(task) = self.updates.task.take() {
                         task.abort.abort();
                     }
-                    self.updates.status = "任务已取消，可重新检查或下载".into();
+                    self.updates.status = tr("任务已取消，可重新检查或下载").into();
                 }
             });
         });
@@ -418,8 +433,6 @@ mod tests {
         assert!(app.updates.task.is_none());
         assert!(app.updates.status.contains("已取消"));
         assert!(app.tabs[0].test_sent.is_empty());
-        app.updates.open = false;
-        app.about_open = true;
         render(&mut app, vec![]);
         let output = render(&mut app, vec![egui::Event::Text("about dialog".into())]);
         for text in [
@@ -456,6 +469,6 @@ mod tests {
                 ],
             );
         }
-        assert!(!app.about_open);
+        assert!(!app.updates.open);
     }
 }
