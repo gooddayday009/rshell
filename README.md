@@ -1,69 +1,76 @@
 # RShell
 
-RShell 是面向 Windows x64 的原生终端与 SSH 客户端，使用 Rust 开发，集成多会话管理、文件传输和 AI 助手，适合日常服务器运维与本地命令行操作。  
+RShell 是面向 Windows x64 的原生终端与 SSH 客户端，基于 Rust 构建。以**后量子凭据加密**与**本地终端/命令行能力**为核心，集成多协议远程连接、SFTP 文件传输、AI 助手与外部 MCP，适合日常本地开发与服务器运维。
 
-<img width="1398" height="806" alt="PixPin_2026-11-03_15-35-45" src="https://github.com/user-attachments/assets/d17b3745-6815-43b0-b389-041f2d7017b8" />
+<img width="1398" height="806" alt="RShell 主界面" src="https://github.com/user-attachments/assets/d17b3745-6815-43b0-b389-041f2d7017b8" />
 
+## 重点能力
 
-Windows 外部 MCP 可从「选项 → MCP 设置」打开。接入方式用于绑定终端和复制 stdio 配置，能力页说明可用工具，权限管理可设置全局默认权限和单个连接的例外，历史命令保留本地调用记录。
+### 后量子凭据加密与安全
 
-## 主要功能
+- **ML-KEM-1024 后量子保护**：Windows 上新保存的会话密码、私钥口令、模型 API Key 与 JumpServer 凭据，均采用 **ML-KEM-1024** 后量子密钥封装机制保护数据密钥，再以 **AES-256-GCM** 加密落盘。
+- **硬件与用户绑定**：解封装密钥由 Windows DPAPI 结合当前用户与系统盘硬件标识（序列号 / VPD / 磁盘签名）共同保护，防止凭据文件脱离本机后被离线解密；更换系统盘或 Windows 用户后需重新录入或通过加密备份恢复。
+- **加密会话迁移（`.rsh`）**：通过「文件 → 导入/导出 → 导出全部 RShell 会话 (.rsh)…」设置至少 16 位主密码，使用 **Argon2id + AES-256-GCM** 加密导出全部会话配置及已保存的 SSH 登录密码，便于跨设备安全迁移（私钥及口令、主机信任、目录分组、JumpServer 登录和模型密钥需在目标设备单独配置；`.xts` 仅交换 Xshell 配置）。
+- **主机密钥与执行边界**：SSH 首次连接自动记录主机密钥，密钥变更时强制阻断；AI 建议命令仅作为可编辑草稿展示，执行前须逐次人工确认。
 
-终端标签右键菜单支持将已保存会话“添加到快捷栏”，已添加时可“从快捷栏移除”；本地终端、JumpServer 标签和未保存临时会话不适用。
+### 本地终端与本地工具链
 
-Windows 安装包和便携包必须同时保留 `rshell.exe`、`rshell-cli.exe` 和 `rshell-shell.exe`。内置 Shell 由同目录的 `rshell-shell.exe` 提供；出现“缺少内置 Shell 组件”时，请重新安装包含该组件的完整 RShell 安装包。
+- **开箱即用的内置 Shell（默认）**：启动页、新建标签和断线回退默认运行 **RShell 内置 Shell（rubash，`rshell-shell.exe`）**，不依赖 Git for Windows，提供本机目录提示符与 Bash 兼容语法；安装目录或便携包需同时保留 `rshell.exe`、`rshell-cli.exe` 与 `rshell-shell.exe`。
+- **多本地 Shell 切换**：可在「设置 → 会话 → 默认 Shell」切换为本机 **Git Bash**（默认以 `--noprofile --norc -i` 快速启动，需本机已安装 Git for Windows）或 **本地 PowerShell**，并支持自定义程序路径与自动检测。
+- **断线无缝回退本地**：远端会话断开后，原终端滚动历史默认保留；按回车即可在原标签切回默认本地 Shell，点击工具栏“重新连接”可恢复原远端连接。
+- **本地命令行 CLI（`rshell-cli.exe`）**：面向本机脚本与自动化流程，支持 SSH 远程命令、SFTP 传输、按内容同步目录及 JumpServer 目标操作。默认关闭，需在「设置 → 会话」显式开启，详见 [CLI 使用说明](docs/CLI.md)。
+- **本地外部 MCP 与审计**：在「选项 → MCP 设置」中支持外部 AI 客户端通过 stdio 接入当前终端，提供全局默认权限、单连接例外授权与本地历史调用记录，详见 [MCP 配置说明](docs/MCP连接方案.md)。
 
-Windows 内置 Shell 提示符使用本机目录格式，例如 `RShell C:\Users\Administrator\>`，切换目录后自动更新；命令仍使用内置 Shell 的 Bash 兼容语法。
-内置 `ls` 无参数时列出当前 Shell 目录，`ls .`、子目录和 `..` 同样相对当前目录解析。
+## 其他核心特性
 
-- **多种连接**：SSH、本地 Bash / PowerShell、Telnet 和串口，支持 JumpServer 堡垒机资产同步与连接。
-  - SSH 服务端要求键盘交互认证时，桌面版会显示验证窗口。按服务端提示输入密码、一次性验证码或其他应答，然后选择「继续」。支持密码或私钥之后的多轮验证，验证应答随本次连接使用。CLI 遇到需要输入的挑战时会提示改用桌面版。
-  - 直连 JumpServer SSH 时，在 `Option>` 输入屏幕上显示的方式编号，再按提示输入对应验证码。RShell 会去掉这两类应答首尾的空白，并掩码显示验证码。
-- **命令行 CLI**：默认关闭，需在“设置 → 会话”显式启用。`rshell-cli.exe` 支持 SSH 命令、SFTP 和按内容同步目录。JumpServer 模式按资产 UUID 选择授权目标，通过 KoKo 执行 SSH 命令、列举目录及上传下载单个文件。用法和验收状态见 [CLI 使用说明](docs/CLI.md)。
-- **SSH 保活**：默认连续 60 秒未收到服务器数据时发送 SSH 保活消息。在「设置 → 连接与保活」修改「全局默认」，未单独设置的 SSH 会话会在下次连接时自动使用该值。个别会话可在同一页取消「使用全局默认」并保存自己的设置。
-- **SSH 隧道**：本地端口转发、远程端口转发和 SOCKS5 动态代理；支持仅隧道连接，规则随会话保存，显示监听状态及最近连接错误。通过“文件 → 新建 SSH 隧道连接”或会话设置中的“SSH 隧道”配置，详见[隧道使用说明](docs/TUNNELS.md)。
-- **会话管理**：`Ctrl+Shift+R`（可在设置 → 快捷键 → 会话搜索中修改）快速聚焦会话搜索，输入后用 `↓/↑` 选择、`Enter` 打开、`Esc` 返回终端。文件夹分组、多标签、终端分屏，以及 RShell / Xshell 会话导入导出。文件夹使用随主题变化的 Lucide 展开/收起图标；文件夹和会话均可整行拖动，拖到行的上/下边缘排序、文件夹中部移入、“所有会话”移回顶层，顺序自动保存，支持混合排列。导出直接保存全部已保存会话，无需选择会话；Xshell 格式导出全部 SSH/Telnet 会话，跳过串口。导入的空用户名会话可原样导出，连接前需补齐用户名。
-- **文件传输**：内置 SSH 会话支持 SFTP 和 ZMODEM（sz / rz）。SFTP 使用独立原生窗口，可拖动到主窗口外或其他显示器，独立缩放且不阻塞主窗口操作；左侧为远程目录、右侧默认打开系统桌面（支持重定向桌面），下方显示传输队列；中间和下方分隔条可拖动调整比例，文件夹以主题适配的金色图标和文件夹标记区分，文件显示类型与大小。点击图标、名称、大小或行内空白均可整行选中高亮；左右两栏各有文件名查找框，在当前目录内筛选（支持中文、不区分大小写），清除后恢复全部条目。队列用文字和彩色状态标签区分任务，可按进行中、已完成、失败、已暂停筛选；两侧文件或文件夹右键可重命名、删除；重命名不覆盖同名目标，删除必须在显示主机及完整路径的弹窗中确认，递归删除文件夹且不进入回收站。双击打开文件夹，选中后上传/下载，也可跨栏拖动文件或文件夹、从资源管理器拖入远程栏。文件夹递归传输，任务可暂停和校验后续传。同名文件不覆盖；续传记录限当前会话，关闭面板后台继续，关闭会话或退出程序后不保留。
-- **AI 助手**：围绕终端上下文进行问答、命令生成与解释、报错排查；建议命令可编辑，执行前需逐次确认。
-- **个性化界面**：深浅主题、字体与字号设置、终端缩放和历史回看；滚轮与触控板按平滑位移累计滚动。终端内 Ctrl+V 发送给远端应用（如 Vim 可视块模式），粘贴使用 Ctrl+Shift+V 或 Shift+Insert。
-- **密钥与更新**：SSH 主机密钥校验、用户密钥管理，以及应用内更新检查与下载校验；更新窗口的 GitHub 发布页链接通过系统默认浏览器打开。
-  - SSH 会话设置选择「私钥」认证后，可在「用户密钥」下拉框选择已生成或导入的密钥，也可继续浏览普通私钥文件。托管密钥无需填写口令；列表支持后台加载与手动刷新。管理器支持点击整行选中密钥，悬停查看指纹。
+- **多协议远程连接**：支持 SSH、Telnet、串口及 JumpServer 堡垒机资产同步与连接。SSH 支持密码、托管/文件私钥、多轮键盘交互认证（含二次验证码）、60 秒默认保活（全局或单会话配置），以及本地/远程端口转发与 SOCKS5 隧道，详见 [SSH 隧道说明](docs/TUNNELS.md)。
+- **会话管理与终端体验**：文件夹分组、多标签、分屏、快捷栏与拖拽混合排序，`Ctrl+Shift+R` 快速搜索会话；支持深浅主题、平滑滚轮/触控板滚动与历史回看；终端内 `Ctrl+V` 透传给远端应用，粘贴使用 `Ctrl+Shift+V` 或 `Shift+Insert`。详见 [会话树说明](docs/SESSION_TREE.md) 与 [快捷键列表](docs/SHORTCUTS.md)。
+- **独立窗口文件传输**：内置 SFTP 与 ZMODEM（`sz` / `rz`）。SFTP 使用独立原生窗口，可拖至副屏且不阻塞主窗口，支持双栏过滤、拖拽上传/下载、目录递归传输、暂停与校验续传，以及带路径确认的安全删除。
+- **内置 AI 助手**：围绕当前终端有限上下文提供问答、命令生成与解释、报错排查，支持随时开关上下文附带。
 
-## 会话密码与加密导出
+## 下载与安装
 
-Windows 上新保存的会话密码、私钥口令、模型 API Key 和 JumpServer 凭据使用 ML-KEM-1024 封装数据密钥，再以 AES-256-GCM 加密。Windows DPAPI 使用当前用户及系统盘设备序列号（云主机或虚拟磁盘未提供序列号时回退为 VPD 设备标识或磁盘签名）保护解封装密钥。旧的本机凭据仍可读取，下次保存时升级。如果无法读取系统盘标识，保存会报错。更换系统盘或 Windows 用户后，需重新录入凭据，或从加密导出文件恢复会话密码。
+从 [GitHub Releases](https://github.com/gooddayday009/rshell/releases) 下载 Windows x64 安装包或便携 ZIP（支持 Windows 10 1809、Windows 11 及更新版本）。
 
-在「文件 → 导入/导出」中选择「导出全部 RShell 会话 (.rsh)…」，设置并确认至少 16 个字符的主密码。文件包含所有会话配置及已保存的 SSH 登录密码，使用 Argon2id 派生密钥及 AES-256-GCM 加密，可在另一台电脑用同一主密码导入。导入后，密码由目标电脑的本机凭据存储重新保护。导入仅支持新版加密 `.rsh` 文件。导出会记录各会话当时生效的保活值，导入后作为会话自定义设置。私钥及口令、主机信任、目录分组、JumpServer 登录和模型密钥需在目标电脑单独配置。`.xts` 仅交换 Xshell 会话配置。
+- **PATH 配置**：安装器默认勾选将安装目录加入当前用户 `PATH`（卸载时同步移除），便携包不修改 `PATH`。加入 `PATH` 不会自动启用 CLI。
+- **按需组件**：AI 助手需自行配置模型接口；Agent 组件按需下载，详见 [Agent 组件说明](docs/AGENT_COMPONENT.md)。
 
+## 项目状态与平台说明
 
-## macOS 历史版本
+- **实现与验收状态**：各项能力的已实现、已验证与待验收清单分开记录于 [当前状态](docs/STATUS.md)。
+- **macOS 历史版本**：macOS GUI 已停止维护，不再提供新版本打包与发布，历史说明见 [macOS 文档](docs/MACOS.md)。
 
-macOS GUI 已停止维护，后续版本仅提供 Windows x64 安装包和便携包。旧版使用说明见 [macOS 历史文档](docs/MACOS.md)。
+## 本地构建与测试
 
-## 下载使用
+需安装 Rust 工具链与 Windows 构建环境，常用脚本位于 `scripts/`：
 
-从 [GitHub Releases](https://github.com/gooddayday009/rshell/releases) 下载 Windows x64 安装包或便携 ZIP。支持 Windows 10 1809、Windows 11 及更新系统。安装器默认勾选“加入用户 PATH（命令行工具）”组件，把安装目录写入当前用户 PATH，可在组件页取消，卸载时同步移除；便携 ZIP 不修改 PATH。命令行能否执行仍由“设置 → 会话”的 CLI 开关控制，加入 PATH 不代表启用。
+```powershell
+# 开发运行
+.\scripts\dev.ps1
 
-启动页和“+”默认在 RShell 标签内运行 **Git Bash**，可在“设置 → 会话 → 默认 Shell”选择 PowerShell。需要本机安装 Git for Windows（标准安装目录或 Git 的 `cmd` 目录已加入 PATH）；找不到时显示安装提示，不会启动 WSL 或静默切换其他 Shell。支持真实 Bash 的变量、引用、数组、函数、循环、命令替换、管道、重定向和脚本，以及 Git 自带的 `ls`、`grep`、`sed`、`awk`、`find` 等工具。Windows 盘符使用 `/c/`、`/d/` 路径；这不是 Linux 内核环境，不提供 `systemd` 或 Linux 软件包管理器。
+# 运行测试（提交交付前执行）
+.\scripts\test.ps1
 
-Bash 默认以 `--noprofile --norc -i` 启动，避免启动脚本拖慢首次输入；需要自定义配置时可手动 `source ~/.bashrc`。支持文件名 Tab 补全、上下键命令历史和 Ctrl+C 中断；默认会话历史最多 1000 条，不写入磁盘。所有本地命令作用于 Windows 本机文件。原来的 `connect` / `reconnect` 提示符命令已由真实 Bash 替代，建立 SSH 使用连接工具栏或会话列表。
+# 构建发布产物
+.\scripts\build.ps1
+```
 
-远端断开后，按回车在原标签进入默认本地 Shell，旧画面保留在滚动历史中；工具栏“重新连接”仍连接原远端目标。远端执行 `exit`、手动断开或异常结束均保留记录；“清除滚动缓冲区，当连接关闭”默认关闭，主动开启才清空。历史仍受容量上限约束，关闭标签时释放。AI 功能需配置模型接口；Agent 组件按需下载。
+更多本地测试、烟雾测试与截图验证步骤见 [本地测试指南](docs/LOCAL_TESTING.md)。
 
-退出确认框使用分隔清晰的标题、提示和右对齐按钮，颜色跟随深浅主题。开发时可用 `--demo --smoke-test --smoke-confirm-exit` 单独检查布局，配置与截图步骤见 [本地测试指南](docs/LOCAL_TESTING.md)。
+## 文档索引
 
-## 更多资料
+- [当前状态](docs/STATUS.md) — 已实现、已验证与待验收清单
+- [项目架构](docs/ARCHITECTURE.md) — `rshell-app` / `rshell-core` / `rshell-terminal` 分层说明
+- [快捷键](docs/SHORTCUTS.md) — 常用快捷键与自定义说明
+- [会话树排序与移动](docs/SESSION_TREE.md) — 分组、拖拽与排序规则
+- [SSH 隧道](docs/TUNNELS.md) — 本地/远程转发与 SOCKS5 配置
+- [命令行 CLI](docs/CLI.md) — `rshell-cli.exe` 用法与权限开关
+- [外部 AI 的 MCP 配置](docs/MCP连接方案.md) — MCP 接入、权限与审计历史
+- [JumpServer 集成方案](docs/JumpServer集成方案.md) — 资产同步与认证说明
+- [Agent 组件说明](docs/AGENT_COMPONENT.md) — Agent 下载与使用说明
+- [本地测试指南](docs/LOCAL_TESTING.md) — 单元、回环及 GUI 验证步骤
+- [打包与发布](docs/RELEASING.md) — GitHub Actions 自动打包与发布流程
 
-- [快捷键](docs/SHORTCUTS.md)
-- [会话树排序与移动](docs/SESSION_TREE.md)
-- [命令行 CLI](docs/CLI.md)
-- [外部 AI 的 MCP 配置与历史命令](docs/MCP连接方案.md)
-- [项目架构](docs/ARCHITECTURE.md)
-- [SSH 隧道](docs/TUNNELS.md)
-- [JumpServer 集成方案](docs/JumpServer集成方案.md)
-- [Agent 组件说明](docs/AGENT_COMPONENT.md)
-- [GitHub 自动打包与发布](docs/RELEASING.md)
-
-## 许可
+## 许可证
 
 RShell 自有代码采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，允许非商业用途的使用、修改和分发；商业使用需另行取得授权。第三方依赖与字体遵循各自许可证。
