@@ -2,7 +2,7 @@
 
 RShell 是面向 Windows x64 的原生终端与 SSH 客户端，基于 Rust 构建。以**后量子凭据加密**与**本地终端/命令行能力**为核心，集成多协议远程连接、SFTP 文件传输、AI 助手与外部 MCP，适合日常本地开发与服务器运维。
 
-<img width="1597" height="810" alt="image" src="https://github.com/user-attachments/assets/4d35b55d-fdb7-4628-9585-981fd8866e0d" />
+![Uploading image.png…]()
 
 ## 重点能力
 
