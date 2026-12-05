@@ -146,33 +146,194 @@ fn system_disk_serial() -> Result<Vec<u8>> {
     let number = extents.Extents[0].DiskNumber;
     let disk =
         open_device(&format!(r"\\.\PhysicalDrive{number}")).context("无法打开 Windows 系统盘")?;
+    if let Some(serial) = query_storage_serial(&disk)? {
+        return Ok(serial);
+    }
+    if let Some(vpd_id) = query_storage_vpd_id(&disk) {
+        return Ok(vpd_id);
+    }
+    if let Some(layout_id) = query_disk_layout_id(&disk) {
+        return Ok(layout_id);
+    }
+    anyhow::bail!("Windows 系统盘未提供设备序列号")
+}
+
+fn query_storage_serial(disk: &File) -> Result<Option<Vec<u8>>> {
     // STORAGE_PROPERTY_QUERY with StorageDeviceProperty and PropertyStandardQuery.
     let query = [StorageDeviceProperty, PropertyStandardQuery, 0];
     let mut descriptor = [0u8; 4096];
     let len = query_device(
-        &disk,
+        disk,
         IOCTL_STORAGE_QUERY_PROPERTY,
         &query,
         descriptor.as_mut_ptr(),
         descriptor.len(),
     )
     .context("无法查询 Windows 系统盘设备序列号")?;
+    parse_storage_serial(&descriptor[..len])
+}
+
+fn parse_storage_serial(descriptor: &[u8]) -> Result<Option<Vec<u8>>> {
     let offset_field = offset_of!(STORAGE_DEVICE_DESCRIPTOR, SerialNumberOffset);
-    ensure!(
-        len >= offset_field + 4 && len <= descriptor.len(),
-        "系统盘设备描述符无效"
-    );
+    ensure!(descriptor.len() >= offset_field + 4, "系统盘设备描述符无效");
     let offset = u32::from_le_bytes(descriptor[offset_field..][..4].try_into()?) as usize;
-    ensure!(
-        offset >= offset_field + 4 && offset < len,
-        "Windows 系统盘未提供设备序列号"
-    );
-    let serial = CStr::from_bytes_until_nul(&descriptor[offset..len])
+    if offset < offset_field + 4 || offset >= descriptor.len() {
+        return Ok(None);
+    }
+    let serial = CStr::from_bytes_until_nul(&descriptor[offset..])
         .context("Windows 系统盘设备序列号格式无效")?
         .to_bytes()
         .trim_ascii();
-    ensure!(!serial.is_empty(), "Windows 系统盘设备序列号为空");
-    Ok(serial.to_vec())
+    if serial.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serial.to_vec()))
+}
+
+fn query_storage_vpd_id(disk: &File) -> Option<Vec<u8>> {
+    let query = [StorageDeviceIdProperty, PropertyStandardQuery, 0];
+    let mut descriptor = [0u8; 4096];
+    let len = query_device(
+        disk,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        &query,
+        descriptor.as_mut_ptr(),
+        descriptor.len(),
+    )
+    .ok()?;
+    parse_storage_vpd_id(&descriptor[..len])
+}
+
+fn parse_storage_vpd_id(descriptor: &[u8]) -> Option<Vec<u8>> {
+    let count_field = offset_of!(STORAGE_DEVICE_ID_DESCRIPTOR, NumberOfIdentifiers);
+    let ids_field = offset_of!(STORAGE_DEVICE_ID_DESCRIPTOR, Identifiers);
+    if descriptor.len() < ids_field {
+        return None;
+    }
+    let count = u32::from_le_bytes(descriptor[count_field..][..4].try_into().ok()?) as usize;
+    let id_header = offset_of!(STORAGE_IDENTIFIER, Identifier);
+    let mut pos = ids_field;
+    let mut entries = Vec::new();
+    for _ in 0..count.min(64) {
+        if pos + id_header > descriptor.len() {
+            break;
+        }
+        let item = &descriptor[pos..];
+        let code_set = i32::from_le_bytes(
+            item[offset_of!(STORAGE_IDENTIFIER, CodeSet)..][..4]
+                .try_into()
+                .ok()?,
+        );
+        let id_type = i32::from_le_bytes(
+            item[offset_of!(STORAGE_IDENTIFIER, Type)..][..4]
+                .try_into()
+                .ok()?,
+        );
+        let id_size = u16::from_le_bytes(
+            item[offset_of!(STORAGE_IDENTIFIER, IdentifierSize)..][..2]
+                .try_into()
+                .ok()?,
+        ) as usize;
+        let next_offset = u16::from_le_bytes(
+            item[offset_of!(STORAGE_IDENTIFIER, NextOffset)..][..2]
+                .try_into()
+                .ok()?,
+        ) as usize;
+        let assoc = i32::from_le_bytes(
+            item[offset_of!(STORAGE_IDENTIFIER, Association)..][..4]
+                .try_into()
+                .ok()?,
+        );
+        if id_header.saturating_add(id_size) > item.len() {
+            break;
+        }
+        if assoc == StorageIdAssocDevice && id_size > 0 {
+            let raw = &item[id_header..id_header + id_size];
+            let value = if code_set == StorageIdCodeSetAscii || code_set == StorageIdCodeSetUtf8 {
+                let trimmed = raw
+                    .split(|&b| b == 0)
+                    .next()
+                    .unwrap_or_default()
+                    .trim_ascii();
+                (!trimmed.is_empty()).then(|| trimmed.to_vec())
+            } else {
+                raw.iter().any(|&b| b != 0).then(|| raw.to_vec())
+            };
+            if let Some(value) = value {
+                entries.push((code_set, id_type, value));
+            }
+        }
+        if next_offset == 0 {
+            break;
+        }
+        if next_offset < id_header.saturating_add(id_size)
+            || pos.saturating_add(next_offset) > descriptor.len()
+        {
+            break;
+        }
+        pos += next_offset;
+    }
+    entries.sort();
+    entries.dedup();
+    if entries.is_empty() {
+        return None;
+    }
+    let mut encoded = b"rshell-vpd83\0".to_vec();
+    encoded.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (code_set, id_type, value) in entries {
+        encoded.extend_from_slice(&code_set.to_le_bytes());
+        encoded.extend_from_slice(&id_type.to_le_bytes());
+        encoded.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        encoded.extend_from_slice(&value);
+    }
+    Some(encoded)
+}
+
+fn query_disk_layout_id(disk: &File) -> Option<Vec<u8>> {
+    let mut layout = [0u8; 4096];
+    let len = query_device(
+        disk,
+        IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+        &[],
+        layout.as_mut_ptr(),
+        layout.len(),
+    )
+    .ok()?;
+    parse_disk_layout_id(&layout[..len])
+}
+
+fn parse_disk_layout_id(layout: &[u8]) -> Option<Vec<u8>> {
+    let header_len = offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry);
+    if layout.len() < header_len {
+        return None;
+    }
+    let style = u32::from_le_bytes(
+        layout[offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionStyle)..][..4]
+            .try_into()
+            .ok()?,
+    ) as i32;
+    let union_offset = offset_of!(DRIVE_LAYOUT_INFORMATION_EX, Anonymous);
+    if style == PARTITION_STYLE_GPT {
+        let guid_offset = union_offset + offset_of!(DRIVE_LAYOUT_INFORMATION_GPT, DiskId);
+        let guid = layout.get(guid_offset..guid_offset + 16)?;
+        if guid.iter().all(|&b| b == 0) {
+            return None;
+        }
+        let mut encoded = b"rshell-gpt\0".to_vec();
+        encoded.extend_from_slice(guid);
+        Some(encoded)
+    } else if style == PARTITION_STYLE_MBR {
+        let sig_offset = union_offset + offset_of!(DRIVE_LAYOUT_INFORMATION_MBR, Signature);
+        let sig = layout.get(sig_offset..sig_offset + 4)?;
+        if sig == [0; 4] {
+            return None;
+        }
+        let mut encoded = b"rshell-mbr\0".to_vec();
+        encoded.extend_from_slice(sig);
+        Some(encoded)
+    } else {
+        None
+    }
 }
 
 fn open_device(path: &str) -> std::io::Result<File> {
@@ -230,5 +391,90 @@ mod tests {
         *last ^= 1;
         assert!(open_bound(&bound, &envelope).is_err());
         assert!(open_bound(&bound, &envelope[..MAGIC.len() + 1]).is_err());
+    }
+
+    #[test]
+    fn virtual_disk_fallbacks_parse_and_reject_empty_identifiers() {
+        let offset_field = offset_of!(STORAGE_DEVICE_DESCRIPTOR, SerialNumberOffset);
+        let mut no_serial = vec![0u8; offset_field + 8];
+        no_serial[offset_field..offset_field + 4].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(parse_storage_serial(&no_serial).unwrap(), None);
+
+        let serial_offset = (offset_field + 4) as u32;
+        let mut with_serial = vec![0u8; offset_field + 4];
+        with_serial[offset_field..offset_field + 4].copy_from_slice(&serial_offset.to_le_bytes());
+        with_serial.extend_from_slice(b"  SN-001 \0");
+        assert_eq!(
+            parse_storage_serial(&with_serial).unwrap().as_deref(),
+            Some(b"SN-001".as_slice())
+        );
+
+        let ids_field = offset_of!(STORAGE_DEVICE_ID_DESCRIPTOR, Identifiers);
+        let id_header = offset_of!(STORAGE_IDENTIFIER, Identifier);
+        let mut vpd = vec![0u8; ids_field];
+        vpd[offset_of!(STORAGE_DEVICE_ID_DESCRIPTOR, NumberOfIdentifiers)..][..4]
+            .copy_from_slice(&2u32.to_le_bytes());
+
+        let push_identifier = |buf: &mut Vec<u8>, assoc: i32, payload: &[u8], last: bool| {
+            let start = buf.len();
+            buf.resize(start + id_header, 0);
+            buf[start + offset_of!(STORAGE_IDENTIFIER, CodeSet)..][..4]
+                .copy_from_slice(&StorageIdCodeSetBinary.to_le_bytes());
+            buf[start + offset_of!(STORAGE_IDENTIFIER, Type)..][..4]
+                .copy_from_slice(&StorageIdTypeEUI64.to_le_bytes());
+            buf[start + offset_of!(STORAGE_IDENTIFIER, IdentifierSize)..][..2]
+                .copy_from_slice(&(payload.len() as u16).to_le_bytes());
+            let next = if last {
+                0u16
+            } else {
+                (id_header + payload.len()) as u16
+            };
+            buf[start + offset_of!(STORAGE_IDENTIFIER, NextOffset)..][..2]
+                .copy_from_slice(&next.to_le_bytes());
+            buf[start + offset_of!(STORAGE_IDENTIFIER, Association)..][..4]
+                .copy_from_slice(&assoc.to_le_bytes());
+            buf.extend_from_slice(payload);
+        };
+        push_identifier(&mut vpd, StorageIdAssocPort, &[1, 2, 3, 4], false);
+        push_identifier(
+            &mut vpd,
+            StorageIdAssocDevice,
+            &[0xaa, 0xbb, 0xcc, 0xdd],
+            true,
+        );
+        let parsed_vpd = parse_storage_vpd_id(&vpd).unwrap();
+        assert!(parsed_vpd.starts_with(b"rshell-vpd83\0"));
+
+        let mut port_only = vec![0u8; ids_field];
+        port_only[offset_of!(STORAGE_DEVICE_ID_DESCRIPTOR, NumberOfIdentifiers)..][..4]
+            .copy_from_slice(&1u32.to_le_bytes());
+        push_identifier(&mut port_only, StorageIdAssocPort, &[1, 2, 3, 4], true);
+        assert!(parse_storage_vpd_id(&port_only).is_none());
+
+        let header_len = offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry);
+        let union_offset = offset_of!(DRIVE_LAYOUT_INFORMATION_EX, Anonymous);
+        let mut gpt = vec![0u8; header_len];
+        gpt[offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionStyle)..][..4]
+            .copy_from_slice(&(PARTITION_STYLE_GPT as u32).to_le_bytes());
+        assert!(parse_disk_layout_id(&gpt).is_none());
+        gpt[union_offset + offset_of!(DRIVE_LAYOUT_INFORMATION_GPT, DiskId)] = 0x42;
+        assert!(
+            parse_disk_layout_id(&gpt)
+                .unwrap()
+                .starts_with(b"rshell-gpt\0")
+        );
+
+        let mut mbr = vec![0u8; header_len];
+        mbr[offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionStyle)..][..4]
+            .copy_from_slice(&(PARTITION_STYLE_MBR as u32).to_le_bytes());
+        assert!(parse_disk_layout_id(&mbr).is_none());
+        mbr[union_offset + offset_of!(DRIVE_LAYOUT_INFORMATION_MBR, Signature)..][..4]
+            .copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        assert_eq!(
+            parse_disk_layout_id(&mbr).unwrap(),
+            [b"rshell-mbr\0".as_slice(), &0x1234_5678u32.to_le_bytes()].concat()
+        );
+
+        assert!(!system_disk_serial().unwrap().is_empty());
     }
 }

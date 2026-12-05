@@ -4,10 +4,10 @@
 
 ```powershell
 .\scripts\test.ps1 -Smoke
-.\scripts\build-installer.ps1 -MakensisPath 'C:\Program Files (x86)\NSIS\Bin\makensis.exe'
+.\scripts\build-installer.ps1
 ```
 
-安装包在 `dist/RShell-<版本>-windows-x64-setup.exe`，同目录有 SHA-256 文件。按当前用户安装到 `%LOCALAPPDATA%\Programs\RShell`；通过 Windows“已安装的应用”卸载。默认勾选的“加入用户 PATH（命令行工具）”组件把安装目录追加到当前用户 `PATH`（`HKCU\Environment`，写入前去重、保留已有条目与 `%变量%` 引用，广播 `WM_SETTINGCHANGE`，卸载时移除）；可在组件页取消。安装、升级和卸载不删除用户配置或 DPAPI 加密凭据。安装器版本来自 workspace `Cargo.toml`，安装脚本为 `packaging/windows/rshell.nsi`。如 NSIS 不在默认路径，可用 `-MakensisPath` 指定。安装器会先卸载本机已安装的 1.0.0 Inno 版本。
+安装包在 `dist/RShell-<版本>-windows-x64-setup.exe`，同目录有 SHA-256 文件。按当前用户安装到 `%LOCALAPPDATA%\Programs\RShell`；通过 Windows“已安装的应用”卸载。默认勾选的“加入用户 PATH（命令行工具）”组件把安装目录追加到当前用户 `PATH`（`HKCU\Environment`，写入前去重、保留已有条目与 `%变量%` 引用，广播 `WM_SETTINGCHANGE`，卸载时移除）；可在组件页取消。安装、升级和卸载不删除用户配置或 DPAPI 加密凭据。安装器版本来自 workspace `Cargo.toml`，安装脚本为 `packaging/windows/rshell.nsi`。脚本会自动查找默认目录下的 `makensis.exe`，如不在默认路径可用 `-MakensisPath` 指定；已先运行 `build.ps1` 时可加 `-SkipBuild` 复用已编译产物。安装器会先卸载本机已安装的 1.0.0 Inno 版本。
 
 如果已有窗口占用 `target/release/rshell.exe`，可加 `-TargetDirectory target/windows-next` 在独立目录构建。1.0.0 Inno 升级路径尚待实机验证，升级前请备份配置。
 

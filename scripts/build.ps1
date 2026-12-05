@@ -23,7 +23,11 @@ try {
         $flavor = if ($WithAgent) { 'full' } else { 'portable' }
         $bundleName = "RShell-$version-windows-x64-$flavor"
         $bundleDirectory = Join-Path $distDirectory $bundleName
-        if (Test-Path -LiteralPath $bundleDirectory) { throw "Package directory exists: $bundleDirectory" }
+        $zipPath = Join-Path $distDirectory ($bundleName + '.zip')
+        $checksumPath = $zipPath + '.sha256'
+        if (Test-Path -LiteralPath $bundleDirectory) { Remove-Item -LiteralPath $bundleDirectory -Recurse -Force }
+        if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+        if (Test-Path -LiteralPath $checksumPath) { Remove-Item -LiteralPath $checksumPath -Force }
         New-Item -ItemType Directory -Path (Join-Path $bundleDirectory 'docs') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $bundleDirectory 'licenses') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $bundleDirectory 'packaging\windows') -Force | Out-Null
@@ -46,9 +50,9 @@ try {
         Copy-Item -LiteralPath (Join-Path $projectRoot 'crates\rshell-app\assets\lucide\LICENSE') -Destination (Join-Path $bundleDirectory 'licenses\Lucide.txt')
         Copy-Item -LiteralPath (Join-Path $projectRoot 'crates\rshell-app\assets\licenses\rubash-MIT.txt') -Destination (Join-Path $bundleDirectory 'licenses\rubash-MIT.txt')
         $zipPath = Join-Path $distDirectory ($bundleName + '.zip')
-        Compress-Archive -LiteralPath $bundleDirectory -DestinationPath $zipPath
+        Compress-Archive -LiteralPath $bundleDirectory -DestinationPath $zipPath -Force
         $hash = Get-FileHash -LiteralPath $zipPath -Algorithm SHA256
-        "$($hash.Hash)  $([System.IO.Path]::GetFileName($zipPath))" | Set-Content -LiteralPath ($zipPath + '.sha256') -Encoding ascii
+        "$($hash.Hash)  $([System.IO.Path]::GetFileName($zipPath))" | Set-Content -LiteralPath $checksumPath -Encoding ascii
         Write-Host "Portable test package: $zipPath"
     }
 } finally { Pop-Location }

@@ -4,12 +4,13 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-windows
   cancel-in-progress: false
 
 jobs:
@@ -23,20 +24,58 @@ jobs:
       RUST_TEST_THREADS: '2'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Validate release version
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $manifest = Get-Content Cargo.toml -Raw
           $version = [regex]::Match($manifest, '(?ms)^\[workspace\.package\]\s*.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
-          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:RELEASE_TAG -cne "v$version") {
-            throw "Expected a stable vX.Y.Z tag matching Cargo.toml; got $env:RELEASE_TAG ($version)"
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Expected a stable X.Y.Z workspace version in Cargo.toml; got '$version'"
           }
+          $expectedTag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cne $expectedTag) {
+              throw "Expected a stable vX.Y.Z tag matching Cargo.toml; got $env:GITHUB_REF_NAME ($version)"
+            }
+            $releaseTag = $env:GITHUB_REF_NAME
+          } else {
+            $releaseTag = $expectedTag
+          }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $rawRef = gh api "repos/$env:GH_REPO/git/ref/tags/$releaseTag" 2>$null
+          $refExit = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($refExit -eq 0 -and $rawRef) {
+            $tagRef = $rawRef | ConvertFrom-Json
+            $tagSha = $tagRef.object.sha
+            if ($tagRef.object.type -eq 'tag') {
+              $tagObj = (gh api "repos/$env:GH_REPO/git/tags/$tagSha") | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0) { throw "Failed to dereference annotated tag $releaseTag" }
+              $tagSha = $tagObj.object.sha
+            }
+            if ($tagSha -ne $env:GITHUB_SHA) {
+              throw "Tag $releaseTag already points to $tagSha (current commit is $env:GITHUB_SHA); bump Cargo.toml version"
+            }
+          }
+
+          $releases = (gh api "repos/$env:GH_REPO/releases?per_page=30") | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to query existing GitHub releases' }
+          $published = $releases | Where-Object { -not $_.draft -and $_.tag_name -ceq $releaseTag } | Select-Object -First 1
+          if ($published -and $published.assets.Count -gt 0) {
+            throw "Release $releaseTag is already published with assets; bump Cargo.toml version instead of overwriting"
+          }
+
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$releaseTag" >> $env:GITHUB_ENV
 
       - name: Set up Rust
         run: |
@@ -45,10 +84,35 @@ jobs:
           rustup default stable
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain selection failed' }
 
-      - name: Install NSIS
+      - name: Set up NSIS
         run: |
-          choco install nsis -y --no-progress
-          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "${env:ProgramFiles(x86)}\NSIS\Bin\makensis.exe",
+            "${env:ProgramFiles}\NSIS\makensis.exe",
+            "${env:ProgramFiles}\NSIS\Bin\makensis.exe"
+          )
+          $nsis = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $nsis) {
+            $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $nsis = $cmd.Source }
+          }
+          if (-not $nsis) {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            choco install nsis -y --no-progress
+            $chocoExit = $LASTEXITCODE
+            if ($chocoExit -ne 0) {
+              Write-Warning "Chocolatey NSIS install exited with $chocoExit; falling back to winget"
+              winget install --id NSIS.NSIS -e --silent --accept-package-agreements --accept-source-agreements
+              if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed via both Chocolatey and winget' }
+            }
+            $ErrorActionPreference = $prevEap
+            $nsis = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+          if (-not $nsis) { throw 'makensis.exe not found' }
+          Write-Host "Using NSIS: $nsis"
+          "MAKENSIS_PATH=$nsis" >> $env:GITHUB_ENV
 
       - name: Test
         run: ./scripts/test.ps1
@@ -57,20 +121,12 @@ jobs:
         run: ./scripts/build.ps1 -Package
 
       - name: Build installer
-        run: |
-          $candidates = @(
-            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
-            "${env:ProgramFiles(x86)}\NSIS\Bin\makensis.exe"
-          )
-          $nsis = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $nsis) { throw 'makensis.exe not found' }
-          ./scripts/build-installer.ps1 -MakensisPath $nsis
+        run: ./scripts/build-installer.ps1 -SkipBuild -MakensisPath $env:MAKENSIS_PATH
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $base = "dist/RShell-$env:RELEASE_VERSION-windows-x64"
           $packages = @("$base-portable.zip", "$base-setup.exe")
@@ -81,12 +137,50 @@ jobs:
               throw "Missing package or checksum: $package"
             }
             $expected = ((Get-Content -LiteralPath $checksum -Raw).Trim() -split '\s+')[0]
-            if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne $expected) {
+            if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected.ToLowerInvariant()) {
               throw "Checksum mismatch: $package"
             }
             $assets += @($package, $checksum)
           }
-          gh release create $env:RELEASE_TAG @assets --verify-tag --draft --title "RShell $env:RELEASE_TAG" --generate-notes
-          if ($LASTEXITCODE -ne 0) { throw 'Release creation/upload failed; inspect any remaining draft before retrying' }
-          gh release edit $env:RELEASE_TAG --draft=false
-          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed; the release remains a draft' }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $rawRef = gh api "repos/$env:GH_REPO/git/ref/tags/$env:RELEASE_TAG" 2>$null
+          $refExit = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($refExit -ne 0) {
+            gh api "repos/$env:GH_REPO/git/refs" -f ref="refs/tags/$env:RELEASE_TAG" -f sha="$env:GITHUB_SHA" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create tag $env:RELEASE_TAG on $env:GITHUB_SHA" }
+          }
+
+          $releases = (gh api "repos/$env:GH_REPO/releases?per_page=30") | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to query GitHub releases before publishing' }
+          $existing = $releases | Where-Object { $_.tag_name -ceq $env:RELEASE_TAG } | Select-Object -First 1
+
+          if ($existing -and -not $existing.draft) {
+            if ($existing.assets.Count -gt 0) {
+              throw "Release $env:RELEASE_TAG already has published assets; refusing to overwrite"
+            }
+            gh release upload $env:RELEASE_TAG @assets
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to upload assets to existing empty release' }
+          } else {
+            if ($existing -and $existing.draft) {
+              gh api -X DELETE "repos/$env:GH_REPO/releases/$($existing.id)"
+              if ($LASTEXITCODE -ne 0) { throw 'Failed to clean up previous draft release before retry' }
+            }
+            $notesFile = Join-Path $env:RUNNER_TEMP "release-notes-$env:RELEASE_VERSION.md"
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $generated = gh api "repos/$env:GH_REPO/releases/generate-notes" -f tag_name="$env:RELEASE_TAG" -f target_commitish="$env:GITHUB_SHA" 2>$null
+            $notesExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            $notesBody = if ($notesExit -eq 0 -and $generated) { ($generated | ConvertFrom-Json).body } else { '' }
+            if ([string]::IsNullOrWhiteSpace($notesBody)) {
+              $notesBody = "RShell $env:RELEASE_VERSION Windows x64"
+            }
+            [System.IO.File]::WriteAllText($notesFile, $notesBody + "`n", [System.Text.UTF8Encoding]::new($false))
+            gh release create $env:RELEASE_TAG @assets --verify-tag --draft --title "RShell $env:RELEASE_TAG" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw 'Release creation/upload failed; inspect any remaining draft before retrying' }
+            gh release edit $env:RELEASE_TAG --draft=false
+            if ($LASTEXITCODE -ne 0) { throw 'Release publication failed; the release remains a draft' }
+          }

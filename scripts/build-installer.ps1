@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$WithAgent, [string]$MakensisPath, [string]$TargetDirectory = 'target')
+param([switch]$WithAgent, [switch]$SkipBuild, [string]$MakensisPath, [string]$TargetDirectory = 'target')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
@@ -9,18 +9,29 @@ try {
         if ($command) { $MakensisPath = $command.Source }
     }
     if (-not $MakensisPath) {
-        foreach ($candidate in @('C:\Program Files (x86)\NSIS\Bin\makensis.exe', (Join-Path $projectRoot 'target\nsis-package\tools\Bin\makensis.exe'))) {
+        foreach ($candidate in @(
+            'C:\Program Files (x86)\NSIS\makensis.exe',
+            'C:\Program Files (x86)\NSIS\Bin\makensis.exe',
+            'C:\Program Files\NSIS\makensis.exe',
+            'C:\Program Files\NSIS\Bin\makensis.exe',
+            (Join-Path $projectRoot 'target\nsis-package\tools\Bin\makensis.exe')
+        )) {
             if (Test-Path -LiteralPath $candidate) { $MakensisPath = $candidate; break }
         }
     }
     if (-not $MakensisPath -or -not (Test-Path -LiteralPath $MakensisPath)) { throw 'NSIS makensis.exe was not found. Supply -MakensisPath.' }
     $version = [regex]::Match((Get-Content 'Cargo.toml' -Raw), '(?ms)^\[workspace\.package\]\s*.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
     if (-not $version) { throw 'Workspace version was not found in Cargo.toml' }
-    & (Join-Path $PSScriptRoot 'build.ps1') -TargetDirectory $TargetDirectory -WithAgent:$WithAgent
+    if (-not $SkipBuild) {
+        & (Join-Path $PSScriptRoot 'build.ps1') -TargetDirectory $TargetDirectory -WithAgent:$WithAgent
+    }
     $buildDirectory = if ([System.IO.Path]::IsPathRooted($TargetDirectory)) { $TargetDirectory } else { Join-Path $projectRoot $TargetDirectory }
     $exe = Join-Path $buildDirectory 'release\rshell.exe'
     $cliExe = Join-Path $buildDirectory 'release\rshell-cli.exe'
     $shellExe = Join-Path $buildDirectory 'release\rshell-shell.exe'
+    foreach ($required in @($exe, $cliExe, $shellExe)) {
+        if (-not (Test-Path -LiteralPath $required)) { throw "Required executable missing: $required" }
+    }
     $output = Join-Path $projectRoot 'dist'
     New-Item -ItemType Directory -Path $output -Force | Out-Null
     $sdkDirectory = Join-Path $buildDirectory 'release\agent-sdk'
