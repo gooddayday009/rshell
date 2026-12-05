@@ -3720,7 +3720,7 @@ impl App {
                 }
             }
 
-            let header_h = 30.0_f32.min(rect.height());
+            let header_h = 34.0_f32.min(rect.height());
             let header_rect = egui::Rect::from_min_max(
                 rect.min,
                 egui::pos2(rect.right(), rect.top() + header_h),
@@ -3744,7 +3744,7 @@ impl App {
             );
 
             // Header bar UI
-            const TAB_LABEL_MAX_WIDTH: f32 = 160.0;
+            const TAB_LABEL_MAX_WIDTH: f32 = 180.0;
             let has_terminal_item = items.iter().any(|i| i.is_terminal());
             let controls_w = if active.is_tool() { 64.0 } else { 8.0 };
             let strip_rect = egui::Rect::from_min_max(
@@ -3798,7 +3798,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.horizontal_centered(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                    ui.set_height(24.0);
+                                    ui.set_height(28.0);
                                     for (item, label) in &tab_labels {
                                         let item = *item;
                                         let selected = item == active;
@@ -3812,7 +3812,7 @@ impl App {
                                         } else {
                                             ui.visuals().text_color()
                                         };
-                                        let font_id = egui::FontId::proportional(12.5);
+                                        let font_id = egui::FontId::proportional(14.0);
                                         let natural_w = ui.fonts_mut(|f| {
                                             f.layout_no_wrap(label.clone(), font_id, text_color)
                                                 .size()
@@ -3826,15 +3826,15 @@ impl App {
                                             .inner_margin(egui::Margin::symmetric(8, 0));
                                         let pill_resp = pill_frame
                                             .show(ui, |ui| {
-                                                ui.set_height(22.0);
+                                                ui.set_height(26.0);
                                                 ui.horizontal_centered(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 5.0;
                                                     let resp = ui
                                                         .add_sized(
-                                                            [label_w, 20.0],
+                                                            [label_w, 24.0],
                                                             egui::Button::new(
                                                                 RichText::new(label)
-                                                                    .size(12.5)
+                                                                    .size(14.0)
                                                                     .color(text_color),
                                                             )
                                                             .frame(false)
@@ -4183,7 +4183,7 @@ impl App {
                                         for (item, label) in &tab_labels {
                                             let selected = *item == active;
                                             let btn = egui::Button::new(
-                                                RichText::new(label).color(if selected {
+                                                RichText::new(label).size(14.0).color(if selected {
                                                     ui.visuals().strong_text_color()
                                                 } else {
                                                     ui.visuals().text_color()
@@ -4194,7 +4194,7 @@ impl App {
                                             } else {
                                                 egui::Color32::TRANSPARENT
                                             })
-                                            .min_size(egui::vec2(ui.available_width(), 24.0))
+                                            .min_size(egui::vec2(ui.available_width(), 26.0))
                                             .truncate();
                                             if ui.add(btn).clicked() {
                                                 pending_activate = Some((*leaf_id, *item));
@@ -4209,7 +4209,7 @@ impl App {
                         self.dock_tab_scroll.insert(*leaf_id, tab_offset);
                         if has_terminal_item {
                             let (plus_rect, plus_resp) = ui.allocate_exact_size(
-                                egui::vec2(22.0, 22.0),
+                                egui::vec2(24.0, 24.0),
                                 egui::Sense::click(),
                             );
                             if plus_resp.hovered() {
@@ -4224,7 +4224,7 @@ impl App {
                                     ui.visuals().text_color()
                                 },
                             )
-                            .paint_at(ui, plus_rect.shrink(4.5));
+                            .paint_at(ui, plus_rect.shrink(5.0));
                             end_x = plus_rect.right();
                             if plus_resp
                                 .on_hover_text(tr("在此分屏新建默认 Shell"))
