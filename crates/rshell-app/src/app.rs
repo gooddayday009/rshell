@@ -19,6 +19,7 @@ mod shortcut_view;
 mod transfer_view;
 #[path = "update_view.rs"]
 mod update_view;
+use crate::i18n::tr;
 use eframe::egui::{self, Color32, RichText};
 use rshell_core::session_tree::Item as SessionDrag;
 use rshell_core::{
@@ -38,7 +39,6 @@ use std::{
 use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
-use crate::i18n::tr;
 
 pub(crate) fn shortcut_matches(
     binding: &rshell_core::config::KeyBinding,
@@ -1493,14 +1493,16 @@ impl App {
             }
         }
         if smoke && std::env::args().any(|a| a == "--smoke-ai-chat") {
-            app.dock.ensure_tool_visible(crate::dock_layout::DockItem::AiChat);
+            app.dock
+                .ensure_tool_visible(crate::dock_layout::DockItem::AiChat);
         }
         if smoke
             && std::env::args().any(|a| a == "--smoke-sftp")
             && let Some(tab) = app.tabs.first_mut()
         {
             tab.transfer.smoke_fixture();
-            app.dock.ensure_tool_visible(crate::dock_layout::DockItem::Sftp);
+            app.dock
+                .ensure_tool_visible(crate::dock_layout::DockItem::Sftp);
         }
         app.show_sessions = app.dock.is_visible(crate::dock_layout::DockItem::Sessions);
         app.show_ai_chat = app.dock.is_visible(crate::dock_layout::DockItem::AiChat);
@@ -1672,7 +1674,8 @@ impl App {
                 }
             }
             7 => {
-                self.dock.toggle_tool(crate::dock_layout::DockItem::Sessions);
+                self.dock
+                    .toggle_tool(crate::dock_layout::DockItem::Sessions);
                 self.show_sessions = self.dock.is_visible(crate::dock_layout::DockItem::Sessions);
             }
             8 => {
@@ -1718,8 +1721,7 @@ impl App {
                     tab.transfer.open = !tab.transfer.open;
                 } else if active_is_js {
                     self.message =
-                        tr("JumpServer 会话的 SFTP 尚未验收，请使用 JumpServer 文件管理。")
-                            .into();
+                        tr("JumpServer 会话的 SFTP 尚未验收，请使用 JumpServer 文件管理。").into();
                 } else {
                     self.message = tr("请先连接 SSH 会话，再在此处浏览与传输远程文件。").into();
                 }
@@ -2255,13 +2257,21 @@ impl App {
             }
             TerminalLayout::Columns => {
                 self.dock.merge_all_terminals(&tab_ids, active_id);
-                let second = self.tabs.iter().find(|t| Some(t.id) != active_id).map(|t| t.id);
+                let second = self
+                    .tabs
+                    .iter()
+                    .find(|t| Some(t.id) != active_id)
+                    .map(|t| t.id);
                 self.dock
                     .split_focused_terminal(crate::dock_layout::SplitAxis::Horizontal, second);
             }
             TerminalLayout::Rows => {
                 self.dock.merge_all_terminals(&tab_ids, active_id);
-                let second = self.tabs.iter().find(|t| Some(t.id) != active_id).map(|t| t.id);
+                let second = self
+                    .tabs
+                    .iter()
+                    .find(|t| Some(t.id) != active_id)
+                    .map(|t| t.id);
                 self.dock
                     .split_focused_terminal(crate::dock_layout::SplitAxis::Vertical, second);
             }
@@ -3354,7 +3364,10 @@ impl App {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0 * zoom;
-            if toolbar_icon(ui, 0, zoom).on_hover_text(tr("新建会话")).clicked() {
+            if toolbar_icon(ui, 0, zoom)
+                .on_hover_text(tr("新建会话"))
+                .clicked()
+            {
                 self.open_profile_editor(self.new_profile(), false, None);
             }
             if toolbar_icon(ui, 10, zoom)
@@ -3367,7 +3380,10 @@ impl App {
                     parent_id: None,
                 });
             }
-            if toolbar_icon(ui, 9, zoom).on_hover_text(tr("设置")).clicked() {
+            if toolbar_icon(ui, 9, zoom)
+                .on_hover_text(tr("设置"))
+                .clicked()
+            {
                 self.settings = true;
             }
         });
@@ -3453,8 +3469,10 @@ impl App {
                     ui.add_space(16.0);
                     ui.label(RichText::new(tr("保存常用服务器")).strong());
                     ui.label(
-                        RichText::new("新建会话可配置 SSH 或串口。\n内置 Shell 支持 Bash 兼容语法：")
-                            .weak(),
+                        RichText::new(
+                            "新建会话可配置 SSH 或串口。\n内置 Shell 支持 Bash 兼容语法：",
+                        )
+                        .weak(),
                     );
                     ui.code("ssh user@host");
                 }
@@ -3498,7 +3516,9 @@ impl App {
                 .get(self.active)
                 .is_some_and(|t| t.jumpserver.is_some())
             {
-                ui.weak(tr("JumpServer 会话的 SFTP 尚未验收，请使用 JumpServer 文件管理。"));
+                ui.weak(tr(
+                    "JumpServer 会话的 SFTP 尚未验收，请使用 JumpServer 文件管理。",
+                ));
             } else {
                 ui.weak(tr("请先连接 SSH 会话，再在此处浏览与传输远程文件。"));
                 ui.add_space(10.0);
@@ -3721,10 +3741,8 @@ impl App {
             }
 
             let header_h = 34.0_f32.min(rect.height());
-            let header_rect = egui::Rect::from_min_max(
-                rect.min,
-                egui::pos2(rect.right(), rect.top() + header_h),
-            );
+            let header_rect =
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + header_h));
             ui.painter().rect_filled(
                 header_rect.shrink(1.0),
                 egui::CornerRadius {
@@ -3755,7 +3773,11 @@ impl App {
                 ),
             );
 
-            let was_overflow = self.dock_tab_overflow.get(leaf_id).copied().unwrap_or(false);
+            let was_overflow = self
+                .dock_tab_overflow
+                .get(leaf_id)
+                .copied()
+                .unwrap_or(false);
             let mut tab_offset = self.dock_tab_scroll.get(leaf_id).copied().unwrap_or(0.0);
             let tab_labels: Vec<(DockItem, String)> = items
                 .iter()
@@ -3887,14 +3909,16 @@ impl App {
                                                                 ui.close();
                                                             }
                                                             ui.separator();
-                                                            if ui.button(tr("向右分屏")).clicked() {
+                                                            if ui.button(tr("向右分屏")).clicked()
+                                                            {
                                                                 pending_split = Some((
                                                                     *leaf_id,
                                                                     DropSide::Right,
                                                                 ));
                                                                 ui.close();
                                                             }
-                                                            if ui.button(tr("向下分屏")).clicked() {
+                                                            if ui.button(tr("向下分屏")).clicked()
+                                                            {
                                                                 pending_split = Some((
                                                                     *leaf_id,
                                                                     DropSide::Bottom,
@@ -4099,8 +4123,7 @@ impl App {
                                 },
                             );
                             if can_left && left_resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(left_rect, 5.0, surface.pill_bg);
+                                ui.painter().rect_filled(left_rect, 5.0, surface.pill_bg);
                             }
                             image(
                                 Icon::ChevronRight,
@@ -4114,10 +4137,7 @@ impl App {
                             )
                             .rotate(std::f32::consts::PI, egui::vec2(0.5, 0.5))
                             .paint_at(ui, left_rect.shrink2(egui::vec2(4.0, 5.0)));
-                            if left_resp
-                                .on_hover_text(tr("向左滚动标签"))
-                                .clicked()
-                                && can_left
+                            if left_resp.on_hover_text(tr("向左滚动标签")).clicked() && can_left
                             {
                                 tab_offset = (tab_offset - step).max(0.0);
                                 ctx.request_repaint();
@@ -4133,8 +4153,7 @@ impl App {
                                 },
                             );
                             if can_right && right_resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(right_rect, 5.0, surface.pill_bg);
+                                ui.painter().rect_filled(right_rect, 5.0, surface.pill_bg);
                             }
                             image(
                                 Icon::ChevronRight,
@@ -4147,22 +4166,16 @@ impl App {
                                 },
                             )
                             .paint_at(ui, right_rect.shrink2(egui::vec2(4.0, 5.0)));
-                            if right_resp
-                                .on_hover_text(tr("向右滚动标签"))
-                                .clicked()
-                                && can_right
+                            if right_resp.on_hover_text(tr("向右滚动标签")).clicked() && can_right
                             {
                                 tab_offset = (tab_offset + step).min(max_offset);
                                 ctx.request_repaint();
                             }
 
-                            let (list_rect, list_resp) = ui.allocate_exact_size(
-                                egui::vec2(20.0, 22.0),
-                                egui::Sense::click(),
-                            );
+                            let (list_rect, list_resp) = ui
+                                .allocate_exact_size(egui::vec2(20.0, 22.0), egui::Sense::click());
                             if list_resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(list_rect, 5.0, surface.pill_bg);
+                                ui.painter().rect_filled(list_rect, 5.0, surface.pill_bg);
                             }
                             image(
                                 Icon::ChevronDown,
@@ -4183,11 +4196,13 @@ impl App {
                                         for (item, label) in &tab_labels {
                                             let selected = *item == active;
                                             let btn = egui::Button::new(
-                                                RichText::new(label).size(14.0).color(if selected {
-                                                    ui.visuals().strong_text_color()
-                                                } else {
-                                                    ui.visuals().text_color()
-                                                }),
+                                                RichText::new(label).size(14.0).color(
+                                                    if selected {
+                                                        ui.visuals().strong_text_color()
+                                                    } else {
+                                                        ui.visuals().text_color()
+                                                    },
+                                                ),
                                             )
                                             .fill(if selected {
                                                 surface.pill_active_bg
@@ -4208,13 +4223,10 @@ impl App {
                         }
                         self.dock_tab_scroll.insert(*leaf_id, tab_offset);
                         if has_terminal_item {
-                            let (plus_rect, plus_resp) = ui.allocate_exact_size(
-                                egui::vec2(24.0, 24.0),
-                                egui::Sense::click(),
-                            );
+                            let (plus_rect, plus_resp) = ui
+                                .allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
                             if plus_resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(plus_rect, 5.0, surface.pill_bg);
+                                ui.painter().rect_filled(plus_rect, 5.0, surface.pill_bg);
                             }
                             image(
                                 Icon::Plus,
@@ -4333,7 +4345,10 @@ impl App {
             // Leaf body
             let body_margin = if active.is_terminal() { 2.0 } else { 6.0 };
             let body_rect = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + body_margin, header_rect.bottom() + body_margin),
+                egui::pos2(
+                    rect.left() + body_margin,
+                    header_rect.bottom() + body_margin,
+                ),
                 egui::pos2(rect.right() - body_margin, rect.bottom() - body_margin),
             );
             if body_rect.width() > 8.0 && body_rect.height() > 8.0 {
@@ -4408,12 +4423,9 @@ impl App {
                                         && self.rename.is_none()
                                         && self.editor.is_none()
                                         && self.folder_editor.is_none();
-                                    if let Some(text) = crate::terminal_view::show(
-                                        ui,
-                                        tab,
-                                        &self.config,
-                                        can_type,
-                                    ) {
+                                    if let Some(text) =
+                                        crate::terminal_view::show(ui, tab, &self.config, can_type)
+                                    {
                                         selection_for_ai = Some((tab.id, text));
                                     }
                                 }
@@ -4449,8 +4461,10 @@ impl App {
             self.chrome_action(3, ctx);
         }
         if let Some((leaf_id, side)) = pending_split {
-            self.dock
-                .dock_item(DockItem::EmptyTerminal, DropTarget::LeafEdge { leaf_id, side });
+            self.dock.dock_item(
+                DockItem::EmptyTerminal,
+                DropTarget::LeafEdge { leaf_id, side },
+            );
         }
         if let Some(item) = pending_remove {
             self.dock.remove_item(item);
@@ -4508,10 +4522,18 @@ impl App {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.small_button("×").on_hover_text(tr("关闭浮窗")).clicked() {
+                                                if ui
+                                                    .small_button("×")
+                                                    .on_hover_text(tr("关闭浮窗"))
+                                                    .clicked()
+                                                {
                                                     float_close = Some(item);
                                                 }
-                                                if ui.small_button(tr("停靠")).on_hover_text(tr("停靠回主工作区")).clicked() {
+                                                if ui
+                                                    .small_button(tr("停靠"))
+                                                    .on_hover_text(tr("停靠回主工作区"))
+                                                    .clicked()
+                                                {
                                                     float_redock = Some(item);
                                                 }
                                             },
@@ -4519,24 +4541,26 @@ impl App {
                                     });
                                 });
                             ui.separator();
-                            egui::Frame::NONE.inner_margin(6.0).show(ui, |ui| match item {
-                                DockItem::Sessions => {
-                                    search_keys = self.draw_sessions_body(
-                                        ui,
-                                        focus_session_search,
-                                        allow_terminal_input,
-                                    );
-                                }
-                                DockItem::Sftp => self.draw_sftp_body(ui),
-                                DockItem::AiChat => {
-                                    self.show_ai_chat = true;
-                                    self.draw_ai_chat_body(ui);
-                                    if !self.show_ai_chat {
-                                        float_close = Some(DockItem::AiChat);
+                            egui::Frame::NONE
+                                .inner_margin(6.0)
+                                .show(ui, |ui| match item {
+                                    DockItem::Sessions => {
+                                        search_keys = self.draw_sessions_body(
+                                            ui,
+                                            focus_session_search,
+                                            allow_terminal_input,
+                                        );
                                     }
-                                }
-                                _ => {}
-                            });
+                                    DockItem::Sftp => self.draw_sftp_body(ui),
+                                    DockItem::AiChat => {
+                                        self.show_ai_chat = true;
+                                        self.draw_ai_chat_body(ui);
+                                        if !self.show_ai_chat {
+                                            float_close = Some(DockItem::AiChat);
+                                        }
+                                    }
+                                    _ => {}
+                                });
                         });
                 });
             if let Some(fp) = self.dock.floating.iter_mut().find(|p| p.item == item) {
@@ -4544,7 +4568,8 @@ impl App {
             }
         }
         if let Some(item) = float_redock {
-            self.dock.dock_item(item, DropTarget::RootEdge(DropSide::Right));
+            self.dock
+                .dock_item(item, DropTarget::RootEdge(DropSide::Right));
         }
         if let Some(item) = float_close {
             self.dock.remove_item(item);
@@ -4570,7 +4595,10 @@ impl App {
                 } else {
                     hdr_rect.left() + 8.0
                 }
-                .clamp(hdr_rect.left() + 6.0, (hdr_rect.right() - 6.0).max(hdr_rect.left() + 6.0));
+                .clamp(
+                    hdr_rect.left() + 6.0,
+                    (hdr_rect.right() - 6.0).max(hdr_rect.left() + 6.0),
+                );
                 let painter = ctx.layer_painter(egui::LayerId::new(
                     egui::Order::Foreground,
                     egui::Id::unique("dock_tab_insert_indicator"),
@@ -4626,9 +4654,9 @@ impl App {
     /// 无边框窗口的边缘缩放：鼠标靠近窗口边缘 6px 时显示缩放光标，按下即开始系统缩放。
     fn handle_window_resize(ctx: &egui::Context) {
         use egui::viewport::ResizeDirection as D;
-        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)
-            || i.viewport().fullscreen.unwrap_or(false))
-        {
+        if ctx.input(|i| {
+            i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+        }) {
             return;
         }
         let screen = ctx.content_rect();
@@ -4805,9 +4833,8 @@ impl App {
                                                         self.show_sessions = self
                                                             .dock
                                                             .is_visible(DockItem::Sessions);
-                                                        self.show_ai_chat = self
-                                                            .dock
-                                                            .is_visible(DockItem::AiChat);
+                                                        self.show_ai_chat =
+                                                            self.dock.is_visible(DockItem::AiChat);
                                                         self.ai_maximized = false;
                                                         ui.close();
                                                     }
@@ -4819,11 +4846,13 @@ impl App {
                                             ui.separator();
                                         }
                                         if title == tr("工具(T)") {
-                                            if ui.button(tr("主机密钥管理器(H)…")).clicked() {
+                                            if ui.button(tr("主机密钥管理器(H)…")).clicked()
+                                            {
                                                 self.keys.hosts_open = true;
                                                 ui.close();
                                             }
-                                            if ui.button(tr("用户密钥管理器(U)…")).clicked() {
+                                            if ui.button(tr("用户密钥管理器(U)…")).clicked()
+                                            {
                                                 self.keys.open = true;
                                                 self.refresh_user_keys(ctx.clone());
                                                 ui.close();
@@ -4851,15 +4880,14 @@ impl App {
                                                         (tr("导出全部 RShell 会话 (.rsh)…"), false),
                                                         (tr("导出全部给 Xshell (.xts)…"), true),
                                                     ] {
-                                                        let available = self
-                                                            .config
-                                                            .profiles
-                                                            .iter()
-                                                            .any(|profile| {
-                                                                !xshell
-                                                                    || profile.protocol
-                                                                        != Protocol::Serial
-                                                            });
+                                                        let available =
+                                                            self.config.profiles.iter().any(
+                                                                |profile| {
+                                                                    !xshell
+                                                                        || profile.protocol
+                                                                            != Protocol::Serial
+                                                                },
+                                                            );
                                                         if ui
                                                             .add_enabled(
                                                                 available,
@@ -4875,7 +4903,8 @@ impl App {
                                             }
                                         }
                                         #[cfg(windows)]
-                                        if title == tr("选项(O)") && ui.button(tr("MCP 设置…")).clicked()
+                                        if title == tr("选项(O)")
+                                            && ui.button(tr("MCP 设置…")).clicked()
                                         {
                                             self.settings = true;
                                             self.settings_page = settings_view::SettingsPage::Mcp;
@@ -4983,8 +5012,10 @@ impl App {
                             egui::pos2(row1_rect.right() - controls_w, row1_rect.bottom()),
                         );
                         let can_reconnect = self.tabs.get(self.active).is_some_and(|t| !t.local);
-                        let can_disconnect =
-                            self.tabs.get(self.active).is_some_and(|t| !t.local && t.connected);
+                        let can_disconnect = self
+                            .tabs
+                            .get(self.active)
+                            .is_some_and(|t| !t.local && t.connected);
                         ui.scope_builder(
                             egui::UiBuilder::new()
                                 .id_salt("modern_header_right")
@@ -4993,10 +5024,9 @@ impl App {
                             |ui| {
                                 ui.set_clip_rect(right_rect);
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                for (item, label, id) in [
-                                    (DockItem::AiChat, "AI", 11),
-                                    (DockItem::Sftp, "SFTP", 12),
-                                ] {
+                                for (item, label, id) in
+                                    [(DockItem::AiChat, "AI", 11), (DockItem::Sftp, "SFTP", 12)]
+                                {
                                     let active = if item == DockItem::Sftp {
                                         self.tabs.iter().any(|t| t.transfer.open)
                                     } else {
@@ -5020,11 +5050,7 @@ impl App {
                                     } else {
                                         format!("{}{}", tr("显示 / 隐藏"), item.title())
                                     };
-                                    if ui
-                                        .add(btn)
-                                        .on_hover_text(tooltip)
-                                        .clicked()
-                                    {
+                                    if ui.add(btn).on_hover_text(tooltip).clicked() {
                                         action = Some(id);
                                     }
                                 }
@@ -5079,7 +5105,11 @@ impl App {
                                     } else {
                                         surface.pill_bg
                                     };
-                                    ui.painter().rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 6.0, fill);
+                                    ui.painter().rect_filled(
+                                        rect.shrink2(egui::vec2(2.0, 1.0)),
+                                        6.0,
+                                        fill,
+                                    );
                                 }
                                 let ink = if hovered && kind == 2 {
                                     Color32::WHITE
@@ -5097,12 +5127,28 @@ impl App {
                                         );
                                     }
                                     1 => {
-                                        let r = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
+                                        let r =
+                                            egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
                                         if maximized {
-                                            let back = r.translate(egui::vec2(2.0, -2.0)).shrink(1.0);
-                                            p.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
-                                            p.rect_filled(r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)), 1.0, surface.card_bg);
-                                            p.rect_stroke(r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)), 1.0, stroke, egui::StrokeKind::Inside);
+                                            let back =
+                                                r.translate(egui::vec2(2.0, -2.0)).shrink(1.0);
+                                            p.rect_stroke(
+                                                back,
+                                                1.0,
+                                                stroke,
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            p.rect_filled(
+                                                r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)),
+                                                1.0,
+                                                surface.card_bg,
+                                            );
+                                            p.rect_stroke(
+                                                r.shrink(1.0).translate(egui::vec2(-1.0, 1.0)),
+                                                1.0,
+                                                stroke,
+                                                egui::StrokeKind::Inside,
+                                            );
                                         } else {
                                             p.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Inside);
                                         }
@@ -5270,7 +5316,8 @@ impl App {
                                 ui.scope_id().with("shortcut_drop"),
                                 egui::Sense::hover(),
                             );
-                            if let Some(payload) = shortcut_target.dnd_hover_payload::<SessionDrag>()
+                            if let Some(payload) =
+                                shortcut_target.dnd_hover_payload::<SessionDrag>()
                                 && let SessionDrag::Profile(id) = *payload
                                 && self.config.profiles.iter().any(|p| p.id == id)
                             {
@@ -7454,7 +7501,10 @@ mod tab_tests {
             .next()
             .expect("terminal leaf should track overflow state");
         assert!(
-            app.dock_tab_overflow.get(&leaf_id).copied().unwrap_or(false),
+            app.dock_tab_overflow
+                .get(&leaf_id)
+                .copied()
+                .unwrap_or(false),
             "8 long tabs in an 800px window must trigger tab bar overflow"
         );
         assert!(

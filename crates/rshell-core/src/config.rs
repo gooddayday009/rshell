@@ -1569,7 +1569,10 @@ mod serial_tests {
                 active: DockSlotKind::TerminalSlot,
             }
         );
-        assert_eq!(clean.collapsed, vec![(DockSlotKind::AiChat, DockEdgeSide::Right)]);
+        assert_eq!(
+            clean.collapsed,
+            vec![(DockSlotKind::AiChat, DockEdgeSide::Right)]
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");

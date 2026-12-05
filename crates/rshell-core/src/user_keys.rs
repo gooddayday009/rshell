@@ -89,8 +89,7 @@ fn encode_managed_v2(id: Uuid, name: &str, key: &PrivateKey) -> Result<Vec<u8>> 
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(plain_pem.as_bytes());
     #[cfg(windows)]
-    let encrypted =
-        crate::credentials::windows_password_encryption::seal(id.as_bytes(), &payload)?;
+    let encrypted = crate::credentials::windows_password_encryption::seal(id.as_bytes(), &payload)?;
     #[cfg(not(windows))]
     let encrypted = crate::credentials::crypt(id, &payload, true)?;
     let mut out = Vec::with_capacity(MAGIC_V2.len() + 16 + encrypted.len());

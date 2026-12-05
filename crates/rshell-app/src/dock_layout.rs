@@ -1,8 +1,10 @@
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use crate::i18n::tr;
+use eframe::egui::{
+    self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+};
 use rshell_core::config::{
     DockEdgeSide, DockNodeConfig, DockSlotKind, DockSplitAxis, WorkspaceLayoutConfig,
 };
-use crate::i18n::tr;
 use uuid::Uuid;
 
 pub const DOCK_GAP: f32 = 6.0;
@@ -169,7 +171,12 @@ pub enum LayoutPreset {
 }
 
 impl LayoutPreset {
-    pub const ALL: [Self; 4] = [Self::ThreePanels, Self::Classic, Self::RightSide, Self::Focus];
+    pub const ALL: [Self; 4] = [
+        Self::ThreePanels,
+        Self::Classic,
+        Self::RightSide,
+        Self::Focus,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -725,7 +732,12 @@ impl DockWorkspace {
         None
     }
 
-    pub fn apply_preset(&mut self, preset: LayoutPreset, tab_ids: &[Uuid], active_tab: Option<Uuid>) {
+    pub fn apply_preset(
+        &mut self,
+        preset: LayoutPreset,
+        tab_ids: &[Uuid],
+        active_tab: Option<Uuid>,
+    ) {
         *self = Self::preset(preset, tab_ids, active_tab);
         self.dirty = true;
     }
@@ -743,7 +755,11 @@ impl DockWorkspace {
 
     pub fn ensure_tool_visible(&mut self, item: DockItem) {
         debug_assert!(item.is_tool());
-        if let Some(leaf_id) = self.root.as_ref().and_then(|r| r.find_leaf_containing(item)) {
+        if let Some(leaf_id) = self
+            .root
+            .as_ref()
+            .and_then(|r| r.find_leaf_containing(item))
+        {
             if let Some(root) = self.root.as_mut()
                 && let Some((_, active)) = root.find_leaf_mut(leaf_id)
             {
@@ -791,8 +807,7 @@ impl DockWorkspace {
 
     pub fn dock_item(&mut self, item: DockItem, target: DropTarget) {
         // Avoid no-op drop onto self single-item leaf
-        if let DropTarget::LeafCenter { leaf_id }
-        | DropTarget::LeafEdge { leaf_id, .. } = target
+        if let DropTarget::LeafCenter { leaf_id } | DropTarget::LeafEdge { leaf_id, .. } = target
             && let Some(root) = self.root.as_ref()
             && let Some(src_leaf) = root.find_leaf_containing(item)
             && src_leaf == leaf_id
@@ -847,7 +862,11 @@ impl DockWorkspace {
                 } else {
                     self.root = Some(DockNode::leaf(vec![item], item));
                 }
-                if let Some(id) = self.root.as_ref().and_then(|r| r.find_leaf_containing(item)) {
+                if let Some(id) = self
+                    .root
+                    .as_ref()
+                    .and_then(|r| r.find_leaf_containing(item))
+                {
                     self.focused_leaf = Some(id);
                 }
             }
@@ -862,7 +881,11 @@ impl DockWorkspace {
                 } else {
                     self.root = Some(DockNode::leaf(vec![item], item));
                 }
-                if let Some(id) = self.root.as_ref().and_then(|r| r.find_leaf_containing(item)) {
+                if let Some(id) = self
+                    .root
+                    .as_ref()
+                    .and_then(|r| r.find_leaf_containing(item))
+                {
                     self.focused_leaf = Some(id);
                 }
             }
@@ -1068,18 +1091,39 @@ impl DockWorkspace {
             };
             self.root = match self.root.take() {
                 None => Some(leaf),
-                Some(existing) => Some(DockNode::split(
-                    SplitAxis::Horizontal,
-                    0.26,
-                    existing,
-                    leaf,
-                )),
+                Some(existing) => {
+                    Some(DockNode::split(SplitAxis::Horizontal, 0.26, existing, leaf))
+                }
             };
             self.focused_leaf = Some(leaf_id);
             return;
         }
 
-        // 2. Remove stale Terminal(id) entries that no longer exist in tab_ids
+        // 2. Add any missing tab_ids to the focused terminal leaf (or first terminal leaf)
+        //    BEFORE pruning stale tabs, so replacing the last tab in a leaf (e.g. closing the
+        //    startup local shell when opening a quick session) preserves the leaf and layout.
+        let target_leaf = self
+            .focused_leaf
+            .filter(|id| term_leaves.contains(id))
+            .unwrap_or(term_leaves[0]);
+        for &id in tab_ids {
+            let item = DockItem::Terminal(id);
+            if !self.is_docked(item) {
+                if let Some(root) = self.root.as_mut()
+                    && let Some((items, active)) = root.find_leaf_mut(target_leaf)
+                {
+                    items.retain(|i| *i != DockItem::EmptyTerminal);
+                    items.push(item);
+                    if active_tab == Some(id) || *active == DockItem::EmptyTerminal {
+                        *active = item;
+                    }
+                }
+            }
+        }
+
+        // 3. Remove stale Terminal(id) entries that no longer exist in tab_ids.
+        //    If removing a stale tab would eliminate the very last terminal leaf, replace it
+        //    in-place with EmptyTerminal so the user's split axis, order, and ratio stay intact.
         let mut stale = Vec::new();
         fn collect_stale(node: &DockNode, tab_ids: &[Uuid], out: &mut Vec<DockItem>) {
             match node {
@@ -1102,54 +1146,44 @@ impl DockWorkspace {
             collect_stale(root, tab_ids, &mut stale);
         }
         for item in stale {
-            if let Some(root) = self.root.take() {
+            term_leaves.clear();
+            if let Some(root) = self.root.as_ref() {
+                root.collect_terminal_leaf_ids(&mut term_leaves);
+            }
+            let leaf_id = self
+                .root
+                .as_ref()
+                .and_then(|r| r.find_leaf_containing(item));
+            let preserve_last_leaf = term_leaves.len() == 1
+                && leaf_id.is_some_and(|id| {
+                    matches!(
+                        self.find_node(id),
+                        Some(DockNode::Leaf { items, .. })
+                            if items.iter().filter(|i| i.is_terminal()).count() == 1
+                    )
+                });
+            if preserve_last_leaf {
+                if let Some(id) = leaf_id
+                    && let Some(root) = self.root.as_mut()
+                    && let Some((items, active)) = root.find_leaf_mut(id)
+                {
+                    if let Some(slot) = items.iter_mut().find(|i| **i == item) {
+                        *slot = DockItem::EmptyTerminal;
+                    }
+                    if *active == item {
+                        *active = DockItem::EmptyTerminal;
+                    }
+                }
+            } else if let Some(root) = self.root.take() {
                 let (next, _) = root.remove_item(item);
                 self.root = next;
             }
         }
 
-        // 3. Re-ensure at least one terminal leaf after pruning
+        // 4. Refresh terminal leaf list after pruning
         term_leaves.clear();
         if let Some(root) = self.root.as_ref() {
             root.collect_terminal_leaf_ids(&mut term_leaves);
-        }
-        if term_leaves.is_empty() {
-            let leaf = Self::make_terminal_leaf(tab_ids, active_tab);
-            let leaf_id = match &leaf {
-                DockNode::Leaf { id, .. } => *id,
-                _ => unreachable!(),
-            };
-            self.root = match self.root.take() {
-                None => Some(leaf),
-                Some(existing) => Some(DockNode::split(
-                    SplitAxis::Horizontal,
-                    0.26,
-                    existing,
-                    leaf,
-                )),
-            };
-            self.focused_leaf = Some(leaf_id);
-            return;
-        }
-
-        // 4. Add any missing tab_ids to the focused terminal leaf (or first terminal leaf)
-        let target_leaf = self
-            .focused_leaf
-            .filter(|id| term_leaves.contains(id))
-            .unwrap_or(term_leaves[0]);
-        for &id in tab_ids {
-            let item = DockItem::Terminal(id);
-            if !self.is_docked(item) {
-                if let Some(root) = self.root.as_mut()
-                    && let Some((items, active)) = root.find_leaf_mut(target_leaf)
-                {
-                    items.retain(|i| *i != DockItem::EmptyTerminal);
-                    items.push(item);
-                    if active_tab == Some(id) || *active == DockItem::EmptyTerminal {
-                        *active = item;
-                    }
-                }
-            }
         }
 
         // 5. Ensure active_tab is selected in its leaf
@@ -1171,11 +1205,11 @@ impl DockWorkspace {
         if let Some(root) = self.root.as_ref() {
             root.collect_leaf_ids(&mut all_leaves);
         }
-        if self
-            .focused_leaf
-            .is_none_or(|id| !all_leaves.contains(&id))
-        {
-            self.focused_leaf = term_leaves.first().copied().or_else(|| all_leaves.first().copied());
+        if self.focused_leaf.is_none_or(|id| !all_leaves.contains(&id)) {
+            self.focused_leaf = term_leaves
+                .first()
+                .copied()
+                .or_else(|| all_leaves.first().copied());
         }
     }
 
@@ -1204,8 +1238,7 @@ impl DockWorkspace {
             DockItem::Terminal(id) => term_ids.iter().position(|t| *t == id).unwrap_or(0),
             _ => 0,
         };
-        let next_idx =
-            (current as isize + direction).rem_euclid(term_ids.len() as isize) as usize;
+        let next_idx = (current as isize + direction).rem_euclid(term_ids.len() as isize) as usize;
         let next_id = term_ids[next_idx];
         *active = DockItem::Terminal(next_id);
         self.focused_leaf = Some(leaf_id);
@@ -1233,13 +1266,19 @@ impl DockWorkspace {
         if pointer.x <= bounds.left() + ROOT_EDGE_MARGIN {
             let preview = Rect::from_min_max(
                 bounds.min,
-                Pos2::new(bounds.left() + (bounds.width() * 0.25).max(160.0), bounds.bottom()),
+                Pos2::new(
+                    bounds.left() + (bounds.width() * 0.25).max(160.0),
+                    bounds.bottom(),
+                ),
             );
             return Some((DropTarget::RootEdge(DropSide::Left), preview));
         }
         if pointer.x >= bounds.right() - ROOT_EDGE_MARGIN {
             let preview = Rect::from_min_max(
-                Pos2::new(bounds.right() - (bounds.width() * 0.25).max(160.0), bounds.top()),
+                Pos2::new(
+                    bounds.right() - (bounds.width() * 0.25).max(160.0),
+                    bounds.top(),
+                ),
                 bounds.max,
             );
             return Some((DropTarget::RootEdge(DropSide::Right), preview));
@@ -1247,13 +1286,19 @@ impl DockWorkspace {
         if pointer.y <= bounds.top() + ROOT_EDGE_MARGIN {
             let preview = Rect::from_min_max(
                 bounds.min,
-                Pos2::new(bounds.right(), bounds.top() + (bounds.height() * 0.28).max(120.0)),
+                Pos2::new(
+                    bounds.right(),
+                    bounds.top() + (bounds.height() * 0.28).max(120.0),
+                ),
             );
             return Some((DropTarget::RootEdge(DropSide::Top), preview));
         }
         if pointer.y >= bounds.bottom() - ROOT_EDGE_MARGIN {
             let preview = Rect::from_min_max(
-                Pos2::new(bounds.left(), bounds.bottom() - (bounds.height() * 0.28).max(120.0)),
+                Pos2::new(
+                    bounds.left(),
+                    bounds.bottom() - (bounds.height() * 0.28).max(120.0),
+                ),
                 bounds.max,
             );
             return Some((DropTarget::RootEdge(DropSide::Bottom), preview));
@@ -1300,7 +1345,10 @@ impl DockWorkspace {
         None
     }
 
-    pub fn detect_edge_collapse(handle: &SplitHandle, new_ratio: f32) -> Option<(DockItem, EdgeSide)> {
+    pub fn detect_edge_collapse(
+        handle: &SplitHandle,
+        new_ratio: f32,
+    ) -> Option<(DockItem, EdgeSide)> {
         if handle.axis != SplitAxis::Horizontal {
             return None;
         }
@@ -1319,12 +1367,7 @@ impl DockWorkspace {
     }
 }
 
-pub fn draw_drop_overlay(
-    ui: &egui::Ui,
-    target: DropTarget,
-    preview_rect: Rect,
-    accent: Color32,
-) {
+pub fn draw_drop_overlay(ui: &egui::Ui, target: DropTarget, preview_rect: Rect, accent: Color32) {
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("dock_drop_overlay"),
@@ -1349,7 +1392,13 @@ pub fn draw_drop_overlay(
     );
 }
 
-pub fn draw_collapse_hint(ui: &egui::Ui, bounds: Rect, item: DockItem, side: EdgeSide, accent: Color32) {
+pub fn draw_collapse_hint(
+    ui: &egui::Ui,
+    bounds: Rect,
+    item: DockItem,
+    side: EdgeSide,
+    accent: Color32,
+) {
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("dock_collapse_hint"),
@@ -1359,7 +1408,11 @@ pub fn draw_collapse_hint(ui: &egui::Ui, bounds: Rect, item: DockItem, side: Edg
         EdgeSide::Right => tr("右侧边缘"),
     };
     let text = if crate::i18n::language() == rshell_core::config::Language::En {
-        format!("Release to collapse '{}' to the {}", item.title(), side_text)
+        format!(
+            "Release to collapse '{}' to the {}",
+            item.title(),
+            side_text
+        )
     } else {
         format!("松开后「{}」将自动收起到{}", item.title(), side_text)
     };
@@ -1460,7 +1513,12 @@ mod tests {
         assert_eq!(handles.len(), 3);
 
         let rect_of = |item: DockItem| {
-            let id = ws.root.as_ref().unwrap().find_leaf_containing(item).unwrap();
+            let id = ws
+                .root
+                .as_ref()
+                .unwrap()
+                .find_leaf_containing(item)
+                .unwrap();
             leaves.iter().find(|(lid, _)| *lid == id).unwrap().1
         };
         let r_sess = rect_of(DockItem::Sessions);
@@ -1567,10 +1625,12 @@ mod tests {
         let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0));
         let (leaves, _) = ws.compute_rects(bounds);
 
-        let (target, _) = DockWorkspace::hit_test_drop(bounds, &leaves, Pos2::new(5.0, 300.0)).unwrap();
+        let (target, _) =
+            DockWorkspace::hit_test_drop(bounds, &leaves, Pos2::new(5.0, 300.0)).unwrap();
         assert_eq!(target, DropTarget::RootEdge(DropSide::Left));
 
-        let (target, _) = DockWorkspace::hit_test_drop(bounds, &leaves, Pos2::new(995.0, 300.0)).unwrap();
+        let (target, _) =
+            DockWorkspace::hit_test_drop(bounds, &leaves, Pos2::new(995.0, 300.0)).unwrap();
         assert_eq!(target, DropTarget::RootEdge(DropSide::Right));
 
         let term_leaf = ws
@@ -1670,6 +1730,61 @@ mod tests {
             assert_eq!(*active, DockItem::Terminal(tab3));
         } else {
             panic!("expected merged single leaf");
+        }
+    }
+
+    #[test]
+    fn sync_terminals_preserves_custom_layout_when_replacing_or_clearing_last_tab() {
+        let startup = Uuid::new_v4();
+        let quick = Uuid::new_v4();
+        let mut ws = DockWorkspace::default();
+        ws.sync_terminals(&[startup], Some(startup));
+
+        // Arrange custom vertical layout: Terminal on top (65%), Sessions on bottom (35%)
+        ws.root = Some(DockNode::split(
+            SplitAxis::Vertical,
+            0.65,
+            DockNode::leaf(
+                vec![DockItem::Terminal(startup)],
+                DockItem::Terminal(startup),
+            ),
+            DockNode::leaf(vec![DockItem::Sessions], DockItem::Sessions),
+        ));
+
+        // Replacing startup tab with a quick session tab must keep Vertical 0.65 layout
+        ws.sync_terminals(&[quick], Some(quick));
+        match ws.root.as_ref() {
+            Some(DockNode::Split {
+                axis,
+                ratio,
+                first,
+                second,
+                ..
+            }) => {
+                assert_eq!(*axis, SplitAxis::Vertical);
+                assert!((*ratio - 0.65).abs() < 1e-4);
+                assert!(first.contains(DockItem::Terminal(quick)));
+                assert!(second.contains(DockItem::Sessions));
+            }
+            other => panic!("expected preserved vertical split, got {other:?}"),
+        }
+
+        // Clearing the last tab must also preserve Vertical 0.65 layout via EmptyTerminal
+        ws.sync_terminals(&[], None);
+        match ws.root.as_ref() {
+            Some(DockNode::Split {
+                axis,
+                ratio,
+                first,
+                second,
+                ..
+            }) => {
+                assert_eq!(*axis, SplitAxis::Vertical);
+                assert!((*ratio - 0.65).abs() < 1e-4);
+                assert!(first.contains(DockItem::EmptyTerminal));
+                assert!(second.contains(DockItem::Sessions));
+            }
+            other => panic!("expected preserved vertical split on empty, got {other:?}"),
         }
     }
 }
