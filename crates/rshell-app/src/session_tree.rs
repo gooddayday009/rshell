@@ -540,6 +540,9 @@ mod tests {
             );
             assert!(!h.ctx.memory(|m| m.has_focus(search_id)));
             // A credential dialog must not be displaced by the global search shortcut.
+            h.app
+                .dock
+                .remove_item(crate::dock_layout::DockItem::Sessions);
             h.app.show_sessions = false;
             render(
                 &mut h,

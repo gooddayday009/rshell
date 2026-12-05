@@ -6985,35 +6985,36 @@ mod tests {
         };
         let left = egui::PointerButton::Primary;
         let right = egui::PointerButton::Secondary;
-        click(&mut app, "1 shortcut-test", right);
+        click(&mut app, "shortcut-test", right);
         click(&mut app, "添加到快捷栏", left);
         wait_for_store(&mut app);
         assert_eq!(app.config.shortcut_profiles, vec![profile.id]);
 
-        click(&mut app, "↗ shortcut-test", right);
+        click(&mut app, "shortcut-test", right);
         click(&mut app, "查看信息", left);
         assert_eq!(app.shortcut_info, Some(profile.id));
         position(&mut app, "root@127.0.0.1:22");
         assert_eq!(app.tabs.len(), 1);
         click(&mut app, "关闭", left);
 
-        click(&mut app, "↗ shortcut-test", right);
+        click(&mut app, "shortcut-test", right);
         click(&mut app, "管理快捷栏", left);
         assert_eq!(app.shortcut_selection, Some(profile.id));
+        app.dock.remove_item(crate::dock_layout::DockItem::Sessions);
         app.show_sessions = false;
-        click(&mut app, "添加会话", left);
+        click(&mut app, "＋ 添加会话", left);
         click(&mut app, "another-shortcut", left);
         wait_for_store(&mut app);
         assert_eq!(app.config.shortcut_profiles, vec![profile.id, other.id]);
 
-        click(&mut app, "下移", left);
+        click(&mut app, "↓ 下移", left);
         wait_for_store(&mut app);
         let path = temp.path().join("config.json");
         assert_eq!(
             Config::load(&path).unwrap().shortcut_profiles,
             vec![other.id, profile.id]
         );
-        click(&mut app, "上移", left);
+        click(&mut app, "↑ 上移", left);
         wait_for_store(&mut app);
         assert_eq!(app.config.shortcut_profiles, vec![profile.id, other.id]);
         click(&mut app, "移除", left);
