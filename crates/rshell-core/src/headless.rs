@@ -49,7 +49,10 @@ impl Session {
                         let path = config_path.clone();
                         let host = KnownHost::verified(profile.host.clone(), profile.port, &public_key, &fingerprint)?;
                         tokio::task::spawn_blocking(move || -> Result<()> {
-                            let dir = path.parent().context("配置目录无效")?;
+                            let dir = match path.parent() {
+                                Some(dir) if !dir.as_os_str().is_empty() => dir,
+                                _ => std::path::Path::new("."),
+                            };
                             fs::create_dir_all(dir)?;
                             let lock = fs::OpenOptions::new().create(true).truncate(false).write(true)
                                 .open(dir.join("instance.lock"))?;

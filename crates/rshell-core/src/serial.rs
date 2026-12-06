@@ -138,8 +138,13 @@ fn pump(
     let mut buffer = [0u8; 8192];
     let mut pending = Vec::new();
     let mut offset = 0;
+    let mut pending_replies = Vec::new();
     while !stopped(&cancel) {
         if offset == pending.len() {
+            if !pending_replies.is_empty() {
+                write_bytes(port, &pending_replies, &cancel)?;
+                pending_replies.clear();
+            }
             match commands.try_recv() {
                 Ok(Command::Input(bytes)) => {
                     anyhow::ensure!(
@@ -168,7 +173,18 @@ fn pump(
         }
         match port.read(&mut buffer) {
             Ok(0) => std::thread::sleep(Duration::from_millis(5)),
-            Ok(n) => write_bytes(port, &terminal.output(&buffer[..n]), &cancel)?,
+            Ok(n) => {
+                let reply = terminal.output(&buffer[..n]);
+                if !reply.is_empty() {
+                    if offset < pending.len() {
+                        if pending_replies.len().saturating_add(reply.len()) <= 8192 {
+                            pending_replies.extend_from_slice(&reply);
+                        }
+                    } else {
+                        write_bytes(port, &reply, &cancel)?;
+                    }
+                }
+            }
             Err(e)
                 if matches!(
                     e.kind(),

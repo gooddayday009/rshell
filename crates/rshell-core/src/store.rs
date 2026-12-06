@@ -774,7 +774,9 @@ impl<C: Credentials> State<C> {
         id: Uuid,
         secret: Option<&str>,
     ) -> Result<()> {
-        let previous = self.credentials.read(id)?;
+        // Ignore undecryptable/corrupted previous credentials so the user can still
+        // re-enter a password, disable "remember", or delete the profile.
+        let previous = self.credentials.read(id).ok().flatten();
         match secret {
             Some(value) => self.credentials.write(id, value)?,
             None => self.credentials.delete(id)?,
@@ -1800,5 +1802,76 @@ mod tests {
         invalid.scrollback_lines = usize::MAX;
         invalid.save(&state.path).unwrap();
         assert!(Config::load(&state.path).is_err());
+    }
+
+    #[test]
+    fn undecryptable_credential_does_not_block_overwrite_or_delete() {
+        struct UnreadableCredentials {
+            values: HashMap<Uuid, String>,
+            unreadable: std::collections::HashSet<Uuid>,
+        }
+        impl Credentials for UnreadableCredentials {
+            fn read(&mut self, id: Uuid) -> Result<Option<Zeroizing<String>>> {
+                if self.unreadable.contains(&id) {
+                    anyhow::bail!("corrupted credential");
+                }
+                Ok(self.values.get(&id).cloned().map(Zeroizing::new))
+            }
+            fn write(&mut self, id: Uuid, value: &str) -> Result<()> {
+                self.unreadable.remove(&id);
+                self.values.insert(id, value.to_owned());
+                Ok(())
+            }
+            fn delete(&mut self, id: Uuid) -> Result<()> {
+                self.unreadable.remove(&id);
+                self.values.remove(&id);
+                Ok(())
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let mut profile = Profile {
+            name: "broken".into(),
+            host: "127.0.0.1".into(),
+            username: "root".into(),
+            remember_secret: true,
+            ..Default::default()
+        };
+        let id = profile.id;
+        let mut unreadable = std::collections::HashSet::new();
+        unreadable.insert(id);
+        let mut state = State {
+            path: temp.path().join("config.json"),
+            config: Config {
+                profiles: vec![profile.clone()],
+                ..Default::default()
+            },
+            credentials: UnreadableCredentials {
+                values: HashMap::new(),
+                unreadable,
+            },
+        };
+        state.config.save(&state.path).unwrap();
+        // Re-entering password must succeed despite unreadable old file.
+        state
+            .apply(Action::SaveProfile {
+                profile: profile.clone(),
+                secret: Zeroizing::new("new-password".into()),
+            })
+            .unwrap();
+        assert_eq!(
+            state
+                .credentials
+                .read(id)
+                .unwrap()
+                .as_deref()
+                .map(String::as_str),
+            Some("new-password")
+        );
+        // Deleting profile with unreadable credential must also succeed.
+        state.credentials.unreadable.insert(id);
+        profile.remember_secret = false;
+        state.apply(Action::DeleteProfile(id)).unwrap();
+        assert!(state.config.profiles.is_empty());
+        assert!(state.credentials.read(id).unwrap().is_none());
     }
 }

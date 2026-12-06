@@ -349,7 +349,25 @@ async fn search_sessions(config: &Config, query: Option<&str>, options: &Options
     } else {
         println!("SOURCE\tNAME\tADDRESS\tID");
         for (source, name, address, id) in &rows {
-            println!("{source}\t{name}\t{address}\t{id}");
+            let escape = |value: &str| -> String {
+                value
+                    .chars()
+                    .flat_map(|c| {
+                        if c.is_control() {
+                            c.escape_default().collect::<Vec<_>>()
+                        } else {
+                            vec![c]
+                        }
+                    })
+                    .collect()
+            };
+            println!(
+                "{}\t{}\t{}\t{}",
+                escape(source),
+                escape(name),
+                escape(address),
+                escape(id)
+            );
         }
     }
     Ok(())

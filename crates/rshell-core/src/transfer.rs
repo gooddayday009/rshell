@@ -103,8 +103,7 @@ fn start_inner(
             _ = cancelled.changed(), if !resumable => Err(anyhow::anyhow!("已取消；未完成的 .rshell-*.part 文件可手动删除")),
             _ = disconnected.changed() => Err(anyhow::anyhow!("SSH 会话已关闭")),
             result = async {
-                let channel = tokio::time::timeout(std::time::Duration::from_secs(15), session.0.channel_open_session()).await??;
-                tokio::time::timeout(std::time::Duration::from_secs(15), channel.request_subsystem(true, "sftp")).await??;
+                let channel = open_sftp_channel(&session).await?;
                 if let Request::List(path) = request {
                     let raw = russh_sftp::client::RawSftpSession::new(channel.into_stream());
                     tokio::time::timeout(std::time::Duration::from_secs(20), raw.init()).await??;
@@ -118,8 +117,7 @@ fn start_inner(
                 }
                 let sftp = tokio::time::timeout(std::time::Duration::from_secs(20), SftpSession::new(channel.into_stream())).await??;
                 let result = if let Some(resume) = resume {
-                    let channel = tokio::time::timeout(std::time::Duration::from_secs(15), session.0.channel_open_session()).await??;
-                    tokio::time::timeout(std::time::Duration::from_secs(15), channel.request_subsystem(true, "sftp")).await??;
+                    let channel = open_sftp_channel(&session).await?;
                     let raw = russh_sftp::client::RawSftpSession::new(channel.into_stream());
                     tokio::time::timeout(std::time::Duration::from_secs(20), raw.init()).await??;
                     resume_tree(&sftp, &raw, request, &resume, &progress_tx, &cancel_state).await
@@ -135,6 +133,35 @@ fn start_inner(
         progress,
         cancel,
     })
+}
+
+async fn open_sftp_channel(
+    session: &crate::ssh::SharedSession,
+) -> Result<russh::Channel<russh::client::Msg>> {
+    let mut channel = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        session.0.channel_open_session(),
+    )
+    .await
+    .context("打开 SFTP 通道超时")??;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        channel.request_subsystem(true, "sftp"),
+    )
+    .await
+    .context("请求 SFTP 子系统超时")??;
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Success) => return Ok(()),
+                Some(russh::ChannelMsg::WindowAdjusted { .. }) => {}
+                _ => bail!("服务器拒绝 SFTP 子系统或连接已关闭"),
+            }
+        }
+    })
+    .await
+    .context("等待 SFTP 子系统确认超时")??;
+    Ok(channel)
 }
 
 async fn copy(
@@ -269,6 +296,19 @@ pub(crate) async fn publish(partial: &Path, target: &Path) -> Result<()> {
         .context("保存失败：目标已存在或文件系统不支持硬链接；临时文件已保留")?;
     tokio::fs::remove_file(partial).await?;
     Ok(())
+}
+pub fn safe_remote_name(name: &str) -> Result<&str> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > 255
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\0' || c.is_control())
+    {
+        bail!("不安全或不支持的远端文件名");
+    }
+    Ok(name)
 }
 pub fn safe_name(name: &str) -> Result<&str> {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -572,9 +612,9 @@ async fn manage_remote(
     new_name: Option<String>,
 ) -> Result<()> {
     let (parent, name) = path.rsplit_once('/').context("不可操作根目录")?;
-    safe_name(name)?;
+    safe_remote_name(name)?;
     if let Some(name) = new_name {
-        safe_name(&name)?;
+        safe_remote_name(&name)?;
         let target = format!("{parent}/{name}");
         match sftp.lstat(target.clone()).await {
             Err(russh_sftp::client::error::Error::Status(s))
@@ -603,7 +643,7 @@ async fn manage_remote(
                         if name == "." || name == ".." {
                             continue;
                         }
-                        safe_name(&name)?;
+                        safe_remote_name(&name)?;
                         anyhow::ensure!(stack.len() < 10000, "目录过大，删除已停止");
                         stack.push((format!("{path}/{name}"), false));
                     }
@@ -650,6 +690,14 @@ mod tests {
             assert!(safe_name(name).is_err(), "{name}");
         }
         assert_eq!(safe_name("报告.txt").unwrap(), "报告.txt");
+        assert_eq!(
+            safe_remote_name("2026-01-01T12:00:00.log").unwrap(),
+            "2026-01-01T12:00:00.log"
+        );
+        assert_eq!(safe_remote_name("aux.txt").unwrap(), "aux.txt");
+        for bad in ["", ".", "..", "a/b", "a\0b", "a\nb"] {
+            assert!(safe_remote_name(bad).is_err(), "{bad}");
+        }
     }
     #[tokio::test]
     async fn publishing_never_overwrites() {

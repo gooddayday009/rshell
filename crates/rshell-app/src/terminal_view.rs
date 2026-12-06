@@ -717,13 +717,19 @@ pub fn show(
         egui::Modal::new(egui::Id::unique(("paste", tab.id))).show(ui.ctx(), |ui| {
             ui.heading(tr("确认多行粘贴"));
             ui.label(tr("多行文本可能立即执行命令。请确认目标连接和内容。"));
-            ui.label(format!(
-                "{}{}@{}:{}",
-                tr("目标："),
-                tab.profile.username,
-                tab.profile.host,
-                tab.profile.port
-            ));
+            let target = if tab.local {
+                if tab.profile.name.is_empty() {
+                    tr("本地 Shell").to_owned()
+                } else {
+                    tab.profile.name.clone()
+                }
+            } else {
+                format!(
+                    "{}@{}:{}",
+                    tab.profile.username, tab.profile.host, tab.profile.port
+                )
+            };
+            ui.label(format!("{}{target}", tr("目标：")));
             egui::ScrollArea::vertical()
                 .max_height(200.0)
                 .show(ui, |ui| {

@@ -108,6 +108,15 @@ fn run(
             }
         }
     });
+    // Write on a separate thread so a full ConPTY input pipe never stalls output draining.
+    let (write_tx, write_rx) = blocking::sync_channel::<Vec<u8>>(64);
+    let writer_thread = std::thread::spawn(move || -> std::io::Result<()> {
+        while let Ok(bytes) = write_rx.recv() {
+            writer.write_all(&bytes)?;
+            writer.flush()?;
+        }
+        Ok(())
+    });
     // Pipe writes may block; a separate cancellation watcher can terminate the child.
     let mut killer = child.clone_killer();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -122,6 +131,9 @@ fn run(
             std::thread::sleep(Duration::from_millis(20));
         }
     });
+    let mut pending_write: Option<Vec<u8>> = None;
+    let mut pending_replies: std::collections::VecDeque<Vec<u8>> =
+        std::collections::VecDeque::new();
     let result = (|| -> Result<()> {
         events.blocking_send(Event::Status(format!(
             "{} 进程已启动，正在初始化命令行…（可切换或关闭标签）",
@@ -148,32 +160,55 @@ fn run(
             if let Some(target) = bridge.as_ref().and_then(|bridge| bridge.poll()) {
                 let _ = events.try_send(Event::OpenSsh(target));
             }
+            // Drain queued replies/input without blocking output reads.
+            while let Some(reply) = pending_replies.pop_front() {
+                match write_tx.try_send(reply) {
+                    Ok(()) => {}
+                    Err(blocking::TrySendError::Full(reply)) => {
+                        pending_replies.push_front(reply);
+                        break;
+                    }
+                    Err(blocking::TrySendError::Disconnected(_)) => return Ok(()),
+                }
+            }
+            if let Some(bytes) = pending_write.take() {
+                match write_tx.try_send(bytes) {
+                    Ok(()) => {}
+                    Err(blocking::TrySendError::Full(bytes)) => pending_write = Some(bytes),
+                    Err(blocking::TrySendError::Disconnected(_)) => return Ok(()),
+                }
+            }
             // Bound input processing so output remains responsive during pastes.
-            for _ in 0..16 {
-                match commands.try_recv() {
-                    Ok(Command::Input(bytes)) => {
-                        writer.write_all(&bytes)?;
-                        writer.flush()?;
+            if pending_write.is_none() {
+                for _ in 0..16 {
+                    match commands.try_recv() {
+                        Ok(Command::Input(bytes)) => match write_tx.try_send(bytes) {
+                            Ok(()) => {}
+                            Err(blocking::TrySendError::Full(bytes)) => {
+                                pending_write = Some(bytes);
+                                break;
+                            }
+                            Err(blocking::TrySendError::Disconnected(_)) => return Ok(()),
+                        },
+                        Ok(Command::Resize { cols, rows }) => {
+                            pair.master.resize(PtySize {
+                                rows,
+                                cols,
+                                pixel_width: 0,
+                                pixel_height: 0,
+                            })?;
+                            terminal.resize(cols, rows);
+                        }
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
                     }
-                    Ok(Command::Resize { cols, rows }) => {
-                        pair.master.resize(PtySize {
-                            rows,
-                            cols,
-                            pixel_width: 0,
-                            pixel_height: 0,
-                        })?;
-                        terminal.resize(cols, rows);
-                    }
-                    Err(mpsc::error::TryRecvError::Empty) => break,
-                    Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
                 }
             }
             match output.recv_timeout(Duration::from_millis(10)) {
                 Ok(bytes) => {
                     let reply = terminal.output(&bytes);
-                    if !reply.is_empty() {
-                        writer.write_all(&reply)?;
-                        writer.flush()?;
+                    if !reply.is_empty() && pending_replies.len() < 32 {
+                        pending_replies.push_back(reply);
                     }
                     #[cfg(windows)]
                     if !ready
@@ -199,10 +234,11 @@ fn run(
     let _ = child.wait();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = watcher.join();
-    drop(writer);
+    drop(write_tx);
     // Continue draining ConPTY output while ClosePseudoConsole runs.
     drop(output);
     drop(pair.master);
+    let _ = writer_thread.join();
     let _ = reader_thread.join();
     result
 }

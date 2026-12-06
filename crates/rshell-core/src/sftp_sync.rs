@@ -249,6 +249,11 @@ impl Roots {
             let mut prefix = PathBuf::new();
             for part in target.components() {
                 prefix.push(part.as_os_str());
+                // On Windows, Component::Prefix (`C:` or `\\?\C:`) precedes RootDir (`\`);
+                // stat'ing the bare prefix checks the wrong CWD or fails with ERROR_INVALID_NAME.
+                if matches!(part, std::path::Component::Prefix(_)) {
+                    continue;
+                }
                 match tokio::fs::symlink_metadata(&prefix).await {
                     Ok(meta) => ensure!(
                         !local_link(&meta),

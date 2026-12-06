@@ -243,14 +243,21 @@ fn split_handle(
     if response.dragged()
         && let Some(pos) = response.interact_pointer_pos()
     {
-        *ratio = if vertical {
-            ((pos.x - bounds.left()) / bounds.width()).clamp(
-                (240.0 / bounds.width()).min(0.49),
-                1.0 - (240.0 / bounds.width()).min(0.49),
-            )
-        } else {
+        let next = if vertical {
+            if bounds.width() > 0.0 {
+                let min_ratio = (240.0 / bounds.width()).min(0.49);
+                ((pos.x - bounds.left()) / bounds.width()).clamp(min_ratio, 1.0 - min_ratio)
+            } else {
+                *ratio
+            }
+        } else if bounds.height() > 0.0 {
             ((pos.y - bounds.top()) / bounds.height()).clamp(0.40, 0.78)
+        } else {
+            *ratio
         };
+        if next.is_finite() {
+            *ratio = next;
+        }
     }
     let color = if response.hovered() || response.dragged() {
         ui.visuals().selection.bg_fill
@@ -488,7 +495,11 @@ impl Browser {
                     if entries.len() >= 10000 {
                         anyhow::bail!("目录超过 10000 项，请选择更具体的路径");
                     }
-                    let meta = entry.metadata().await?;
+                    // Skip broken symlinks or locked/inaccessible Windows system files
+                    // instead of aborting the entire directory listing.
+                    let Ok(meta) = entry.metadata().await else {
+                        continue;
+                    };
                     entries.push(Entry {
                         name: entry.file_name().to_string_lossy().into_owned(),
                         directory: meta.is_dir(),
@@ -672,13 +683,11 @@ impl Browser {
             }
         }
     }
-    pub fn show(
+    pub fn poll_background(
         &mut self,
         ctx: &egui::Context,
         runtime: &tokio::runtime::Handle,
         connection: Option<&Connection>,
-        id: uuid::Uuid,
-        title: &str,
     ) {
         self.poll(runtime, connection);
         if self.tasks.iter().any(|t| t.job.is_some())
@@ -687,6 +696,16 @@ impl Browser {
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+    }
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        runtime: &tokio::runtime::Handle,
+        connection: Option<&Connection>,
+        id: uuid::Uuid,
+        title: &str,
+    ) {
+        self.poll_background(ctx, runtime, connection);
         if !self.open {
             return;
         }

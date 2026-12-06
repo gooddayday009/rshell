@@ -865,11 +865,40 @@ impl App {
             && self.settings_page != SettingsPage::Mcp
             && let Some(window) = window
         {
-            let dirty = self.scrollback_draft.is_some()
-                || self.keep_alive_draft.is_some()
+            let scrollback_dirty = self
+                .scrollback_draft
+                .is_some_and(|lines| lines != self.config.scrollback_lines);
+            let keep_alive_dirty = self.keep_alive_draft.as_ref().is_some_and(
+                |(target, inherit, draft)| match target {
+                    None => *draft != self.config.default_keep_alive,
+                    Some(id) => self
+                        .config
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .is_some_and(|p| match &p.keep_alive {
+                            None => !*inherit,
+                            Some(saved) => *inherit || draft != saved,
+                        }),
+                },
+            );
+            let claude_dirty = self
+                .claude_draft
+                .as_ref()
+                .is_some_and(|draft| *draft != self.config.ai.claude);
+            let blocklist_dirty = self.ai_blocklist_draft.as_ref().is_some_and(|draft| {
+                let commands: Vec<String> = draft
+                    .lines()
+                    .map(|line| line.trim().to_ascii_lowercase())
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                commands != self.config.ai.blocked_commands
+            });
+            let dirty = scrollback_dirty
+                || keep_alive_dirty
                 || self.shortcut_capture.is_some()
-                || self.claude_draft.is_some()
-                || self.ai_blocklist_draft.is_some()
+                || claude_dirty
+                || blocklist_dirty
                 || self.ai_editor.is_some()
                 || self.ai_delete.is_some()
                 || !self.pending.is_empty();
@@ -888,6 +917,8 @@ impl App {
             self.shortcut_capture = None;
             self.scrollback_draft = None;
             self.keep_alive_draft = None;
+            self.claude_draft = None;
+            self.ai_blocklist_draft = None;
         }
     }
 

@@ -76,8 +76,9 @@ pub fn redact(text: &str) -> String {
     let mut output = String::new();
     for line in text.lines() {
         let lower = line.to_ascii_lowercase();
-        let end_pem = lower.contains("-----end ");
-        if lower.contains("-----begin ") {
+        let begin_pos = lower.rfind("-----begin ");
+        let end_pos = lower.rfind("-----end ");
+        if begin_pos.is_some() {
             pem = true;
         }
         let secret = pem
@@ -105,7 +106,9 @@ pub fn redact(text: &str) -> String {
             .any(|word| lower.contains(word));
         output.push_str(if secret { "[已遮盖敏感行]" } else { line });
         output.push('\n');
-        if end_pem {
+        if let Some(end) = end_pos
+            && begin_pos.is_none_or(|begin| end > begin)
+        {
             pem = false;
         }
     }
@@ -188,48 +191,70 @@ async fn bridge(
     events: mpsc::Sender<Event>,
 ) -> Result<()> {
     // Serialize tool calls, so there can only be one outstanding permission request.
-    for _ in 0..100 {
-        let (socket, _) = listener.accept().await?;
+    // Never let an unauthenticated/malformed local connection or single timeout kill the bridge.
+    let mut tool_calls = 0usize;
+    loop {
+        let (socket, _) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
         let mut reader = BufReader::new(socket);
         let mut bytes = Vec::new();
-        tokio::time::timeout(
+        let Ok(Ok(read_len)) = tokio::time::timeout(
             Duration::from_secs(5),
             (&mut reader)
                 .take(MAX_LINE + 1)
                 .read_until(b'\n', &mut bytes),
         )
-        .await??;
-        if bytes.len() as u64 > MAX_LINE {
+        .await
+        else {
+            continue;
+        };
+        if read_len == 0 || bytes.len() as u64 > MAX_LINE {
             continue;
         }
-        let request: Value = serde_json::from_slice(&bytes)?;
+        let Ok(request) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
         if request["token"].as_str() != Some(token.as_str()) {
             continue;
         }
-        let name = request["params"]["name"].as_str().unwrap_or("");
-        let answer = if matches!(name, "read_terminal" | "execute_command") {
-            let (reply, response) = oneshot::channel();
-            events
-                .send(Event::Tool {
-                    name: name.into(),
-                    arguments: request["params"]["arguments"].clone(),
-                    reply,
-                })
-                .await
-                .map_err(|_| anyhow::anyhow!("Agent 已停止"))?;
-            tokio::time::timeout(Duration::from_secs(300), response)
-                .await
-                .context("工具确认等待超时")??
+        let answer = if tool_calls >= 100 {
+            "拒绝：Agent 工具调用达到上限".into()
         } else {
-            "拒绝：未知工具".into()
+            tool_calls += 1;
+            let name = request["params"]["name"].as_str().unwrap_or("");
+            if matches!(name, "read_terminal" | "execute_command") {
+                let (reply, response) = oneshot::channel();
+                if events
+                    .send(Event::Tool {
+                        name: name.into(),
+                        arguments: request["params"]["arguments"].clone(),
+                        reply,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                match tokio::time::timeout(Duration::from_secs(300), response).await {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(_)) => "拒绝：工具确认已取消".into(),
+                    Err(_) => "拒绝：工具确认等待超时".into(),
+                }
+            } else {
+                "拒绝：未知工具".into()
+            }
         };
         let result = json!({"content":[{"type":"text","text":answer.chars().take(12000).collect::<String>()}]});
-        reader
+        let _ = reader
             .get_mut()
             .write_all(format!("{result}\n").as_bytes())
-            .await?;
+            .await;
     }
-    bail!("Agent 工具调用达到上限")
 }
 
 fn sdk_path(settings: &Settings, host: &std::path::Path) -> Result<PathBuf> {
@@ -791,6 +816,11 @@ mod tests {
         );
         assert!(output.contains("hello") && output.contains("world"));
         assert!(!output.contains("hidden") && !output.contains("abc123"));
+        let chained = redact(
+            "-----BEGIN CERT-----\nc1\n-----END CERT----- -----BEGIN PRIVATE KEY-----\nsecret_body\n-----END PRIVATE KEY-----\nafter",
+        );
+        assert!(!chained.contains("secret_body"));
+        assert!(chained.contains("after"));
         assert_eq!(redact(&"界".repeat(9000)).chars().count(), 6000);
     }
     #[test]

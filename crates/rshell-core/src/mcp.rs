@@ -99,9 +99,10 @@ impl Default for CompiledCommandRules {
 
 impl CompiledCommandRules {
     pub fn check(&self, command: &str) -> std::result::Result<(), &'static str> {
+        let trimmed = command.trim();
         let matches = match &self.patterns {
-            CommandPatterns::Exact(entries) => entries.contains(command.trim()),
-            CommandPatterns::Regex(set) => set.is_match(command),
+            CommandPatterns::Exact(entries) => entries.contains(trimmed),
+            CommandPatterns::Regex(set) => set.is_match(trimmed),
         };
         match self.mode {
             CommandRuleMode::Allowlist if !matches => Err("命令未列入 MCP 白名单"),
@@ -371,21 +372,48 @@ pub fn display_time(seconds: u64) -> String {
 pub fn redact(text: &str, bytes: usize) -> String {
     let text: String = text
         .chars()
-        .filter(|c| *c == '\n' || !c.is_control())
+        .filter_map(|c| match c {
+            '\t' => Some(' '),
+            '\n' => Some('\n'),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
         .collect();
     let lower = text.to_ascii_lowercase();
-    if [
-        "sshpass",
-        "curl -u ",
-        "curl --user ",
-        "convertto-securestring",
-        " -asplaintext",
-        "aws_access_key",
-        "aws_secret",
-        " -p:",
-    ]
-    .iter()
-    .any(|sample| lower.contains(sample))
+    let has_curl_auth = {
+        let mut saw_curl = false;
+        lower.split_whitespace().any(|tok| {
+            if tok == "curl"
+                || tok == "curl.exe"
+                || tok.ends_with("/curl")
+                || tok.ends_with("\\curl")
+                || tok.ends_with("\\curl.exe")
+            {
+                saw_curl = true;
+                false
+            } else if saw_curl {
+                tok == "-u"
+                    || tok == "--user"
+                    || tok.starts_with("--user=")
+                    || (tok.starts_with("-u") && tok.len() > 2)
+            } else {
+                false
+            }
+        })
+    };
+    if has_curl_auth
+        || [
+            "sshpass",
+            "curl -u ",
+            "curl --user ",
+            "convertto-securestring",
+            " -asplaintext",
+            "aws_access_key",
+            "aws_secret",
+            " -p:",
+        ]
+        .iter()
+        .any(|sample| lower.contains(sample))
     {
         return "[已遮盖敏感内容]".into();
     }
@@ -397,6 +425,8 @@ pub fn redact(text: &str, bytes: usize) -> String {
     sanitized.truncate(end);
     sanitized
 }
+
+const MAX_RECORD_BYTES: usize = 32 * 1024;
 
 pub struct Journal(pub PathBuf);
 
@@ -411,7 +441,7 @@ impl Journal {
     pub fn append(&self, record: &Record) -> Result<()> {
         let mut bytes = serde_json::to_vec(record)?;
         bytes.push(b'\n');
-        ensure!(bytes.len() <= 16 * 1024, "MCP 记录超过上限");
+        ensure!(bytes.len() <= MAX_RECORD_BYTES, "MCP 记录超过上限");
         let path = self.path(0);
         if fs::metadata(&path).is_ok_and(|f| f.len() + bytes.len() as u64 > MAX_LOG) {
             remove_if_exists(&self.path(2))?;
@@ -428,7 +458,7 @@ impl Journal {
             .open(path)?;
         let length = file.metadata()?.len();
         if length != 0 {
-            let tail_size = length.min(16 * 1024) as usize;
+            let tail_size = length.min(MAX_RECORD_BYTES as u64) as usize;
             file.seek(SeekFrom::End(-(tail_size as i64)))?;
             let mut tail = vec![0; tail_size];
             file.read_exact(&mut tail)?;
@@ -655,7 +685,13 @@ pub async fn serve(
                     if !policy.borrow_and_update().settings.enabled { break; }
                 }
                 accepted = listener.accept() => {
-                    let (socket, _) = accepted?;
+                    let (socket, _) = match accepted {
+                        Ok(pair) => pair,
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                    };
                     if let Ok(slot) = clients.clone().try_acquire_owned() {
                         let client = Bridge {
                             key: key.clone(),
@@ -863,6 +899,7 @@ impl Bridge {
                                     value = &mut answer => break value.unwrap_or_else(|_| tool_error("cancelled","RShell 已取消请求")),
                                 }
                             };
+                            drop(answer);
                             drop(lease);
                             (self.wake)();
                             rpc(id, value)
@@ -1124,5 +1161,29 @@ mod tests {
             .is_err()
         );
         assert!(hmac::verify(&key, &proof(1, id, &client, &[3; 32]), tag.as_ref()).is_err());
+    }
+
+    #[test]
+    fn regex_denylist_trims_whitespace_and_redact_catches_curl_variants() {
+        let rules = CommandRules {
+            mode: CommandRuleMode::Denylist,
+            matching: CommandRuleMatching::Regex,
+            denylist: "^kubectl\\s+delete\\b".into(),
+            ..Default::default()
+        }
+        .compile()
+        .unwrap();
+        assert!(rules.check("kubectl delete pod foo").is_err());
+        assert!(rules.check("  kubectl delete pod foo  ").is_err());
+        assert!(rules.check("kubectl get pods").is_ok());
+
+        for secret_cmd in [
+            "curl\t-u\tuser:Secret https://example.com",
+            "curl -uuser:Secret https://example.com",
+            "curl --user=user:Secret https://example.com",
+            "curl -s -u user:Secret https://example.com",
+        ] {
+            assert_eq!(redact(secret_cmd, 1024), "[已遮盖敏感内容]", "{secret_cmd}");
+        }
     }
 }
