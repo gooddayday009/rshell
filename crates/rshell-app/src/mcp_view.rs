@@ -244,44 +244,37 @@ impl State {
 
     fn finish(&mut self, mut record: Record, call: Call, code: &str, response: serde_json::Value) {
         record.status = code.into();
-        let job = self.record(&record);
-        if let Err(error) = &job {
-            self.error = format!("MCP 记录写入失败：{error}");
-        }
-        // Hold the reply until this audit event has reached disk.
-        if let Ok(job) = job {
-            let already_sent = code == "submitted";
-            // FIFO worker has already queued the record. A synchronous disk ack also
-            // orders the tool response with respect to subsequent requests.
-            let reply = call.reply;
-            self.pending_replies(job, reply, response, already_sent);
-        } else {
-            let already_sent = code == "submitted";
-            let _ = call.reply.send(if already_sent {
-                response
-            } else {
-                mcp::tool_error("audit_unavailable", "无法保存 MCP 调用记录")
-            });
-        }
-    }
-
-    fn pending_replies(
-        &self,
-        job: Job<()>,
-        reply: oneshot::Sender<serde_json::Value>,
-        response: serde_json::Value,
-        already_sent: bool,
-    ) {
-        // The callback executes after the append on the same bounded worker.
+        let already_sent = code == "submitted";
         let fallback = mcp::tool_error("audit_unavailable", "无法保存 MCP 调用记录");
-        let _ = self.disk.try_send(Box::new(move |_, _| {
-            let written = matches!(job.blocking_recv(), Ok(Ok(())));
-            let _ = reply.send(if written || already_sent {
-                response
-            } else {
-                fallback
-            });
-        }));
+        let reply_slot = std::sync::Arc::new(std::sync::Mutex::new(Some((
+            call.reply, response, fallback,
+        ))));
+        let worker_slot = reply_slot.clone();
+        let saved = record.clone();
+        self.records.retain(|previous| previous.id != record.id);
+        self.records.insert(0, record);
+        self.records.truncate(2000);
+        // Hold the reply until this audit event has reached disk, using a single
+        // disk-queue slot and guaranteeing the reply channel is never silently dropped.
+        if self
+            .disk
+            .try_send(Box::new(move |_, journal| {
+                let written = journal.append(&saved).is_ok();
+                if let Some((reply, response, fallback)) = worker_slot.lock().unwrap().take() {
+                    let _ = reply.send(if written || already_sent {
+                        response
+                    } else {
+                        fallback
+                    });
+                }
+            }))
+            .is_err()
+        {
+            self.error = "MCP 记录写入失败：MCP 后台队列繁忙".into();
+            if let Some((reply, response, fallback)) = reply_slot.lock().unwrap().take() {
+                let _ = reply.send(if already_sent { response } else { fallback });
+            }
+        }
     }
 
     fn deny(&mut self, record: Record, call: Call, code: &str, reason: &str) {
@@ -352,16 +345,38 @@ fn validate_command(command: &str, blocked: &[String]) -> std::result::Result<()
         .map_err(|error| error.to_string())
 }
 
-fn input_ready(tab: &Tab) -> bool {
-    tab.preedit.is_empty()
-        && tab.pending_paste.is_none()
-        && tab.terminal.try_lock().is_ok_and(|terminal| {
+enum InputReady {
+    Ready,
+    Busy,
+    NotReady,
+}
+
+fn check_input_ready(tab: &Tab) -> InputReady {
+    if !tab.preedit.is_empty() || tab.pending_paste.is_some() {
+        return InputReady::NotReady;
+    }
+    match tab.terminal.try_lock() {
+        Ok(terminal) => {
             let snapshot = terminal.snapshot();
-            snapshot.scroll_offset == 0
+            if snapshot.scroll_offset == 0
                 && !snapshot
                     .mode
                     .contains(rshell_terminal::TermMode::ALT_SCREEN)
-        })
+            {
+                InputReady::Ready
+            } else {
+                InputReady::NotReady
+            }
+        }
+        Err(std::sync::TryLockError::WouldBlock) => InputReady::Busy,
+        Err(std::sync::TryLockError::Poisoned(_)) => InputReady::NotReady,
+    }
+}
+
+fn input_ready(tab: &Tab) -> bool {
+    // Do not cancel an in-flight/pending confirmation merely because remote output
+    // momentarily holds the terminal mutex.
+    !matches!(check_input_ready(tab), InputReady::NotReady)
 }
 
 impl App {
@@ -469,10 +484,14 @@ impl App {
                 .session_access(tab.profile.id, tab.local)
                 .permissions()
         };
+        let (conn_read, conn_write) = call
+            .connection
+            .access_override()
+            .map_or((true, true), mcp::Access::permissions);
         let permitted = if call.method == "read_terminal" {
-            can_read
+            can_read && conn_read
         } else {
-            can_write
+            can_write && conn_write
         };
         if !permitted {
             self.mcp
@@ -626,11 +645,25 @@ impl App {
                     return;
                 }
                 Some(Ok(())) => {
-                    pending.stage = if pending.auto_execute {
-                        Stage::Committing(ready_job())
-                    } else {
-                        Stage::Confirm
-                    };
+                    if pending.auto_execute {
+                        pending.record.submitted = mcp::redact(&pending.command, 4096);
+                        pending.record.status = "submitting".into();
+                        match self.mcp.record(&pending.record) {
+                            Ok(job) => {
+                                pending.stage = Stage::Committing(job);
+                                self.mcp.pending = Some(pending);
+                                ctx.request_repaint();
+                            }
+                            Err(error) => self.mcp.deny(
+                                pending.record,
+                                pending.call,
+                                "audit_unavailable",
+                                &error.to_string(),
+                            ),
+                        }
+                        return;
+                    }
+                    pending.stage = Stage::Confirm;
                 }
                 Some(Err(error)) => {
                     self.mcp.deny(
@@ -675,6 +708,17 @@ impl App {
                     self.mcp
                         .deny(pending.record, pending.call, "command_blocked", error);
                     return;
+                }
+                if let Some(tab) = self.tabs.get(self.active)
+                    && matches!(check_input_ready(tab), InputReady::Busy)
+                {
+                    pending.stage = Stage::Committing(ready_job());
+                    self.mcp.pending = Some(pending);
+                    ctx.request_repaint();
+                    return;
+                }
+                if pending.record.submitted.is_empty() {
+                    pending.record.submitted = mcp::redact(&pending.command, 4096);
                 }
                 let tab = self
                     .tabs

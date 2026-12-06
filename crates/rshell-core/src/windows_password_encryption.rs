@@ -146,7 +146,7 @@ fn system_disk_serial() -> Result<Vec<u8>> {
     let number = extents.Extents[0].DiskNumber;
     let disk =
         open_device(&format!(r"\\.\PhysicalDrive{number}")).context("无法打开 Windows 系统盘")?;
-    if let Some(serial) = query_storage_serial(&disk)? {
+    if let Ok(Some(serial)) = query_storage_serial(&disk) {
         return Ok(serial);
     }
     if let Some(vpd_id) = query_storage_vpd_id(&disk) {

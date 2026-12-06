@@ -571,6 +571,8 @@ impl App {
             .saturating_sub(separator.chars().count());
         if available == 0 {
             self.ai_error = "输入框已满，请先编辑或发送现有内容".into();
+            self.dock
+                .ensure_tool_visible(crate::dock_layout::DockItem::AiChat);
             self.show_ai_chat = true;
             self.ai_show_history = false;
             return;
@@ -584,6 +586,8 @@ impl App {
         };
         self.ai_selected_connection = Some(tab_id);
         self.ai_show_history = false;
+        self.dock
+            .ensure_tool_visible(crate::dock_layout::DockItem::AiChat);
         self.show_ai_chat = true;
     }
 

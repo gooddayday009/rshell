@@ -13,6 +13,12 @@ pub(super) struct Run {
     component: Option<ComponentPrompt>,
 }
 
+impl Run {
+    pub(super) fn blocks_input(&self) -> bool {
+        self.pending.is_some() || self.component.is_some()
+    }
+}
+
 struct ComponentPrompt {
     info: rshell_core::agent_component::ComponentInfo,
     reply: tokio::sync::oneshot::Sender<claude_agent::ComponentChoice>,

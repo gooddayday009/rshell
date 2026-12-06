@@ -510,6 +510,8 @@ impl Client {
     }
 
     pub async fn login(&mut self, password: &str) -> Result<AuthStep> {
+        self.token = None;
+        self.expires_at = 0;
         let response = self
             .request(
                 Method::POST,

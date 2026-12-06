@@ -64,7 +64,8 @@ fn list(args: &[String], env: &HashMap<String, String>) -> anyhow::Result<String
         } else {
             path
         };
-        let mut entries = if path.is_dir() {
+        let is_dir = path.is_dir();
+        let mut entries = if is_dir {
             std::fs::read_dir(&path)?
                 .take(10001)
                 .map(|entry| entry.map(|e| e.path()))
@@ -78,7 +79,7 @@ fn list(args: &[String], env: &HashMap<String, String>) -> anyhow::Result<String
         entries.sort();
         for entry in entries {
             let name = entry.file_name().unwrap_or_default().to_string_lossy();
-            if !all && name.starts_with('.') {
+            if is_dir && !all && name.starts_with('.') {
                 continue;
             }
             let metadata = std::fs::symlink_metadata(&entry)?;

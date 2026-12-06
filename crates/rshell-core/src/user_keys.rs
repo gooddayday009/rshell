@@ -207,9 +207,10 @@ pub fn change_password(
         let _ = fs::remove_file(&tmp);
         return write_tmp;
     }
-    let copy_result = fs::copy(&tmp, path).map(|_| ());
-    let _ = fs::remove_file(&tmp);
-    copy_result?;
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error).context("替换管理的用户密钥失败");
+    }
     Ok(())
 }
 
@@ -226,8 +227,12 @@ pub fn list(directory: &Path) -> Result<Vec<KeyInfo>> {
         if keys.len() >= 1000 {
             bail!("用户密钥数量超过 1000 上限");
         }
-        let bytes = read_bounded(&path).context("读取管理的用户密钥失败")?;
-        let (_, name, key) = read_managed_raw(&bytes).context("读取管理的用户密钥失败")?;
+        let Ok(bytes) = read_bounded(&path) else {
+            continue;
+        };
+        let Ok((_, name, key)) = read_managed_raw(&bytes) else {
+            continue;
+        };
         let bits = match key.public_key().key_data() {
             ssh_key::public::KeyData::Rsa(rsa) => rsa.key_size(),
             ssh_key::public::KeyData::Ed25519(_) => 256,

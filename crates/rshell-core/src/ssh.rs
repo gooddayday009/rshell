@@ -22,6 +22,7 @@ pub(crate) struct SharedSession(
     pub(crate) Arc<client::Handle<Handler>>,
     KeepAlive,
     Arc<Mutex<tokio::time::Instant>>,
+    tokio::runtime::Handle,
 );
 
 // Track actual encrypted transport traffic, including other channels and SSH keepalives.
@@ -88,7 +89,7 @@ async fn wait_for_idle(session: &SharedSession) {
 impl Drop for SharedSession {
     fn drop(&mut self) {
         let session = self.0.clone();
-        tokio::spawn(async move {
+        self.3.spawn(async move {
             let _ = session
                 .disconnect(Disconnect::ByApplication, "RShell disconnected", "en")
                 .await;
@@ -103,7 +104,7 @@ impl Drop for ChannelCleanup {
     fn drop(&mut self) {
         let writer = self.writer.clone();
         let session = self.session.clone();
-        tokio::spawn(async move {
+        self.session.3.spawn(async move {
             let _ = tokio::time::timeout(Duration::from_secs(2), writer.close()).await;
             drop(session);
         });
@@ -368,7 +369,12 @@ pub(crate) async fn authenticate(
         }
     }
 
-    let session = Arc::new(SharedSession(Arc::new(session), keep_alive, activity));
+    let session = Arc::new(SharedSession(
+        Arc::new(session),
+        keep_alive,
+        activity,
+        tokio::runtime::Handle::current(),
+    ));
     Ok((session, incoming))
 }
 
@@ -387,6 +393,7 @@ async fn authenticate_interactive(
     .context("等待 SSH 认证挑战超时")?
     .context("无法开始 SSH 交互式认证")?;
     let mut answered_rounds = 0;
+    let mut empty_rounds = 0u8;
     loop {
         let (name, instructions, prompts) = match response {
             Success => return Ok(()),
@@ -408,8 +415,11 @@ async fn authenticate_interactive(
         let count = prompts.len();
         anyhow::ensure!(count <= 32, "SSH 认证挑战包含过多输入项");
         let responses = if count == 0 && name.is_empty() && instructions.is_empty() {
+            empty_rounds = empty_rounds.saturating_add(1);
+            anyhow::ensure!(empty_rounds <= 8, "SSH 服务器连续发送过多空认证挑战");
             Vec::new()
         } else {
+            empty_rounds = 0;
             let (reply, answers) = oneshot::channel();
             events
                 .send(Event::AuthChallenge {

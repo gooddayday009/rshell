@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SshTarget {
@@ -109,25 +109,44 @@ impl Bridge {
             return None;
         }
         // Accepted sockets can inherit O_NONBLOCK on macOS/BSD. The bounded
-        // read below must wait for the frame, independently of listener mode.
+        // read below must wait for the frame within a single total deadline.
         stream.set_nonblocking(false).ok()?;
-        stream
-            .set_read_timeout(Some(Duration::from_millis(100)))
-            .ok()?;
+        let deadline = Instant::now() + Duration::from_millis(100);
         let mut length = [0; 4];
-        stream.read_exact(&mut length).ok()?;
+        read_exact_deadline(&mut stream, &mut length, deadline)?;
         let length = u32::from_le_bytes(length) as usize;
         if length > 2048 {
             return None;
         }
         let mut bytes = vec![0; length];
-        stream.read_exact(&mut bytes).ok()?;
+        read_exact_deadline(&mut stream, &mut bytes, deadline)?;
         let request: Request = serde_json::from_slice(&bytes).ok()?;
         if request.token != self.token || request.target.validate().is_err() {
             return None;
         }
         Some(request.target)
     }
+}
+
+fn read_exact_deadline(
+    stream: &mut TcpStream,
+    mut buf: &mut [u8],
+    deadline: Instant,
+) -> Option<()> {
+    while !buf.is_empty() {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        if remaining.is_zero() {
+            return None;
+        }
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        match stream.read(buf) {
+            Ok(0) => return None,
+            Ok(n) => buf = &mut buf[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(())
 }
 
 pub fn request_ssh(target: SshTarget) -> Result<()> {

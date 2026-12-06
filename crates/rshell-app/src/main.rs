@@ -104,6 +104,7 @@ fn run() -> Result<()> {
     };
     let options = eframe::NativeOptions {
         clipboard_shortcuts: false,
+        wgpu_options: wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_title("RShell · Rust SSH Client")
             .with_inner_size(initial_size)
@@ -125,6 +126,18 @@ fn run() -> Result<()> {
     .map_err(|e| anyhow::anyhow!("原生窗口或图形后端初始化失败：{e}"))?;
     drop(instance);
     Ok(())
+}
+
+fn wgpu_options() -> eframe::WgpuConfiguration {
+    let mut config = eframe::WgpuConfiguration::default();
+    #[cfg(windows)]
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = config.wgpu_setup {
+        // Prefer DX12 by default on Windows to avoid loading stale/faulty Vulkan ICDs
+        // (e.g. older Intel igvk64.dll) during instance/adapter probing.
+        setup.instance_descriptor.backends =
+            eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::DX12);
+    }
+    config
 }
 
 fn install_fonts(ctx: &egui::Context, ui_font: rshell_core::config::UiFont) {

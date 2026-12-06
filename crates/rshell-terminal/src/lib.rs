@@ -28,6 +28,9 @@ impl Dimensions for Size {
     }
 }
 
+const MAX_REPLY_EVENTS: usize = 64;
+const MAX_REPLY_BYTES: usize = 8192;
+
 #[derive(Clone, Default)]
 struct Listener(Arc<Mutex<Vec<Event>>>);
 impl EventListener for Listener {
@@ -37,7 +40,10 @@ impl EventListener for Listener {
             event,
             Event::PtyWrite(_) | Event::TextAreaSizeRequest(_) | Event::ColorRequest(_, _)
         ) {
-            self.0.lock().unwrap().push(event);
+            let mut events = self.0.lock().unwrap();
+            if events.len() < MAX_REPLY_EVENTS {
+                events.push(event);
+            }
         }
     }
 }
@@ -154,7 +160,9 @@ impl Terminal {
                     }
                     _ => continue,
                 };
-                replies.extend_from_slice(text.as_bytes());
+                if replies.len().saturating_add(text.len()) <= MAX_REPLY_BYTES {
+                    replies.extend_from_slice(text.as_bytes());
+                }
             }
         }
         replies
@@ -249,9 +257,8 @@ impl Terminal {
                 .contains(Flags::WRAPLINE);
             if !wrapped || line == self.term.grid().bottommost_line().0 {
                 for (offset, _) in text.match_indices(query) {
-                    if let Some((_, point)) =
-                        positions.iter().rev().find(|(start, _)| *start <= offset)
-                    {
+                    let idx = positions.partition_point(|(start, _)| *start <= offset);
+                    if let Some((_, point)) = idx.checked_sub(1).and_then(|i| positions.get(i)) {
                         matches.push(*point);
                     }
                 }
@@ -674,5 +681,22 @@ mod tests {
         assert_eq!(terminal.snapshot().history_size, 0);
         terminal.set_history_limit(usize::MAX);
         assert_eq!(terminal.history_limit, 100_000);
+    }
+    #[test]
+    fn query_replies_are_bounded_on_repeated_remote_requests() {
+        let mut terminal = Terminal::new(80, 24);
+        let flood = b"\x1b[c".repeat(2000);
+        let replies = terminal.feed(&flood);
+        assert!(!replies.is_empty());
+        assert!(replies.len() <= MAX_REPLY_BYTES);
+    }
+    #[test]
+    fn search_handles_long_soft_wrapped_lines_quickly() {
+        let mut terminal = Terminal::with_history(40, 10, 500);
+        let long_line = "a".repeat(8000);
+        terminal.feed(long_line.as_bytes());
+        let first = terminal.find("a", None, false).unwrap();
+        let next = terminal.find("a", Some(first), false).unwrap();
+        assert!(next > first);
     }
 }

@@ -80,9 +80,23 @@ pub fn load_history(path: &std::path::Path) -> Result<ChatHistory> {
 pub fn save_history(path: &std::path::Path, history: &ChatHistory) -> Result<()> {
     use std::io::Write;
     history.validate()?;
-    let plaintext = Zeroizing::new(serde_json::to_vec(history)?);
-    if plaintext.len() as u64 > MAX_HISTORY_FILE - 4096 {
-        bail!("AI 对话历史超过 8 MiB");
+    let mut trimmed = history.clone();
+    let mut plaintext = Zeroizing::new(serde_json::to_vec(&trimmed)?);
+    while plaintext.len() as u64 > MAX_HISTORY_FILE - 4096 {
+        if let Some(pos) = trimmed
+            .threads
+            .iter()
+            .position(|thread| Some(thread.id) != trimmed.active_id)
+        {
+            trimmed.threads.remove(pos);
+        } else if let Some(thread) = trimmed.threads.first_mut()
+            && thread.messages.len() > 1
+        {
+            thread.messages.remove(0);
+        } else {
+            bail!("AI 对话历史超过 8 MiB");
+        }
+        plaintext = Zeroizing::new(serde_json::to_vec(&trimmed)?);
     }
     let encrypted = crate::credentials::crypt(HISTORY_ENTROPY, &plaintext, true)?;
     let parent = path
@@ -127,17 +141,46 @@ pub async fn chat(
         .build()?;
     let request = match profile.api_format {
         ApiFormat::OpenAi => client
-            .post(format!("{}/chat/completions", profile.base_url.trim_end_matches('/')))
+            .post(format!(
+                "{}/chat/completions",
+                profile.base_url.trim_end_matches('/')
+            ))
             .bearer_auth(key.as_str())
-            .json(&serde_json::json!({"model": profile.model, "messages": messages, "stream": false})),
-        ApiFormat::Anthropic => client
-            .post(format!("{}/v1/messages", profile.agent_base_url()?))
-            .header("x-api-key", key.as_str())
-            .header("anthropic-version", "2023-06-01")
-            .json(&serde_json::json!({"model":profile.model,"max_tokens":4096,"stream":false,
-                "system":messages.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n"),
-                "messages":messages.iter().filter(|m| m.role != "system").collect::<Vec<_>>()
-            })),
+            .json(
+                &serde_json::json!({"model": profile.model, "messages": messages, "stream": false}),
+            ),
+        ApiFormat::Anthropic => {
+            let mut anthropic_messages: Vec<ChatMessage> = Vec::new();
+            for message in messages.iter().filter(|m| m.role != "system") {
+                if anthropic_messages.is_empty() && message.role != "user" {
+                    continue;
+                }
+                if let Some(last) = anthropic_messages.last_mut()
+                    && last.role == message.role
+                {
+                    if !last.content.is_empty() && !message.content.is_empty() {
+                        last.content.push_str("\n\n");
+                    }
+                    last.content.push_str(&message.content);
+                } else {
+                    anthropic_messages.push(message.clone());
+                }
+            }
+            if anthropic_messages.is_empty() {
+                bail!("Anthropic 请求至少需要一条用户消息");
+            }
+            client
+                .post(format!("{}/v1/messages", profile.agent_base_url()?))
+                .header("x-api-key", key.as_str())
+                .header("anthropic-version", "2023-06-01")
+                .json(&serde_json::json!({
+                    "model": profile.model,
+                    "max_tokens": 4096,
+                    "stream": false,
+                    "system": messages.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n"),
+                    "messages": anthropic_messages,
+                }))
+        }
     };
     let response = request
         .send()
@@ -154,13 +197,14 @@ pub async fn chat(
     }
     if !status.is_success() {
         let detail = String::from_utf8_lossy(&body);
+        let safe_detail = if key.is_empty() {
+            detail.into_owned()
+        } else {
+            detail.replace(key.as_str(), "[已隐藏]")
+        };
         bail!(
             "模型请求失败（HTTP {status}）：{}",
-            detail
-                .replace(key.as_str(), "[已隐藏]")
-                .chars()
-                .take(500)
-                .collect::<String>()
+            safe_detail.chars().take(500).collect::<String>()
         );
     }
     let value: serde_json::Value = serde_json::from_slice(&body)?;

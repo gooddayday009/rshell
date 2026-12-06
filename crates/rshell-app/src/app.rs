@@ -821,7 +821,7 @@ pub struct App {
     close_when_idle: bool,
     exit_approved: bool,
     confirm_exit_open: bool,
-    pending_close: Option<(usize, CloseTabs)>,
+    pending_close: Option<(Uuid, CloseTabs)>,
     pending_disconnect: Option<Uuid>,
     terminal_focus_blocked: bool,
     updates: update_view::UpdateState,
@@ -1079,7 +1079,7 @@ impl App {
             selected && tab.connected && !tab.local
         });
         if needs_confirmation && self.config.session_options.confirm_disconnect {
-            self.pending_close = Some((target, mode));
+            self.pending_close = Some((self.tabs[target].id, mode));
         } else {
             close_tabs(&mut self.tabs, &mut self.active, target, mode);
         }
@@ -1129,7 +1129,7 @@ impl App {
                     });
                 });
         }
-        if let Some((target, mode)) = self.pending_close {
+        if let Some((target_id, mode)) = self.pending_close {
             egui::Modal::new(egui::Id::unique("confirm_close_tabs")).show(ctx, |ui| {
                 settings_view::dialog_style(ui, self.config.ui_font_size);
                 ui.set_width(320.0);
@@ -1139,7 +1139,16 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr("断开并关闭")).clicked() {
                         self.pending_close = None;
-                        close_tabs(&mut self.tabs, &mut self.active, target, mode);
+                        if let Some(target) = self.tabs.iter().position(|tab| tab.id == target_id) {
+                            close_tabs(&mut self.tabs, &mut self.active, target, mode);
+                        } else if !self.tabs.is_empty()
+                            && matches!(
+                                mode,
+                                CloseTabs::All | CloseTabs::Local | CloseTabs::Disconnected
+                            )
+                        {
+                            close_tabs(&mut self.tabs, &mut self.active, 0, mode);
+                        }
                     }
                     if ui.button(tr("取消")).clicked() {
                         self.pending_close = None;
@@ -1470,6 +1479,10 @@ impl App {
             && std::env::args()
                 .any(|arg| arg == "--smoke-tabs-fit" || arg == "--smoke-tabs-overflow");
         if tab_smoke {
+            if app.tabs.is_empty() {
+                let tab = app.configured_tab(Profile::default());
+                app.tabs.push(tab);
+            }
             app.tabs[0].title = "online-NEW-K8S-PRO-20210224 172.18.234.153".into();
             let count = if std::env::args().any(|arg| arg == "--smoke-tabs-fit") {
                 4
@@ -1536,6 +1549,10 @@ impl App {
             app.editor = Some(editor);
         }
         if smoke && std::env::args().any(|a| a == "--smoke-tunnel-status") {
+            if app.tabs.is_empty() {
+                let tab = app.configured_tab(Profile::default());
+                app.tabs.push(tab);
+            }
             let tab = &mut app.tabs[0];
             tab.profile.tunnel_only = true;
             tab.profile.tunnels = vec![rshell_core::tunnel::Rule::default()];
@@ -1944,6 +1961,8 @@ impl App {
             match completion.result {
                 Ok(Outcome::ImportedRsh(config, count)) => {
                     self.config = config;
+                    self.dock
+                        .ensure_tool_visible(crate::dock_layout::DockItem::Sessions);
                     self.show_sessions = true;
                     self.filter.clear();
                     self.message = format!(
@@ -1964,6 +1983,8 @@ impl App {
                     self.import_result = report.summary();
                     self.message = self.import_result.clone();
                     self.import_open = true;
+                    self.dock
+                        .ensure_tool_visible(crate::dock_layout::DockItem::Sessions);
                     self.show_sessions = true;
                     self.filter.clear();
                 }
@@ -4580,6 +4601,10 @@ impl App {
                                     let can_type = dock_allow_input
                                         && is_active_tab
                                         && self.ai_command.is_none()
+                                        && !self
+                                            .agent
+                                            .as_ref()
+                                            .is_some_and(agent_view::Run::blocks_input)
                                         && !self.keys.open
                                         && !self.keys.hosts_open
                                         && !self.settings
@@ -4847,7 +4872,8 @@ impl App {
         let m = 6.0;
         let left = pos.x - screen.left() < m;
         let right = screen.right() - pos.x < m;
-        let top = pos.y - screen.top() < m;
+        // Match the 3 px top header margin so menu items and window controls are not hijacked.
+        let top = pos.y - screen.top() < 3.0;
         let bottom = screen.bottom() - pos.y < m;
         let direction = match (left, right, top, bottom) {
             (true, _, true, _) => Some(D::NorthWest),
@@ -5794,6 +5820,11 @@ impl eframe::App for App {
                     &tab.title,
                 );
             }
+        } else {
+            for tab in &mut self.tabs {
+                tab.transfer
+                    .poll_background(&ctx, self.runtime.handle(), tab.connection.as_ref());
+            }
         }
         if self.active >= self.tabs.len() {
             self.active = 0;
@@ -5811,6 +5842,10 @@ impl eframe::App for App {
             && self.host_editor.is_none()
             && self.ai_editor.is_none()
             && self.ai_delete.is_none()
+            && !self
+                .agent
+                .as_ref()
+                .is_some_and(agent_view::Run::blocks_input)
             && !self.keys.open
             && !self.keys.hosts_open
             && !self.settings
