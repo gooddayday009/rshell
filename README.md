@@ -1,12 +1,39 @@
+<div align="center">
+  <img src="crates/rshell-app/assets/rshell-icon.png" alt="RShell 图标" width="128" />
+
 # RShell
+
+**面向 Windows 的原生终端与 SSH 客户端，集成安全凭据管理、文件传输与 AI 助手。**
+
+使用 Rust 构建，支持本地 Shell 与远程会话。
+
+[![Release Windows](https://github.com/gooddayday009/rshell/actions/workflows/release.yml/badge.svg)](https://github.com/gooddayday009/rshell/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/gooddayday009/rshell?label=release)](https://github.com/gooddayday009/rshell/releases)
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-blue)
+![Rust](https://img.shields.io/badge/built%20with-Rust-orange)
+![Languages](https://img.shields.io/badge/i18n-EN%20%7C%20简体中文-purple)
 
 [English](README.en.md) | **简体中文**
 
-RShell 是面向 Windows x64 的原生终端与 SSH 客户端，基于 Rust 构建。以**后量子凭据加密**与**本地终端/命令行能力**为核心，集成多协议远程连接、SFTP 文件传输、AI 助手与外部 MCP，适合日常本地开发与服务器运维。
-
+</div>
 <img width="1584" height="931" alt="image" src="https://github.com/user-attachments/assets/7db47a59-5767-432d-9305-a657afb6ed6b" />
 
-## 重点能力
+## 目录
+
+- [项目简介](#项目简介)
+- [核心功能](#核心功能)
+- [下载与安装](#下载与安装)
+- [项目状态与平台说明](#项目状态与平台说明)
+- [本地构建与测试](#本地构建与测试)
+- [文档索引](#文档索引)
+- [支持项目](#支持项目)
+- [许可证](#许可证)
+
+## 项目简介
+
+RShell 将本地 Shell、远程连接、文件传输和 AI 辅助操作集中在一个原生工作区。通过会话管理器组织连接，并使用可停靠面板调整布局。具体实现及验收范围见[项目状态](docs/STATUS.md)。
+
+## 核心功能
 
 ### 后量子凭据加密与安全
 
@@ -23,7 +50,7 @@ RShell 是面向 Windows x64 的原生终端与 SSH 客户端，基于 Rust 构�
 - **本地命令行 CLI（`rshell-cli.exe`）**：面向本机脚本与自动化流程，支持 SSH 远程命令、SFTP 传输、按内容同步目录及 JumpServer 目标操作。默认关闭，需在「设置 → 会话」显式开启，详见 [CLI 使用说明](docs/CLI.md)。
 - **本地外部 MCP 与审计**：在「选项 → MCP 设置」中支持外部 AI 客户端通过 stdio 接入已绑定的终端，提供连接和会话授权、支持正则的命令白名单和黑名单、可配置审批开关及本地调用记录。详见 [MCP 配置说明](docs/MCP连接方案.md)。
 
-## 其他核心特性
+### 远程连接与工作区
 
 - **多协议远程连接**：支持 SSH、Telnet、串口及 JumpServer 堡垒机资产同步与连接。SSH 支持密码、托管/文件私钥、多轮键盘交互认证（含二次验证码）、60 秒默认保活（全局或单会话配置），以及本地/远程端口转发与 SOCKS5 隧道，详见 [SSH 隧道说明](docs/TUNNELS.md)。
 - **现代化顶栏与自由停靠分屏**：保留 Windows 原生标题栏，应用内合并为 2 层现代顶栏（集成 7 组菜单、居中快速连接胶囊、快捷会话与「三组件 / 左右 / 靠右 / 专注」一键预设）。会话管理器、SFTP 文件、AI 对话与多终端均作为可停靠组件，支持任意行列分屏、单列多层堆叠、标签合并、分割线缩放、边缘自动折叠与浮窗，并记住上次布局。
@@ -34,7 +61,12 @@ RShell 是面向 Windows x64 的原生终端与 SSH 客户端，基于 Rust 构�
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/gooddayday009/rshell/releases) 下载 Windows x64 安装包或便携 ZIP（支持 Windows 10 1809、Windows 11 及更新版本）。
+从 [GitHub Releases](https://github.com/gooddayday009/rshell/releases) 下载 Windows x64 版本（支持 Windows 10 1809、Windows 11 及更新版本）。
+
+| 发行形式 | 说明 |
+| --- | --- |
+| 安装包 | 提供安装和卸载流程，可选择将安装目录加入当前用户 PATH。 |
+| 便携 ZIP | 解压后使用，不修改 PATH；请保留包内三个可执行文件。 |
 
 - **PATH 配置**：安装器默认勾选将安装目录加入当前用户 `PATH`（卸载时同步移除），便携包不修改 `PATH`。加入 `PATH` 不会自动启用 CLI。
 - **按需组件**：AI 助手需自行配置模型接口；Agent 组件按需下载，详见 [Agent 组件说明](docs/AGENT_COMPONENT.md)。
@@ -77,6 +109,10 @@ RShell 是面向 Windows x64 的原生终端与 SSH 客户端，基于 Rust 构�
 - [Agent 组件说明](docs/AGENT_COMPONENT.md) — Agent 下载与使用说明
 - [本地测试指南](docs/LOCAL_TESTING.md) — 单元、回环及 GUI 验证步骤
 - [打包与发布](docs/RELEASING.md) — GitHub Actions 自动打包与发布流程
+
+## 支持项目
+
+如果 RShell 对你有帮助，欢迎通过提交 Issue、分享使用体验或贡献代码支持项目。
 
 ## 许可证
 
