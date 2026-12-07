@@ -294,8 +294,171 @@ struct SshAuthPrompt {
     instructions: String,
     prompts: Vec<(String, bool)>,
     answers: Vec<Zeroizing<String>>,
+    revealed: Vec<bool>,
+    selected_option: usize,
     reply: oneshot::Sender<Vec<Zeroizing<String>>>,
     needs_focus: bool,
+}
+
+struct PendingSshMfaCode {
+    method: String,
+    code: Zeroizing<String>,
+}
+
+impl SshAuthPrompt {
+    fn new(
+        name: String,
+        instructions: String,
+        prompts: Vec<(String, bool)>,
+        reply: oneshot::Sender<Vec<Zeroizing<String>>>,
+    ) -> Self {
+        let count = prompts.len();
+        let mut prompt = Self {
+            name,
+            instructions,
+            prompts,
+            answers: vec![Zeroizing::new(String::new()); count],
+            revealed: vec![false; count],
+            selected_option: 0,
+            reply,
+            needs_focus: true,
+        };
+        if let SshAuthKind::KokoOption(options) = classify_ssh_auth(&prompt)
+            && let Some(otp_index) = options
+                .iter()
+                .position(|option| is_koko_otp_method(&option.label))
+        {
+            prompt.selected_option = otp_index;
+        }
+        prompt
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SshAuthOption {
+    value: String,
+    label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SshAuthKind {
+    KokoOption(Vec<SshAuthOption>),
+    KokoCode(String),
+    Generic,
+}
+
+fn is_koko_otp_method(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "otp" | "totp")
+}
+
+fn is_koko_email_method(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case("email")
+}
+
+fn is_koko_sms_method(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case("sms")
+}
+
+fn parse_koko_mfa_options(label: &str) -> Vec<SshAuthOption> {
+    let mut options = Vec::new();
+    for raw_line in label.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line == "Option>" {
+            continue;
+        }
+        let Some((number, rest)) = line.split_once('.') else {
+            return Vec::new();
+        };
+        let value = number.trim();
+        let name = rest.trim();
+        if value.is_empty()
+            || value.len() > 4
+            || !value.bytes().all(|b| b.is_ascii_digit())
+            || name.is_empty()
+        {
+            return Vec::new();
+        }
+        options.push(SshAuthOption {
+            value: value.to_owned(),
+            label: name.to_owned(),
+        });
+        if options.len() > 16 {
+            return Vec::new();
+        }
+    }
+    options
+}
+
+fn classify_ssh_auth(prompt: &SshAuthPrompt) -> SshAuthKind {
+    match prompt.prompts.as_slice() {
+        [(label, _)] => {
+            let instructions = prompt.instructions.trim();
+            let trimmed_label = label.trim();
+            if instructions == "Please Select MFA Option" && trimmed_label.ends_with("Option>") {
+                SshAuthKind::KokoOption(parse_koko_mfa_options(label))
+            } else if instructions == "Please Enter MFA Code."
+                && trimmed_label.starts_with('[')
+                && trimmed_label.ends_with(" Code]:")
+            {
+                let method = trimmed_label
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(" Code]:"))
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                SshAuthKind::KokoCode(method)
+            } else {
+                SshAuthKind::Generic
+            }
+        }
+        _ => SshAuthKind::Generic,
+    }
+}
+
+fn ssh_mfa_option_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "otp" | "totp" => format!("{} ({trimmed})", tr("身份验证器")),
+        "email" => format!("{} ({trimmed})", tr("邮件验证码")),
+        "sms" => format!("{} ({trimmed})", tr("短信验证码")),
+        _ => trimmed.to_owned(),
+    }
+}
+
+fn ssh_mfa_select_notice(raw: &str) -> &'static str {
+    if is_koko_otp_method(raw) {
+        tr("默认使用身份验证器（OTP），请打开验证器 App 查看动态验证码并直接输入。")
+    } else if is_koko_email_method(raw) {
+        tr("选择邮件验证后将向绑定邮箱发送验证码，点击「发送邮件验证码」后请前往邮箱查收邮件。")
+    } else if is_koko_sms_method(raw) {
+        tr("选择短信验证后将向绑定手机发送验证码，点击「发送短信验证码」后请注意查收短信。")
+    } else {
+        tr("选择该验证方式后，请按服务端下一步提示完成二次验证。")
+    }
+}
+
+fn ssh_mfa_code_notice(raw: &str) -> &'static str {
+    if is_koko_otp_method(raw) {
+        tr("请打开验证器 App 查看动态验证码并在下方输入。")
+    } else if is_koko_email_method(raw) {
+        tr("验证码已发送，请前往绑定邮箱查收邮件，并在下方输入邮件验证码。")
+    } else if is_koko_sms_method(raw) {
+        tr("验证码已发送，请查收手机短信，并在下方输入短信验证码。")
+    } else {
+        tr("请输入对应的二次验证码。")
+    }
+}
+
+fn ssh_mfa_code_placeholder(raw: &str) -> &'static str {
+    if is_koko_otp_method(raw) {
+        tr("输入动态验证码")
+    } else if is_koko_email_method(raw) {
+        tr("输入邮件验证码")
+    } else if is_koko_sms_method(raw) {
+        tr("输入短信验证码")
+    } else {
+        tr("输入二次验证码")
+    }
 }
 
 fn ssh_auth_text(text: &str) -> String {
@@ -340,99 +503,488 @@ pub struct Tab {
     pub scroll_remainder: f32,
     host_prompt: Option<HostPrompt>,
     ssh_auth_prompt: Option<SshAuthPrompt>,
+    ssh_auth_waiting: bool,
+    ssh_auth_pending_code: Option<PendingSshMfaCode>,
     transfer: transfer_view::Browser,
     #[cfg(test)]
     pub test_sent: Vec<ssh::Command>,
 }
 
+fn receive_ssh_auth_challenge(
+    status: &mut String,
+    ssh_auth_prompt: &mut Option<SshAuthPrompt>,
+    ssh_auth_waiting: &mut bool,
+    ssh_auth_pending_code: &mut Option<PendingSshMfaCode>,
+    has_connection: bool,
+    prompt: SshAuthPrompt,
+) {
+    if let Some(pending) = ssh_auth_pending_code.take()
+        && let SshAuthKind::KokoCode(method) = classify_ssh_auth(&prompt)
+        && method.eq_ignore_ascii_case(&pending.method)
+    {
+        *status = "等待服务器确认 SSH 认证".into();
+        let _ = prompt.reply.send(vec![pending.code]);
+        *ssh_auth_waiting = has_connection;
+    } else {
+        *ssh_auth_waiting = false;
+        *status = "等待 SSH 交互式认证".into();
+        *ssh_auth_prompt = Some(prompt);
+    }
+}
+
 impl Tab {
-    fn show_ssh_auth(&mut self, ctx: &egui::Context) {
+    #[cfg(test)]
+    fn receive_ssh_auth_challenge(
+        &mut self,
+        name: String,
+        instructions: String,
+        prompts: Vec<(String, bool)>,
+        reply: oneshot::Sender<Vec<Zeroizing<String>>>,
+    ) {
+        receive_ssh_auth_challenge(
+            &mut self.status,
+            &mut self.ssh_auth_prompt,
+            &mut self.ssh_auth_waiting,
+            &mut self.ssh_auth_pending_code,
+            self.connection.is_some(),
+            SshAuthPrompt::new(name, instructions, prompts, reply),
+        );
+    }
+
+    fn show_ssh_auth(&mut self, ctx: &egui::Context, font_size: f32) {
+        if self.ssh_auth_prompt.is_none() && !self.ssh_auth_waiting {
+            return;
+        }
+        let target = self.profile.endpoint();
+        let username = self.profile.username.clone();
+        let emit_screenshot = std::env::var_os("RSHELL_SCREENSHOT").is_some();
+        let width = (ctx.content_rect().width() - 40.0).clamp(240.0, 440.0);
+        let height = (ctx.content_rect().height() - 220.0).clamp(90.0, 340.0);
+
+        if self.ssh_auth_prompt.is_none() {
+            let status = if self.status.trim().is_empty() {
+                tr("正在等待服务器响应…")
+            } else {
+                tr(&self.status)
+            };
+            let modal = egui::Modal::new(egui::Id::unique(("ssh_auth", self.id))).show(ctx, |ui| {
+                settings_view::dialog_style(ui, font_size);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                ui.set_width(width);
+                ui.heading(tr("SSH 交互式认证"));
+                egui::Frame::new()
+                    .fill(ui.visuals().widgets.inactive.bg_fill)
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .corner_radius(10.0)
+                    .show(ui, |ui| {
+                        ui.small(&target);
+                    });
+                ui.separator();
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::symmetric(10, 10))
+                    .corner_radius(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spinner();
+                            ui.weak(status);
+                        });
+                    });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.button(tr("取消连接")).clicked()
+                })
+                .inner
+            });
+            if modal.inner
+                || (modal.is_top_modal
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+            {
+                if let Some(connection) = &self.connection {
+                    connection.disconnect();
+                }
+                self.ssh_auth_waiting = false;
+                self.ssh_auth_pending_code = None;
+            }
+            return;
+        }
+
         let Some(prompt) = &mut self.ssh_auth_prompt else {
             return;
         };
         // KoKo matches these responses literally and marks even the code as echoable.
-        let (koko_option, koko_code) = match prompt.prompts.as_slice() {
-            [(label, _)] => (
-                prompt.instructions.trim() == "Please Select MFA Option"
-                    && label.trim_end().ends_with("Option>"),
-                prompt.instructions.trim() == "Please Enter MFA Code."
-                    && label.starts_with('[')
-                    && label.trim_end().ends_with(" Code]:"),
-            ),
-            _ => (false, false),
+        let kind = classify_ssh_auth(prompt);
+        let koko_options = match &kind {
+            SshAuthKind::KokoOption(options) if !options.is_empty() => Some(options.as_slice()),
+            _ => None,
         };
-        let normalize_answer = koko_option || koko_code;
-        let target = self.profile.endpoint();
-        let emit_screenshot = std::env::var_os("RSHELL_SCREENSHOT").is_some();
-        let width = (ctx.content_rect().width() - 40.0).clamp(160.0, 420.0);
-        let height = (ctx.content_rect().height() - 190.0).clamp(60.0, 320.0);
+        let koko_code_method = match &kind {
+            SshAuthKind::KokoCode(method) => Some(method.as_str()),
+            _ => None,
+        };
+        let normalize_answer =
+            matches!(kind, SshAuthKind::KokoOption(_) | SshAuthKind::KokoCode(_));
+        if let Some(options) = koko_options {
+            prompt.selected_option = prompt.selected_option.min(options.len() - 1);
+            if !is_koko_otp_method(&options[prompt.selected_option].label)
+                && std::mem::take(&mut prompt.needs_focus)
+            {
+                ctx.memory_mut(|m| {
+                    if let Some(focused) = m.focused() {
+                        m.surrender_focus(focused);
+                    }
+                });
+            }
+        }
+
         let modal = egui::Modal::new(egui::Id::unique(("ssh_auth", self.id))).show(ctx, |ui| {
+            settings_view::dialog_style(ui, font_size);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
             ui.set_width(width);
             ui.heading(tr("SSH 交互式认证"));
-            ui.label(target);
+            ui.horizontal_wrapped(|ui| {
+                egui::Frame::new()
+                    .fill(ui.visuals().widgets.inactive.bg_fill)
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .corner_radius(10.0)
+                    .show(ui, |ui| {
+                        ui.small(&target);
+                    });
+                let prompt_name = prompt.name.trim();
+                if !prompt_name.is_empty() && prompt_name != username {
+                    ui.weak(prompt_name);
+                }
+            });
             ui.separator();
+
             let mut enter = false;
-            egui::ScrollArea::vertical()
-                .max_height(height)
-                .show(ui, |ui| {
-                    for line in [&prompt.name, &prompt.instructions] {
-                        if !line.is_empty() {
-                            ui.add(egui::Label::new(line).wrap());
+            let mut otp_inline_mode = false;
+            let mut combo_open = false;
+            let mut submit_label = tr("继续");
+
+            if let Some(options) = koko_options {
+                ui.weak(tr("认证方式"));
+                let previous = prompt.selected_option;
+                let selected_label = ssh_mfa_option_title(&options[prompt.selected_option].label);
+                let combo = egui::ComboBox::from_id_salt(("ssh_auth_mfa_method", self.id))
+                    .width(ui.available_width())
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for (index, option) in options.iter().enumerate() {
+                            let item = format!(
+                                "{}. {}",
+                                option.value,
+                                ssh_mfa_option_title(&option.label)
+                            );
+                            ui.selectable_value(&mut prompt.selected_option, index, item);
                         }
+                    });
+                combo_open = combo.inner.is_some();
+                if prompt.selected_option != previous {
+                    if let Some(answer) = prompt.answers.first_mut() {
+                        answer.zeroize();
                     }
-                    for (index, ((label, echo), answer)) in
-                        prompt.prompts.iter().zip(&mut prompt.answers).enumerate()
+                    if let Some(revealed) = prompt.revealed.first_mut() {
+                        *revealed = false;
+                    }
+                    prompt.needs_focus = true;
+                }
+
+                let selected = &options[prompt.selected_option];
+                otp_inline_mode = is_koko_otp_method(&selected.label);
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .corner_radius(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(ssh_mfa_select_notice(&selected.label))
+                                .small()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                    });
+
+                if otp_inline_mode {
+                    submit_label = tr("验证并继续");
+                    ui.weak(tr("验证码"));
+                    if let (Some(answer), Some(revealed)) =
+                        (prompt.answers.first_mut(), prompt.revealed.first_mut())
                     {
-                        ui.add(egui::Label::new(label).wrap());
+                        ui.horizontal(|ui| {
+                            let reveal_width = 56.0;
+                            let input_width =
+                                (ui.available_width() - reveal_width - ui.spacing().item_spacing.x)
+                                    .max(120.0);
+                            let masked = !*revealed || emit_screenshot;
+                            let mut input = egui::TextEdit::singleline(&mut **answer)
+                                .id_salt(("koko_otp_inline", 0usize))
+                                .password(masked)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text(ssh_mfa_code_placeholder(&selected.label))
+                                .char_limit(1024)
+                                .desired_width(input_width)
+                                .min_size(egui::vec2(input_width, 32.0))
+                                .align(egui::Align2::LEFT_CENTER)
+                                .show(ui);
+                            // egui records plaintext undo snapshots even for password inputs.
+                            input.state.clear_undoer();
+                            if std::mem::take(&mut prompt.needs_focus) {
+                                input.response.request_focus();
+                            }
+                            if input.response.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                if answer.trim().is_empty() {
+                                    input.response.request_focus();
+                                } else {
+                                    enter = true;
+                                }
+                            }
+                            let reveal_label = if *revealed && !emit_screenshot {
+                                tr("隐藏")
+                            } else {
+                                tr("显示")
+                            };
+                            if ui
+                                .add_enabled(
+                                    !emit_screenshot,
+                                    egui::Button::new(reveal_label)
+                                        .min_size(egui::vec2(reveal_width, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                *revealed = !*revealed;
+                                input.response.request_focus();
+                            }
+                        });
+                    }
+                } else {
+                    submit_label = if is_koko_email_method(&selected.label) {
+                        tr("发送邮件验证码")
+                    } else if is_koko_sms_method(&selected.label) {
+                        tr("发送短信验证码")
+                    } else {
+                        tr("下一步")
+                    };
+                    if !combo_open && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        enter = true;
+                    }
+                }
+            } else if let Some(method) = koko_code_method {
+                submit_label = tr("验证并继续");
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .corner_radius(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.strong(ssh_mfa_option_title(method));
+                            ui.label(
+                                RichText::new(ssh_mfa_code_notice(method))
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        });
+                    });
+                ui.weak(tr("验证码"));
+                if let (Some(answer), Some(revealed)) =
+                    (prompt.answers.first_mut(), prompt.revealed.first_mut())
+                {
+                    ui.horizontal(|ui| {
+                        let reveal_width = 56.0;
+                        let input_width =
+                            (ui.available_width() - reveal_width - ui.spacing().item_spacing.x)
+                                .max(120.0);
+                        let masked = !*revealed || emit_screenshot;
                         let mut input = egui::TextEdit::singleline(&mut **answer)
-                            .id_salt(index)
-                            .password(!echo || koko_code || emit_screenshot)
+                            .id_salt(0usize)
+                            .password(masked)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text(ssh_mfa_code_placeholder(method))
                             .char_limit(1024)
-                            .desired_width(f32::INFINITY)
+                            .desired_width(input_width)
+                            .min_size(egui::vec2(input_width, 32.0))
+                            .align(egui::Align2::LEFT_CENTER)
                             .show(ui);
                         // egui records plaintext undo snapshots even for password inputs.
                         input.state.clear_undoer();
-                        if index == 0 && std::mem::take(&mut prompt.needs_focus) {
+                        if std::mem::take(&mut prompt.needs_focus) {
                             input.response.request_focus();
                         }
                         if input.response.lost_focus()
                             && ui.input(|i| i.key_pressed(egui::Key::Enter))
                         {
-                            if normalize_answer && answer.trim().is_empty() {
+                            if answer.trim().is_empty() {
                                 input.response.request_focus();
                             } else {
                                 enter = true;
                             }
                         }
-                    }
-                });
-            let can_submit = !normalize_answer
-                || prompt
-                    .answers
-                    .first()
-                    .is_some_and(|answer| !answer.trim().is_empty());
+                        let reveal_label = if *revealed && !emit_screenshot {
+                            tr("隐藏")
+                        } else {
+                            tr("显示")
+                        };
+                        if ui
+                            .add_enabled(
+                                !emit_screenshot,
+                                egui::Button::new(reveal_label)
+                                    .min_size(egui::vec2(reveal_width, 32.0)),
+                            )
+                            .clicked()
+                        {
+                            *revealed = !*revealed;
+                            input.response.request_focus();
+                        }
+                    });
+                }
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        if !prompt.instructions.is_empty() {
+                            ui.add(egui::Label::new(&prompt.instructions).wrap());
+                        }
+                        for (index, (((label, echo), answer), revealed)) in prompt
+                            .prompts
+                            .iter()
+                            .zip(&mut prompt.answers)
+                            .zip(&mut prompt.revealed)
+                            .enumerate()
+                        {
+                            ui.add(egui::Label::new(label).wrap());
+                            let secret = !*echo;
+                            ui.horizontal(|ui| {
+                                let reveal_width = 56.0;
+                                let input_width = if secret {
+                                    (ui.available_width()
+                                        - reveal_width
+                                        - ui.spacing().item_spacing.x)
+                                        .max(120.0)
+                                } else {
+                                    ui.available_width()
+                                };
+                                let masked = (secret && !*revealed) || emit_screenshot;
+                                let mut edit = egui::TextEdit::singleline(&mut **answer)
+                                    .id_salt(index)
+                                    .password(masked)
+                                    .char_limit(1024)
+                                    .desired_width(input_width)
+                                    .min_size(egui::vec2(input_width, 32.0))
+                                    .align(egui::Align2::LEFT_CENTER);
+                                if secret {
+                                    edit = edit.font(egui::TextStyle::Monospace);
+                                }
+                                let mut input = edit.show(ui);
+                                // egui records plaintext undo snapshots even for password inputs.
+                                input.state.clear_undoer();
+                                if index == 0 && std::mem::take(&mut prompt.needs_focus) {
+                                    input.response.request_focus();
+                                }
+                                if input.response.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    if normalize_answer && answer.trim().is_empty() {
+                                        input.response.request_focus();
+                                    } else {
+                                        enter = true;
+                                    }
+                                }
+                                if secret {
+                                    let reveal_label = if *revealed && !emit_screenshot {
+                                        tr("隐藏")
+                                    } else {
+                                        tr("显示")
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            !emit_screenshot,
+                                            egui::Button::new(reveal_label)
+                                                .min_size(egui::vec2(reveal_width, 32.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        *revealed = !*revealed;
+                                        input.response.request_focus();
+                                    }
+                                }
+                            });
+                        }
+                    });
+            }
+
+            let can_submit = if koko_options.is_some() && !otp_inline_mode {
+                true
+            } else {
+                !normalize_answer
+                    || prompt
+                        .answers
+                        .first()
+                        .is_some_and(|answer| !answer.trim().is_empty())
+            };
+            ui.separator();
             ui.horizontal(|ui| {
-                (
-                    ui.add_enabled(can_submit, egui::Button::new(tr("继续")))
-                        .clicked()
-                        || (can_submit && enter),
-                    ui.button(tr("取消连接")).clicked(),
-                )
+                if width >= 340.0 {
+                    ui.weak(tr("Enter 提交 · Esc 取消"));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = egui::Button::new(
+                        RichText::new(submit_label)
+                            .strong()
+                            .color(ui.visuals().selection.stroke.color),
+                    )
+                    .fill(ui.visuals().selection.bg_fill);
+                    let submit =
+                        ui.add_enabled(can_submit, primary).clicked() || (can_submit && enter);
+                    let cancel = ui.button(tr("取消连接")).clicked();
+                    (submit, cancel, otp_inline_mode, combo_open)
+                })
+                .inner
             })
             .inner
         });
-        if modal.inner.1
-            || (modal.is_top_modal
+
+        let (submit, cancel, otp_inline_mode, combo_open) = modal.inner;
+        if cancel
+            || (!combo_open
+                && modal.is_top_modal
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
         {
             self.ssh_auth_prompt = None;
-        } else if modal.inner.0
-            && let Some(mut prompt) = self.ssh_auth_prompt.take()
-        {
-            if normalize_answer && let Some(answer) = prompt.answers.first_mut() {
-                *answer = Zeroizing::new(answer.trim().to_owned());
+            self.ssh_auth_waiting = false;
+            self.ssh_auth_pending_code = None;
+        } else if submit && let Some(mut prompt) = self.ssh_auth_prompt.take() {
+            if let Some(options) = koko_options {
+                if let Some(option) = options.get(prompt.selected_option) {
+                    if otp_inline_mode {
+                        let code = prompt
+                            .answers
+                            .first()
+                            .map(|answer| answer.trim().to_owned())
+                            .unwrap_or_default();
+                        self.ssh_auth_pending_code = Some(PendingSshMfaCode {
+                            method: option.label.clone(),
+                            code: Zeroizing::new(code),
+                        });
+                    } else {
+                        self.ssh_auth_pending_code = None;
+                    }
+                    if let Some(answer) = prompt.answers.first_mut() {
+                        *answer = Zeroizing::new(option.value.clone());
+                    }
+                }
+            } else {
+                self.ssh_auth_pending_code = None;
+                if normalize_answer && let Some(answer) = prompt.answers.first_mut() {
+                    *answer = Zeroizing::new(answer.trim().to_owned());
+                }
             }
             let _ = prompt.reply.send(prompt.answers);
+            if self.connection.is_some() {
+                self.ssh_auth_waiting = true;
+            }
         }
     }
 
@@ -1913,6 +2465,8 @@ impl App {
             scroll_remainder: 0.0,
             host_prompt: None,
             ssh_auth_prompt: None,
+            ssh_auth_waiting: false,
+            ssh_auth_pending_code: None,
             transfer: transfer_view::Browser::default(),
             #[cfg(test)]
             test_sent: Vec::new(),
@@ -2415,6 +2969,8 @@ impl App {
                         ssh::Event::Tunnels(statuses) => tab.tunnel_statuses = statuses,
                         ssh::Event::Connected => {
                             tab.connected = true;
+                            tab.ssh_auth_waiting = false;
+                            tab.ssh_auth_pending_code = None;
                             tab.status = if let Some(reference) = &tab.jumpserver {
                                 format!(
                                     "已连接 · {}@{} · 经 {}:{} 中转",
@@ -2452,6 +3008,8 @@ impl App {
                             reply,
                             ..
                         } => {
+                            tab.ssh_auth_waiting = false;
+                            tab.ssh_auth_pending_code = None;
                             tab.status = "正在保存首次连接的主机密钥…".into();
                             tab.host_prompt = Some(HostPrompt {
                                 fingerprint,
@@ -2465,18 +3023,22 @@ impl App {
                             prompts,
                             reply,
                         } => {
-                            tab.status = "等待 SSH 交互式认证".into();
-                            tab.ssh_auth_prompt = Some(SshAuthPrompt {
-                                name: ssh_auth_text(&name),
-                                instructions: ssh_auth_text(&instructions),
-                                answers: vec![Zeroizing::new(String::new()); prompts.len()],
-                                prompts: prompts
-                                    .into_iter()
-                                    .map(|p| (ssh_auth_text(&p.prompt), p.echo))
-                                    .collect(),
-                                reply,
-                                needs_focus: true,
-                            });
+                            receive_ssh_auth_challenge(
+                                &mut tab.status,
+                                &mut tab.ssh_auth_prompt,
+                                &mut tab.ssh_auth_waiting,
+                                &mut tab.ssh_auth_pending_code,
+                                true,
+                                SshAuthPrompt::new(
+                                    ssh_auth_text(&name),
+                                    ssh_auth_text(&instructions),
+                                    prompts
+                                        .into_iter()
+                                        .map(|p| (ssh_auth_text(&p.prompt), p.echo))
+                                        .collect(),
+                                    reply,
+                                ),
+                            );
                         }
                         ssh::Event::Finished(result) => {
                             remote_finished = !tab.local && tab.connected;
@@ -2491,6 +3053,8 @@ impl App {
                             tab.finished = true;
                             tab.host_prompt = None;
                             tab.ssh_auth_prompt = None;
+                            tab.ssh_auth_waiting = false;
+                            tab.ssh_auth_pending_code = None;
                             tab.status = match result {
                                 Ok(()) => "已断开 · 按回车进入默认 Shell".into(),
                                 Err(error) => format!("{error} · 按回车进入默认 Shell"),
@@ -2518,6 +3082,10 @@ impl App {
                 .is_some_and(|p| p.reply.is_closed())
             {
                 tab.ssh_auth_prompt = None;
+            }
+            if tab.finished || tab.connection.is_none() {
+                tab.ssh_auth_waiting = false;
+                tab.ssh_auth_pending_code = None;
             }
         }
         if let Some((id, target)) = shell_ssh_requests.into_iter().next()
@@ -5791,7 +6359,10 @@ impl eframe::App for App {
         self.session_file_password_dialog(&ctx);
         if !self.screenshot_requested
             && self.started.elapsed() > Duration::from_secs(4)
-            && !self.tabs.iter().any(|tab| tab.ssh_auth_prompt.is_some())
+            && !self
+                .tabs
+                .iter()
+                .any(|tab| tab.ssh_auth_prompt.is_some() || tab.ssh_auth_waiting)
         {
             if let Some(path) = std::env::var_os("RSHELL_SCREENSHOT") {
                 ctx.request_screenshot(move |image| {
@@ -5853,10 +6424,9 @@ impl eframe::App for App {
             && self.shortcut_info.is_none()
             && self.delete.is_none()
             && self.message.is_empty()
-            && !self
-                .tabs
-                .iter()
-                .any(|tab| tab.host_prompt.is_some() || tab.ssh_auth_prompt.is_some());
+            && !self.tabs.iter().any(|tab| {
+                tab.host_prompt.is_some() || tab.ssh_auth_prompt.is_some() || tab.ssh_auth_waiting
+            });
         #[cfg(windows)]
         {
             allow_terminal_input &= !self.mcp.blocks_input();
@@ -5994,9 +6564,9 @@ impl eframe::App for App {
         if let Some(tab) = self
             .tabs
             .iter_mut()
-            .find(|tab| tab.ssh_auth_prompt.is_some())
+            .find(|tab| tab.ssh_auth_prompt.is_some() || tab.ssh_auth_waiting)
         {
-            tab.show_ssh_auth(&ctx);
+            tab.show_ssh_auth(&ctx, self.config.ui_font_size);
         }
     }
 }
@@ -6145,34 +6715,95 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(280.0, 400.0),
+                        egui::vec2(320.0, 420.0),
                     )),
                     events,
                     focused: true,
                     ..Default::default()
                 },
-                |root| tab.show_ssh_auth(root.ctx()),
+                |root| tab.show_ssh_auth(root.ctx(), 13.0),
             );
             output.textures_delta.clear();
             output
         };
-        for (instructions, label, echo, pasted, expected, masked) in [
-            (
-                "Please Select MFA Option",
-                "\n1. OTP\n2. EMAIL\nOption> ",
-                true,
-                "1\r\n",
-                "1",
-                false,
-            ),
-            (
-                "Please Enter MFA Code.",
-                "[OTP Code]: ",
-                true,
-                " 012345\r\n",
-                "012345",
-                true,
-            ),
+        let collect_labels = |output: &egui::FullOutput| -> Vec<String> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        Some(text.galley.job.text.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+
+        // Round 1 defaults to OTP (even if listed second), accepts code inline, masks it,
+        // sends option number on Round 1, and auto-submits the queued code on Round 2.
+        let (reply1, mut answers1) = oneshot::channel();
+        tab.receive_ssh_auth_challenge(
+            "tester".into(),
+            "Please Select MFA Option".into(),
+            vec![("\n1. EMAIL\n2. OTP\n3. RADIUS\nOption> ".into(), true)],
+            reply1,
+        );
+        draw(&mut tab, vec![]);
+        let initial = draw(&mut tab, vec![]);
+        let initial_labels = collect_labels(&initial);
+        assert!(initial_labels.iter().any(|text| text == "SSH 交互式认证"));
+        assert!(initial_labels.iter().any(|text| text == "取消连接"));
+        assert!(initial_labels.iter().any(|text| text.contains("OTP")));
+        assert!(
+            initial_labels
+                .iter()
+                .any(|text| text.contains("默认使用身份验证器（OTP）"))
+        );
+        // Empty Enter does not submit while OTP code is blank.
+        draw(&mut tab, vec![key(egui::Key::Enter)]);
+        assert!(matches!(
+            answers1.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let typed = draw(&mut tab, vec![egui::Event::Paste(" 012345\r\n".into())]);
+        assert!(
+            collect_labels(&typed)
+                .iter()
+                .all(|text| !text.contains("012345"))
+        );
+        draw(&mut tab, vec![key(egui::Key::Enter)]);
+        assert_eq!(answers1.try_recv().unwrap()[0].as_str(), "2");
+        assert!(tab.ssh_auth_prompt.is_none());
+
+        // Round 2 for OTP consumes the pending code automatically and only once.
+        let (reply2, mut answers2) = oneshot::channel();
+        tab.receive_ssh_auth_challenge(
+            "tester".into(),
+            "Please Enter MFA Code.".into(),
+            vec![("[OTP Code]: ".into(), true)],
+            reply2,
+        );
+        assert_eq!(answers2.try_recv().unwrap()[0].as_str(), "012345");
+        assert!(tab.ssh_auth_prompt.is_none());
+
+        // If the server re-prompts after an invalid code, pending code is already consumed.
+        let (reply_retry, mut answers_retry) = oneshot::channel();
+        tab.receive_ssh_auth_challenge(
+            "tester".into(),
+            "Please Enter MFA Code.".into(),
+            vec![("[OTP Code]: ".into(), true)],
+            reply_retry,
+        );
+        assert!(tab.ssh_auth_prompt.is_some());
+        assert!(matches!(
+            answers_retry.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        tab.ssh_auth_prompt = None;
+
+        // Round 2 for EMAIL/custom types & generic SSH prompts preserve expected behavior.
+        for (instructions, label, echo, pasted, expected, masked, expected_hint) in [
             (
                 "Please Enter MFA Code.",
                 "[EMAIL Code]: ",
@@ -6180,6 +6811,16 @@ mod tests {
                 " 123456\r\n",
                 "123456",
                 true,
+                Some("请前往绑定邮箱查收邮件"),
+            ),
+            (
+                "Please Enter MFA Code.",
+                "[RADIUS Code]: ",
+                true,
+                " 654321\r\n",
+                "654321",
+                true,
+                Some("请输入对应的二次验证码"),
             ),
             (
                 "SSH password verification",
@@ -6188,18 +6829,26 @@ mod tests {
                 " pass ",
                 " pass ",
                 true,
+                None,
             ),
         ] {
             let (reply, mut answers) = oneshot::channel();
-            tab.ssh_auth_prompt = Some(SshAuthPrompt {
-                name: "tester".into(),
-                instructions: instructions.into(),
-                prompts: vec![(label.into(), echo)],
-                answers: vec![Zeroizing::new(String::new())],
+            tab.ssh_auth_prompt = Some(SshAuthPrompt::new(
+                "tester".into(),
+                instructions.into(),
+                vec![(label.into(), echo)],
                 reply,
-                needs_focus: true,
-            });
+            ));
             draw(&mut tab, vec![]);
+            let first = draw(&mut tab, vec![]);
+            if let Some(hint) = expected_hint {
+                assert!(
+                    collect_labels(&first)
+                        .iter()
+                        .any(|text| text.contains(hint)),
+                    "missing hint: {hint}"
+                );
+            }
             if instructions.starts_with("Please ") {
                 draw(&mut tab, vec![key(egui::Key::Enter)]);
                 assert!(matches!(
@@ -6208,26 +6857,167 @@ mod tests {
                 ));
             }
             let output = draw(&mut tab, vec![egui::Event::Paste(pasted.into())]);
-            let labels: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| {
-                    if let egui::Shape::Text(text) = &shape.shape {
-                        Some(text.galley.job.text.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            let labels = collect_labels(&output);
             if masked {
                 assert!(labels.iter().all(|text| !text.contains(expected)));
             }
-            assert!(labels.contains(&"SSH 交互式认证"));
-            assert!(labels.contains(&"取消连接"));
+            assert!(labels.iter().any(|text| text == "SSH 交互式认证"));
+            assert!(labels.iter().any(|text| text == "取消连接"));
             draw(&mut tab, vec![key(egui::Key::Enter)]);
             assert_eq!(answers.try_recv().unwrap()[0].as_str(), expected);
             assert!(tab.ssh_auth_prompt.is_none());
         }
+    }
+
+    #[test]
+    fn ssh_auth_koko_option_parser_handles_valid_and_fallback_prompts() {
+        assert_eq!(
+            parse_koko_mfa_options("\n1. OTP\n2. EMAIL\n3. SMS\nOption> "),
+            vec![
+                SshAuthOption {
+                    value: "1".into(),
+                    label: "OTP".into(),
+                },
+                SshAuthOption {
+                    value: "2".into(),
+                    label: "EMAIL".into(),
+                },
+                SshAuthOption {
+                    value: "3".into(),
+                    label: "SMS".into(),
+                },
+            ]
+        );
+        // Unexpected extra lines fall back cleanly to raw input instead of hiding server text.
+        assert!(parse_koko_mfa_options("Warning: custom notice\n1. OTP\nOption> ").is_empty());
+
+        let (ctx, mut tab) = setup();
+        ctx.set_visuals(egui::Visuals::light());
+        let (reply, mut answers) = oneshot::channel();
+        tab.ssh_auth_prompt = Some(SshAuthPrompt::new(
+            "tester".into(),
+            "Please Select MFA Option".into(),
+            vec![("Custom notice\nOption> ".into(), true)],
+            reply,
+        ));
+        let draw = |tab: &mut Tab, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480.0, 400.0),
+                    )),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |root| tab.show_ssh_auth(root.ctx(), 13.0),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        draw(&mut tab, vec![]);
+        draw(&mut tab, vec![key(egui::Key::Enter)]);
+        assert!(matches!(
+            answers.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        draw(&mut tab, vec![egui::Event::Paste(" 1 \r\n".into())]);
+        draw(&mut tab, vec![key(egui::Key::Enter)]);
+        assert_eq!(answers.try_recv().unwrap()[0].as_str(), "1");
+    }
+
+    #[test]
+    fn ssh_auth_dialog_email_other_methods_and_waiting_cancel() {
+        let (ctx, mut tab) = setup();
+        ctx.set_visuals(egui::Visuals::dark());
+        tab.profile.username = "tester".into();
+        tab.profile.host = "127.0.0.1".into();
+        let draw = |tab: &mut Tab, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(520.0, 440.0),
+                    )),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |root| tab.show_ssh_auth(root.ctx(), 13.0),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let collect_labels = |output: &egui::FullOutput| -> Vec<String> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        Some(text.galley.job.text.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+
+        // Selecting EMAIL shows inbox instruction and sends option "2" without queuing a code.
+        let (reply_email, mut answers_email) = oneshot::channel();
+        let mut prompt = SshAuthPrompt::new(
+            "tester".into(),
+            "Please Select MFA Option".into(),
+            vec![("\n1. OTP\n2. EMAIL\n3. CustomPush\nOption> ".into(), true)],
+            reply_email,
+        );
+        assert_eq!(prompt.selected_option, 0);
+        prompt.selected_option = 1;
+        tab.ssh_auth_prompt = Some(prompt);
+        draw(&mut tab, vec![]);
+        let email_frame = draw(&mut tab, vec![]);
+        let email_labels = collect_labels(&email_frame);
+        assert!(
+            email_labels
+                .iter()
+                .any(|t| t.contains("请前往邮箱查收邮件"))
+        );
+        assert!(email_labels.iter().any(|t| t == "发送邮件验证码"));
+        draw(&mut tab, vec![key(egui::Key::Enter)]);
+        assert_eq!(answers_email.try_recv().unwrap()[0].as_str(), "2");
+        assert!(tab.ssh_auth_pending_code.is_none());
+
+        // Selecting an unknown custom MFA method falls back cleanly with generic next step.
+        let (reply_custom, mut answers_custom) = oneshot::channel();
+        let mut custom_prompt = SshAuthPrompt::new(
+            "tester".into(),
+            "Please Select MFA Option".into(),
+            vec![("\n1. OTP\n2. EMAIL\n3. CustomPush\nOption> ".into(), true)],
+            reply_custom,
+        );
+        custom_prompt.selected_option = 2;
+        tab.ssh_auth_prompt = Some(custom_prompt);
+        draw(&mut tab, vec![]);
+        let custom_frame = draw(&mut tab, vec![]);
+        let custom_labels = collect_labels(&custom_frame);
+        assert!(custom_labels.iter().any(|t| t == "CustomPush"));
+        assert!(custom_labels.iter().any(|t| t == "下一步"));
+        draw(&mut tab, vec![key(egui::Key::Enter)]);
+        assert_eq!(answers_custom.try_recv().unwrap()[0].as_str(), "3");
+        assert!(tab.ssh_auth_pending_code.is_none());
+
+        // Waiting state renders status and clears cleanly on Escape.
+        tab.status = "等待服务器确认 SSH 认证".into();
+        tab.ssh_auth_waiting = true;
+        draw(&mut tab, vec![]);
+        let waiting = draw(&mut tab, vec![]);
+        assert!(
+            collect_labels(&waiting)
+                .iter()
+                .any(|t| t.contains("等待服务器确认 SSH 认证"))
+        );
+        draw(&mut tab, vec![key(egui::Key::Escape)]);
+        assert!(!tab.ssh_auth_waiting);
     }
 
     #[test]

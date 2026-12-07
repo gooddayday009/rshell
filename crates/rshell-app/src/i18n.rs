@@ -425,6 +425,53 @@ const ENGLISH: &[(&str, &str)] = &[
     ("父文件夹", "Parent folder"),
     ("SSH 交互式认证", "SSH interactive authentication"),
     ("取消连接", "Cancel connection"),
+    (
+        "默认使用身份验证器（OTP），请打开验证器 App 查看动态验证码并直接输入。",
+        "Authenticator (OTP) is selected by default. Open your authenticator app and enter the code below.",
+    ),
+    (
+        "选择邮件验证后将向绑定邮箱发送验证码，点击「发送邮件验证码」后请前往邮箱查收邮件。",
+        "A verification code will be sent to your email. Click \"Send email code\" and check your inbox.",
+    ),
+    (
+        "选择短信验证后将向绑定手机发送验证码，点击「发送短信验证码」后请注意查收短信。",
+        "A verification code will be sent to your phone. Click \"Send SMS code\" and check your messages.",
+    ),
+    (
+        "选择该验证方式后，请按服务端下一步提示完成二次验证。",
+        "After selecting this method, follow the next prompt from the server to finish MFA.",
+    ),
+    (
+        "请打开验证器 App 查看动态验证码并在下方输入。",
+        "Open your authenticator app and enter the code below.",
+    ),
+    (
+        "验证码已发送，请前往绑定邮箱查收邮件，并在下方输入邮件验证码。",
+        "Verification code sent. Check your email inbox and enter the code below.",
+    ),
+    (
+        "验证码已发送，请查收手机短信，并在下方输入短信验证码。",
+        "Verification code sent. Check your SMS messages and enter the code below.",
+    ),
+    (
+        "请输入对应的二次验证码。",
+        "Enter the corresponding verification code.",
+    ),
+    ("输入动态验证码", "Enter OTP code"),
+    ("输入邮件验证码", "Enter email code"),
+    ("输入短信验证码", "Enter SMS code"),
+    ("发送邮件验证码", "Send email code"),
+    ("发送短信验证码", "Send SMS code"),
+    ("下一步", "Next"),
+    ("正在等待服务器响应…", "Waiting for server response…"),
+    (
+        "等待服务器确认 SSH 认证",
+        "Waiting for SSH authentication confirmation",
+    ),
+    (
+        "SSH 认证已通过，正在打开终端",
+        "SSH authenticated, opening terminal",
+    ),
     ("设置导出主密码", "Set export master password"),
     (
         "导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。",
