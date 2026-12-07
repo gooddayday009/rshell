@@ -6,6 +6,10 @@ mod composer_icons;
 mod dock_layout;
 mod i18n;
 mod terminal_appearance;
+#[cfg(windows)]
+mod terminal_dwrite;
+#[cfg(windows)]
+mod terminal_renderer;
 mod terminal_view;
 mod tunnel_view;
 mod ui_appearance;
@@ -136,19 +140,62 @@ fn wgpu_options() -> eframe::WgpuConfiguration {
         // (e.g. older Intel igvk64.dll) during instance/adapter probing.
         setup.instance_descriptor.backends =
             eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::DX12);
+        let prev_device_descriptor = std::sync::Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut desc = prev_device_descriptor(adapter);
+            if adapter
+                .features()
+                .contains(eframe::wgpu::Features::DUAL_SOURCE_BLENDING)
+            {
+                desc.required_features |= eframe::wgpu::Features::DUAL_SOURCE_BLENDING;
+            }
+            desc
+        });
     }
     config
 }
 
+fn crisp_font_tweak() -> egui::FontTweak {
+    egui::FontTweak {
+        hinting: Some(true),
+        hinting_target: egui::epaint::text::HintingTarget::Smooth(
+            egui::epaint::text::SmoothHinting {
+                light: false,
+                symmetric_rendering: false,
+                preserve_linear_metrics: false,
+            },
+        ),
+        subpixel_binning: Some(false),
+        ..Default::default()
+    }
+}
+
+fn bold_variable_font_tweak() -> egui::FontTweak {
+    let mut tweak = crisp_font_tweak();
+    tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 700.0)]);
+    tweak
+}
+
 fn install_fonts(ctx: &egui::Context, ui_font: rshell_core::config::UiFont) {
+    let crisp = crisp_font_tweak();
+    let bold_var = bold_variable_font_tweak();
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "geist".into(),
-        egui::FontData::from_static(include_bytes!("../assets/fonts/Geist-Variable.ttf")).into(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/Geist-Variable.ttf"))
+            .tweak(crisp.clone())
+            .into(),
     );
     fonts.font_data.insert(
         "geist_mono".into(),
         egui::FontData::from_static(include_bytes!("../assets/fonts/GeistMono-Variable.ttf"))
+            .tweak(crisp.clone())
+            .into(),
+    );
+    fonts.font_data.insert(
+        "geist_mono_bold".into(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/GeistMono-Variable.ttf"))
+            .tweak(bold_var.clone())
             .into(),
     );
     fonts
@@ -161,37 +208,78 @@ fn install_fonts(ctx: &egui::Context, ui_font: rshell_core::config::UiFont) {
         .entry(egui::FontFamily::Monospace)
         .or_default()
         .insert(0, "geist_mono".into());
+    fonts.families.insert(
+        egui::FontFamily::Name("geist_mono_bold".into()),
+        vec!["geist_mono_bold".into(), "geist_mono".into()],
+    );
     let windows = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
-    for (name, files) in [
-        ("fira_code", &["FiraCode-Regular.ttf"][..]),
-        ("jetbrains_mono", &["JetBrainsMono-Regular.ttf"][..]),
+    for (font, name, files) in [
         (
+            rshell_core::config::TerminalFont::FiraCode,
+            "fira_code",
+            &["FiraCode-Regular.ttf"][..],
+        ),
+        (
+            rshell_core::config::TerminalFont::JetBrainsMono,
+            "jetbrains_mono",
+            &["JetBrainsMono-Regular.ttf"][..],
+        ),
+        (
+            rshell_core::config::TerminalFont::CascadiaCode,
             "cascadia_code",
             &["CascadiaCode.ttf", "CascadiaMono.ttf"][..],
         ),
-        ("consolas", &["consola.ttf"][..]),
+        (
+            rshell_core::config::TerminalFont::Consolas,
+            "consolas",
+            &["consola.ttf"][..],
+        ),
     ] {
-        if let Some(bytes) = files
+        let regular = files
             .iter()
             .flat_map(|file| terminal_appearance::font_paths(file))
             .find_map(|path| fs::read(path).ok())
-        {
+            .map(|bytes| egui::FontData::from_owned(bytes).tweak(crisp.clone()));
+        if let Some(regular_data) = regular {
             fonts
                 .font_data
-                .insert(name.into(), egui::FontData::from_owned(bytes).into());
+                .insert(name.into(), regular_data.clone().into());
             fonts.families.insert(
                 egui::FontFamily::Name(name.into()),
                 vec![name.into(), "geist_mono".into()],
             );
+            let bold_name = terminal_appearance::bold_family_name(font);
+            let bold_data = terminal_appearance::bold_font_files(font)
+                .iter()
+                .flat_map(|file| terminal_appearance::font_paths(file))
+                .find_map(|path| fs::read(path).ok())
+                .map(|bytes| egui::FontData::from_owned(bytes).tweak(crisp.clone()))
+                .or_else(|| {
+                    terminal_appearance::supports_variable_bold(font)
+                        .then(|| regular_data.tweak(bold_var.clone()))
+                });
+            if let Some(bold_data) = bold_data {
+                fonts.font_data.insert(bold_name.into(), bold_data.into());
+                fonts.families.insert(
+                    egui::FontFamily::Name(bold_name.into()),
+                    vec![bold_name.into(), name.into(), "geist_mono_bold".into()],
+                );
+            }
         }
     }
-    for (_, _, name) in terminal_appearance::FONTS {
+    for (font, _, name) in terminal_appearance::FONTS {
         fonts
             .families
             .entry(egui::FontFamily::Name((*name).into()))
             .or_insert_with(|| vec!["geist_mono".into()]);
+        fonts
+            .families
+            .entry(egui::FontFamily::Name(
+                terminal_appearance::bold_family_name(*font).into(),
+            ))
+            .or_insert_with(|| vec!["geist_mono_bold".into(), "geist_mono".into()]);
     }
     let cjk_paths: Vec<PathBuf> = if cfg!(target_os = "macos") {
         [
@@ -207,11 +295,35 @@ fn install_fonts(ctx: &egui::Context, ui_font: rshell_core::config::UiFont) {
             .map(|file| windows.join("Fonts").join(file))
             .collect()
     };
+    let cjk_bold_paths: Vec<PathBuf> = if cfg!(target_os = "macos") {
+        Vec::new()
+    } else {
+        ["msyhbd.ttc"]
+            .iter()
+            .map(|file| windows.join("Fonts").join(file))
+            .collect()
+    };
+    let has_cjk_bold = cjk_bold_paths.into_iter().any(|path| {
+        if let Ok(bytes) = fs::read(path) {
+            fonts.font_data.insert(
+                "cjk_bold".into(),
+                egui::FontData::from_owned(bytes)
+                    .tweak(crisp.clone())
+                    .into(),
+            );
+            true
+        } else {
+            false
+        }
+    });
     for path in cjk_paths {
         if let Ok(bytes) = fs::read(path) {
-            fonts
-                .font_data
-                .insert("cjk".into(), egui::FontData::from_owned(bytes).into());
+            fonts.font_data.insert(
+                "cjk".into(),
+                egui::FontData::from_owned(bytes)
+                    .tweak(crisp.clone())
+                    .into(),
+            );
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
                 fonts.families.entry(family).or_default().push("cjk".into());
             }
@@ -222,12 +334,22 @@ fn install_fonts(ctx: &egui::Context, ui_font: rshell_core::config::UiFont) {
                     .or_default()
                     .insert(0, "cjk".into());
             }
-            for (_, _, name) in terminal_appearance::FONTS {
+            for (font, _, name) in terminal_appearance::FONTS {
                 fonts
                     .families
                     .entry(egui::FontFamily::Name((*name).into()))
                     .or_default()
                     .push("cjk".into());
+                let bold_family = fonts
+                    .families
+                    .entry(egui::FontFamily::Name(
+                        terminal_appearance::bold_family_name(*font).into(),
+                    ))
+                    .or_default();
+                if has_cjk_bold {
+                    bold_family.push("cjk_bold".into());
+                }
+                bold_family.push("cjk".into());
             }
             break;
         }

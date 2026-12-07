@@ -1132,6 +1132,14 @@ const ENGLISH: &[(&str, &str)] = &[
         "Uninstalled fonts cannot be selected and fall back to Geist Mono. CJK glyphs fall back to system fonts.",
     ),
     ("终端字号", "Terminal font size"),
+    (
+        "启用文字抗锯齿（DirectWrite / LCD 次像素）",
+        "Enable text antialiasing (DirectWrite / LCD subpixel)",
+    ),
+    (
+        "默认开启。使用 Windows DirectWrite / LCD 次像素渲染提升清晰度；关闭后回退为常规渲染。",
+        "Enabled by default. Uses Windows DirectWrite / LCD subpixel rendering for sharper text; disable to fall back to standard rendering.",
+    ),
     ("深色界面", "Dark mode"),
     ("浅色界面", "Light mode"),
     ("终端配色预览", "Terminal color preview"),

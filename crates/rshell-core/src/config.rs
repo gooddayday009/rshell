@@ -334,6 +334,8 @@ pub struct Config {
     pub terminal_font: TerminalFont,
     #[serde(default)]
     pub terminal_theme: TerminalTheme,
+    #[serde(default = "enabled")]
+    pub terminal_antialiasing: bool,
     #[serde(default = "default_sidebar_zoom")]
     pub sidebar_zoom: f32,
     #[serde(default = "enabled")]
@@ -658,7 +660,7 @@ impl Default for CustomUiColors {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum TerminalFont {
     #[default]
@@ -937,6 +939,7 @@ impl Default for Config {
             custom_ui_colors: CustomUiColors::default(),
             terminal_font: TerminalFont::default(),
             terminal_theme: TerminalTheme::default(),
+            terminal_antialiasing: true,
             sidebar_zoom: default_sidebar_zoom(),
             copy_on_select: true,
             trim_paste: true,
@@ -1402,12 +1405,14 @@ mod tests {
         assert_eq!(config.chrome, ChromeVisibility::default());
         assert_eq!(config.terminal_font, TerminalFont::GeistMono);
         assert_eq!(config.terminal_theme, TerminalTheme::Xterm);
+        assert!(config.terminal_antialiasing);
         assert_eq!(config.ui_font, UiFont::Geist);
         assert_eq!(config.ui_font_size, 13.0);
         assert_eq!(config.ui_zoom, 1.0);
         assert_eq!(config.ui_palette, UiPalette::VsCode);
         config.terminal_font = TerminalFont::CascadiaCode;
         config.terminal_theme = TerminalTheme::Nord;
+        config.terminal_antialiasing = false;
         config.ui_font = UiFont::System;
         config.ui_font_size = 16.0;
         config.ui_zoom = 1.25;
@@ -1417,6 +1422,7 @@ mod tests {
         let restored = Config::load(&path).unwrap();
         assert_eq!(restored.terminal_font, TerminalFont::CascadiaCode);
         assert_eq!(restored.terminal_theme, TerminalTheme::Nord);
+        assert!(!restored.terminal_antialiasing);
         assert_eq!(restored.ui_font, UiFont::System);
         assert_eq!(restored.ui_font_size, 16.0);
         assert_eq!(restored.ui_zoom, 1.25);

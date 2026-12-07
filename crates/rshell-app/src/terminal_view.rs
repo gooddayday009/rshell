@@ -91,15 +91,54 @@ pub fn show(
                 .sum()
         });
         if steps != 0.0 {
-            tab.font_size_override =
-                Some((tab.font_size_override.unwrap_or(font_size) + steps).clamp(10.0, 32.0));
+            tab.font_size_override = Some(
+                (tab.font_size_override.unwrap_or(font_size) + steps)
+                    .round()
+                    .clamp(10.0, 32.0),
+            );
             ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
         }
     }
-    let font_size = tab.font_size_override.unwrap_or(font_size);
+    let pixels_per_point = ui.ctx().pixels_per_point().max(1.0);
+    let font_size = snap_to_pixel(
+        tab.font_size_override.unwrap_or(font_size),
+        pixels_per_point,
+    )
+    .clamp(10.0, 32.0);
     let font = crate::terminal_appearance::font_id(config.terminal_font, font_size);
-    let width = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(1.0);
-    let height = ui.fonts_mut(|f| f.row_height(&font)).max(1.0);
+    let bold_font = crate::terminal_appearance::bold_font_id(config.terminal_font, font_size);
+    #[cfg(windows)]
+    let dwrite_metrics = if config.terminal_antialiasing {
+        crate::terminal_renderer::handle(ui.ctx()).map(|handle| {
+            let em_size_px = (font_size * pixels_per_point).round().clamp(8.0, 96.0);
+            handle.cell_metrics(config.terminal_font, em_size_px)
+        })
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let (width, height) = if let Some(metrics) = dwrite_metrics {
+        (
+            metrics.cell_width_px as f32 / pixels_per_point,
+            metrics.cell_height_px as f32 / pixels_per_point,
+        )
+    } else {
+        let raw_width = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(1.0);
+        let raw_height = ui.fonts_mut(|f| f.row_height(&font)).max(1.0);
+        (
+            snap_cell_width(raw_width, pixels_per_point),
+            snap_cell_height(raw_height, pixels_per_point),
+        )
+    };
+    #[cfg(not(windows))]
+    let (width, height) = {
+        let raw_width = ui.fonts_mut(|f| f.glyph_width(&font, 'M')).max(1.0);
+        let raw_height = ui.fonts_mut(|f| f.row_height(&font)).max(1.0);
+        (
+            snap_cell_width(raw_width, pixels_per_point),
+            snap_cell_height(raw_height, pixels_per_point),
+        )
+    };
     let (rect, _) = ui.allocate_exact_size(
         ui.available_size().max(Vec2::new(40.0, 40.0)),
         Sense::hover(),
@@ -110,7 +149,11 @@ pub fn show(
         ui.scope_id().with(("terminal_input", tab.id)),
         Sense::click_and_drag(),
     );
-    let inner = Rect::from_min_max(rect.min + Vec2::splat(8.0), rect.max - Vec2::new(24.0, 8.0));
+    let inner_min = egui::pos2(
+        snap_to_pixel(rect.min.x + 8.0, pixels_per_point),
+        snap_to_pixel(rect.min.y + 8.0, pixels_per_point),
+    );
+    let inner = Rect::from_min_max(inner_min, rect.max - Vec2::new(24.0, 8.0));
     let cols = (inner.width() / width).floor().clamp(2.0, 500.0) as u16;
     let rows = (inner.height() / height).floor().clamp(1.0, 200.0) as u16;
     if (cols, rows) != tab.size {
@@ -276,14 +319,12 @@ pub fn show(
     }
     let painter = ui.painter_at(rect);
     let theme = config.terminal_theme;
-    let (background, _, _) = crate::terminal_appearance::colors(theme);
-    painter.rect_filled(
-        rect,
-        0.0,
-        Color32::from_rgb(background[0], background[1], background[2]),
-    );
-    let position =
-        |row: usize, col: usize| inner.min + Vec2::new(col as f32 * width, row as f32 * height);
+    let position = |row: usize, col: usize| {
+        egui::pos2(
+            snap_to_pixel(inner.min.x + col as f32 * width, pixels_per_point),
+            snap_to_pixel(inner.min.y + row as f32 * height, pixels_per_point),
+        )
+    };
     let mut highlights = std::collections::HashSet::new();
     if tab.show_search && !tab.search.is_empty() {
         for row in 0..snapshot.rows {
@@ -308,134 +349,57 @@ pub fn show(
             }
         }
     }
-    // Paint all backgrounds first so a wide glyph isn't covered by its spacer's background.
-    let mut background_run: Option<(Rect, Color32)> = None;
-    for cell in &snapshot.cells {
-        if cell.row >= snapshot.rows {
-            continue;
-        }
-        let pos = position(cell.row, cell.col);
-        let cell_rect = Rect::from_min_size(pos, Vec2::new(width, height));
-        let bg = if cell.selected {
-            Color32::from_rgb(52, 78, 110)
-        } else if highlights.contains(&(cell.row, cell.col)) {
-            Color32::from_rgb(117, 88, 22)
-        } else {
-            crate::terminal_appearance::themed_color(cell.bg, cell.bg_index, theme)
-        };
-        if let Some((run, color)) = &mut background_run
-            && *color == bg
-            && run.top() == cell_rect.top()
-            && (run.right() - cell_rect.left()).abs() < 0.1
-        {
-            run.max.x = cell_rect.max.x;
-        } else {
-            if let Some((run, color)) = background_run.take() {
-                painter.rect_filled(run, 0.0, color);
-            }
-            if bg != Color32::from_rgb(background[0], background[1], background[2]) {
-                background_run = Some((cell_rect, bg));
-            }
-        }
-    }
-    if let Some((run, color)) = background_run {
-        painter.rect_filled(run, 0.0, color);
-    }
-    let mut cell_index = 0;
-    while cell_index < snapshot.cells.len() {
-        let cell = &snapshot.cells[cell_index];
-        cell_index += 1;
-        if cell.row >= snapshot.rows {
-            continue;
-        }
-        let pos = position(cell.row, cell.col);
-        if cell
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN)
-        {
-            continue;
-        }
-        let mut fg = crate::terminal_appearance::themed_color(cell.fg, cell.fg_index, theme);
-        if theme != rshell_core::config::TerminalTheme::Xterm
-            && cell.flags.contains(Flags::DIM)
-            && cell.fg_index.is_some()
-        {
-            fg = Color32::from_rgb(
-                (fg.r() as f32 * 0.65) as u8,
-                (fg.g() as f32 * 0.65) as u8,
-                (fg.b() as f32 * 0.65) as u8,
-            );
-        }
-        let mut text = cell.text.clone();
-        let mut end = cell_index;
-        if cell.text.len() == 1 && cell.text.is_ascii() {
-            while let Some(next) = snapshot.cells.get(end) {
-                if next.row != cell.row
-                    || next.col != cell.col + end - cell_index + 1
-                    || next.flags != cell.flags
-                    || next.fg != cell.fg
-                    || next.fg_index != cell.fg_index
-                    || next.text.len() != 1
-                    || !next.text.is_ascii()
-                {
-                    break;
-                }
-                text.push_str(&next.text);
-                end += 1;
-            }
-        }
-        let span = end - cell_index + 1;
-        cell_index = end;
-        if !text.chars().all(|c| c == ' ') {
-            let mut galley = painter.layout_no_wrap(text, font.clone(), fg);
-            if span > 1 {
-                align_ascii_run(&mut galley, width);
-            }
-            painter.galley(pos, galley.clone(), fg);
-            if cell.flags.contains(Flags::BOLD) {
-                painter.galley(pos + Vec2::new(0.4, 0.0), galley, fg);
-            }
-        }
-        if cell.flags.intersects(Flags::ALL_UNDERLINES) {
-            painter.line_segment(
-                [
-                    pos + Vec2::new(0.0, height - 2.0),
-                    pos + Vec2::new(width * span as f32, height - 2.0),
-                ],
-                Stroke::new(1.0, fg),
-            );
-        }
-        if cell.flags.contains(Flags::STRIKEOUT) {
-            painter.line_segment(
-                [
-                    pos + Vec2::new(0.0, height * 0.5),
-                    pos + Vec2::new(width * span as f32, height * 0.5),
-                ],
-                Stroke::new(1.0, fg),
-            );
-        }
-    }
     let cursor_pos = snapshot
         .cursor
         .map(|(row, col)| position(row, col))
         .unwrap_or(inner.min);
     let cursor_rect = Rect::from_min_size(cursor_pos, Vec2::new(width, height));
-    if snapshot.cursor.is_some() {
-        painter.rect_filled(cursor_rect, 0.0, Color32::from_rgb(0, 255, 0));
-        if let Some(cell) = snapshot
-            .cells
-            .iter()
-            .find(|cell| Some((cell.row, cell.col)) == snapshot.cursor)
-        {
-            painter.text(
-                cursor_pos,
-                egui::Align2::LEFT_TOP,
-                &cell.text,
-                font.clone(),
-                Color32::BLACK,
-            );
-        }
+
+    #[cfg(windows)]
+    if let Some(metrics) = dwrite_metrics {
+        painter.add(crate::terminal_renderer::paint_callback(
+            ui.ctx(),
+            rect,
+            inner.min,
+            config.terminal_font,
+            theme,
+            metrics,
+            snapshot.clone(),
+            highlights,
+        ));
+    } else {
+        paint_terminal_fallback(
+            &painter,
+            rect,
+            &snapshot,
+            &highlights,
+            theme,
+            &font,
+            bold_font.as_ref(),
+            width,
+            height,
+            pixels_per_point,
+            cursor_pos,
+            cursor_rect,
+            position,
+        );
     }
+    #[cfg(not(windows))]
+    paint_terminal_fallback(
+        &painter,
+        rect,
+        &snapshot,
+        &highlights,
+        theme,
+        &font,
+        bold_font.as_ref(),
+        width,
+        height,
+        pixels_per_point,
+        cursor_pos,
+        cursor_rect,
+        position,
+    );
     if !tab.preedit.is_empty() {
         let galley = painter.layout_no_wrap(tab.preedit.clone(), font.clone(), Color32::WHITE);
         painter.rect_filled(
@@ -755,17 +719,186 @@ pub fn show(
     selection_for_ai
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_terminal_fallback(
+    painter: &egui::Painter,
+    rect: Rect,
+    snapshot: &rshell_terminal::Snapshot,
+    highlights: &std::collections::HashSet<(usize, usize)>,
+    theme: rshell_core::config::TerminalTheme,
+    font: &egui::FontId,
+    bold_font: Option<&egui::FontId>,
+    width: f32,
+    height: f32,
+    pixels_per_point: f32,
+    cursor_pos: Pos2,
+    cursor_rect: Rect,
+    position: impl Fn(usize, usize) -> Pos2,
+) {
+    let (background, _, _) = crate::terminal_appearance::colors(theme);
+    painter.rect_filled(
+        rect,
+        0.0,
+        Color32::from_rgb(background[0], background[1], background[2]),
+    );
+    // Paint all backgrounds first so a wide glyph isn't covered by its spacer's background.
+    let mut background_run: Option<(Rect, Color32)> = None;
+    for cell in &snapshot.cells {
+        if cell.row >= snapshot.rows {
+            continue;
+        }
+        let pos = position(cell.row, cell.col);
+        let cell_rect = Rect::from_min_size(pos, Vec2::new(width, height));
+        let bg = if cell.selected {
+            Color32::from_rgb(52, 78, 110)
+        } else if highlights.contains(&(cell.row, cell.col)) {
+            Color32::from_rgb(117, 88, 22)
+        } else {
+            crate::terminal_appearance::themed_color(cell.bg, cell.bg_index, theme)
+        };
+        if let Some((run, color)) = &mut background_run
+            && *color == bg
+            && run.top() == cell_rect.top()
+            && (run.right() - cell_rect.left()).abs() < 0.1
+        {
+            run.max.x = cell_rect.max.x;
+        } else {
+            if let Some((run, color)) = background_run.take() {
+                painter.rect_filled(run, 0.0, color);
+            }
+            if bg != Color32::from_rgb(background[0], background[1], background[2]) {
+                background_run = Some((cell_rect, bg));
+            }
+        }
+    }
+    if let Some((run, color)) = background_run {
+        painter.rect_filled(run, 0.0, color);
+    }
+    let mut cell_index = 0;
+    while cell_index < snapshot.cells.len() {
+        let cell = &snapshot.cells[cell_index];
+        cell_index += 1;
+        if cell.row >= snapshot.rows {
+            continue;
+        }
+        let pos = position(cell.row, cell.col);
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN)
+        {
+            continue;
+        }
+        let mut fg = crate::terminal_appearance::themed_color(cell.fg, cell.fg_index, theme);
+        if theme != rshell_core::config::TerminalTheme::Xterm
+            && cell.flags.contains(Flags::DIM)
+            && cell.fg_index.is_some()
+        {
+            fg = Color32::from_rgb(
+                (fg.r() as f32 * 0.65) as u8,
+                (fg.g() as f32 * 0.65) as u8,
+                (fg.b() as f32 * 0.65) as u8,
+            );
+        }
+        let mut text = cell.text.clone();
+        let mut end = cell_index;
+        if cell.text.len() == 1 && cell.text.is_ascii() {
+            while let Some(next) = snapshot.cells.get(end) {
+                if next.row != cell.row
+                    || next.col != cell.col + end - cell_index + 1
+                    || next.flags != cell.flags
+                    || next.fg != cell.fg
+                    || next.fg_index != cell.fg_index
+                    || next.text.len() != 1
+                    || !next.text.is_ascii()
+                {
+                    break;
+                }
+                text.push_str(&next.text);
+                end += 1;
+            }
+        }
+        let span = end - cell_index + 1;
+        cell_index = end;
+        if !text.chars().all(|c| c == ' ') {
+            let is_bold = cell.flags.contains(Flags::BOLD);
+            let active_font = if is_bold {
+                bold_font.unwrap_or(font)
+            } else {
+                font
+            };
+            let mut galley = painter.layout_no_wrap(text, active_font.clone(), fg);
+            if span > 1 {
+                align_ascii_run(&mut galley, width);
+            }
+            painter.galley(pos, galley.clone(), fg);
+            if is_bold && bold_font.is_none() {
+                painter.galley(pos + Vec2::new(1.0 / pixels_per_point, 0.0), galley, fg);
+            }
+        }
+        if cell.flags.intersects(Flags::ALL_UNDERLINES) {
+            let y = snap_to_pixel(pos.y + height - 2.0, pixels_per_point);
+            painter.line_segment(
+                [
+                    egui::pos2(pos.x, y),
+                    egui::pos2(pos.x + width * span as f32, y),
+                ],
+                Stroke::new(1.0, fg),
+            );
+        }
+        if cell.flags.contains(Flags::STRIKEOUT) {
+            let y = snap_to_pixel(pos.y + height * 0.5, pixels_per_point);
+            painter.line_segment(
+                [
+                    egui::pos2(pos.x, y),
+                    egui::pos2(pos.x + width * span as f32, y),
+                ],
+                Stroke::new(1.0, fg),
+            );
+        }
+    }
+    if snapshot.cursor.is_some() {
+        painter.rect_filled(cursor_rect, 0.0, Color32::from_rgb(0, 255, 0));
+        if let Some(cell) = snapshot
+            .cells
+            .iter()
+            .find(|cell| Some((cell.row, cell.col)) == snapshot.cursor)
+        {
+            painter.text(
+                cursor_pos,
+                egui::Align2::LEFT_TOP,
+                &cell.text,
+                font.clone(),
+                Color32::BLACK,
+            );
+        }
+    }
+}
+
+fn snap_to_pixel(value: f32, pixels_per_point: f32) -> f32 {
+    let ppp = pixels_per_point.max(1.0);
+    (value * ppp).round() / ppp
+}
+
+fn snap_cell_width(width: f32, pixels_per_point: f32) -> f32 {
+    let ppp = pixels_per_point.max(1.0);
+    (width * ppp).round().max(1.0) / ppp
+}
+
+fn snap_cell_height(height: f32, pixels_per_point: f32) -> f32 {
+    let ppp = pixels_per_point.max(1.0);
+    (height * ppp).ceil().max(1.0) / ppp
+}
+
 // Keep fixed terminal cell positions even when font layout rounds advances or applies kerning.
 // Only ASCII runs reach this helper; wide and combining characters retain individual layout.
 fn align_ascii_run(galley: &mut std::sync::Arc<egui::Galley>, width: f32) {
     let galley = std::sync::Arc::make_mut(galley);
+    let ppp = galley.pixels_per_point.max(1.0);
     let row = std::sync::Arc::make_mut(&mut galley.rows[0].row);
     for (i, glyph) in row.glyphs.iter_mut().enumerate() {
         let x = i as f32 * width;
         if !glyph.uv_rect.is_nothing() {
-            let desired_left = x
-                + (glyph.uv_rect.offset.x * galley.pixels_per_point).round()
-                    / galley.pixels_per_point;
+            let desired_left = snap_to_pixel(x + glyph.uv_rect.offset.x, ppp);
             let start = glyph.first_vertex as usize;
             let shift = desired_left - row.visuals.mesh.vertices[start].pos.x;
             for vertex in &mut row.visuals.mesh.vertices[start..start + 4] {
@@ -865,6 +998,38 @@ mod tests {
                     assert!(galley.mesh_bounds.contains(vertex.pos));
                 }
                 assert!((galley.rect.width() - 10.0 * width).abs() < 0.001);
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn pixel_grid_snapping_keeps_terminal_cells_on_physical_pixels() {
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let cell_w = snap_cell_width(8.37, ppp);
+            let cell_h = snap_cell_height(17.2, ppp);
+            assert!((cell_w * ppp - (cell_w * ppp).round()).abs() < 1e-4);
+            assert!((cell_h * ppp - (cell_h * ppp).round()).abs() < 1e-4);
+            assert!(cell_h * ppp >= 17.2 * ppp - 1e-4);
+            let snapped_font = snap_to_pixel(14.5, ppp);
+            assert!((snapped_font * ppp - (snapped_font * ppp).round()).abs() < 1e-4);
+        }
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = egui::FontId::monospace(14.0);
+            let ppp = ui.ctx().pixels_per_point().max(1.0);
+            let width = snap_cell_width(ui.fonts_mut(|f| f.glyph_width(&font, 'M')), ppp);
+            let mut galley =
+                ui.painter()
+                    .layout_no_wrap("Consolas 12345".into(), font, Color32::WHITE);
+            align_ascii_run(&mut galley, width);
+            for glyph in &galley.rows[0].row.glyphs {
+                if !glyph.uv_rect.is_nothing() {
+                    let left = galley.rows[0].row.visuals.mesh.vertices[glyph.first_vertex as usize]
+                        .pos
+                        .x;
+                    assert!((left * ppp - (left * ppp).round()).abs() < 1e-3);
+                }
             }
         });
         output.textures_delta.clear();

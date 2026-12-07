@@ -552,6 +552,133 @@ mod shortcut_tests {
                 .any(|command| matches!(command, ssh::Command::Input(_)))
         );
     }
+
+    #[test]
+    fn appearance_settings_places_theme_mode_in_ui_section_and_toggles_terminal_aa() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/appearance-settings-tests");
+        std::fs::create_dir_all(&root).unwrap();
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        assert!(app.config.terminal_antialiasing);
+        app.settings = true;
+        app.settings_page = SettingsPage::Appearance;
+
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 900.0),
+                    )),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| app.draw_settings(ctx),
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let find_y = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| crate::composer_icons::find_text(&s.shape, label))
+                .unwrap_or_else(|| panic!("{label} not drawn"))
+                .visual_bounding_rect()
+                .center()
+                .y
+        };
+        let ui_section_y = find_y("界面显示");
+        let dark_btn_y = find_y("深色界面");
+        let light_btn_y = find_y("浅色界面");
+        let terminal_section_y = find_y("终端显示");
+        assert!(
+            ui_section_y < dark_btn_y && dark_btn_y < terminal_section_y,
+            "深色界面应位于界面显示区块内"
+        );
+        assert!(
+            ui_section_y < light_btn_y && light_btn_y < terminal_section_y,
+            "浅色界面应位于界面显示区块内"
+        );
+
+        // Scroll down inside the appearance settings area so the antialiasing checkbox is clickable.
+        let scroll_pos = egui::pos2(600.0, 450.0);
+        for _ in 0..4 {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(scroll_pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -160.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
+
+        for expected in [false, true] {
+            let output = frame(&mut app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    crate::composer_icons::find_text(
+                        &s.shape,
+                        "启用文字抗锯齿（DirectWrite / LCD 次像素）",
+                    )
+                })
+                .expect("终端抗锯齿开关应已绘制")
+                .visual_bounding_rect()
+                .center();
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.config.terminal_antialiasing != expected {
+                app.poll_store(&ctx);
+                assert!(Instant::now() < deadline, "{}", app.message);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                Config::load(&app.path).unwrap().terminal_antialiasing,
+                expected
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -663,6 +790,24 @@ impl App {
                         ui.add_space(12.0);
                     }
                     ui.strong(tr("界面显示"));
+                    ui.horizontal(|ui| {
+                        for (label, light) in [(tr("深色界面"), false), (tr("浅色界面"), true)] {
+                            if ui.add(egui::Button::selectable(self.config.light_theme == light, label)).clicked() {
+                                self.submit(
+                                    Action::Preferences {
+                                        font_size: None,
+                                        terminal_font: None,
+                                        terminal_theme: None,
+                                        terminal_antialiasing: None,
+                                        light_theme: Some(light),
+                                        copy_on_select: None,
+                                        trim_paste: None,
+                                    },
+                                    Pending::Update,
+                                );
+                            }
+                        }
+                    });
                     ui.label(tr("配色主题"));
                     let palette_name = crate::ui_appearance::PALETTES.iter().find(|(palette, _, _)| *palette == self.config.ui_palette).unwrap().1;
                     egui::ComboBox::from_id_salt("ui_palette").selected_text(tr(palette_name)).width(250.0).show_ui(ui, |ui| {
@@ -714,7 +859,10 @@ impl App {
                     });
                     ui.label(tr("界面字号"));
                     let mut ui_size = self.config.ui_font_size;
-                    if ui.add(egui::Slider::new(&mut ui_size, 10.0..=22.0)).changed() {
+                    if ui
+                        .add(egui::Slider::new(&mut ui_size, 10.0..=22.0).step_by(1.0))
+                        .changed()
+                    {
                         self.submit(Action::UiAppearance { font: None, font_size: Some(ui_size), zoom: None, palette: None, custom_colors: None }, Pending::Update);
                     }
                     ui.label(tr("界面缩放"));
@@ -742,7 +890,7 @@ impl App {
                                 format!("{label}（未安装）")
                             };
                             if ui.add_enabled(available, egui::Button::selectable(self.config.terminal_font == *font, display_label)).clicked() {
-                                self.submit(Action::Preferences { font_size: None, terminal_font: Some(*font), terminal_theme: None, light_theme: None, copy_on_select: None, trim_paste: None }, Pending::Update);
+                                self.submit(Action::Preferences { font_size: None, terminal_font: Some(*font), terminal_theme: None, terminal_antialiasing: None, light_theme: None, copy_on_select: None, trim_paste: None }, Pending::Update);
                             }
                         }
                     });
@@ -754,7 +902,7 @@ impl App {
                     egui::ComboBox::from_id_salt("terminal_theme").selected_text(theme_name).width(170.0).show_ui(ui, |ui| {
                         for (theme, label) in crate::terminal_appearance::THEMES {
                             if ui.selectable_label(self.config.terminal_theme == *theme, *label).clicked() {
-                                self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: Some(*theme), light_theme: None, copy_on_select: None, trim_paste: None }, Pending::Update);
+                                self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: Some(*theme), terminal_antialiasing: None, light_theme: None, copy_on_select: None, trim_paste: None }, Pending::Update);
                             }
                         }
                     });
@@ -763,12 +911,16 @@ impl App {
                     ui.weak(tr("未安装的字体不可选；已有配置在字体缺失时回退 Geist Mono。中文使用系统字体回退。"));
                     ui.label(tr("终端字号"));
                     let mut size = self.config.font_size;
-                    if ui.add(egui::Slider::new(&mut size, 10.0..=32.0)).changed() {
+                    if ui
+                        .add(egui::Slider::new(&mut size, 10.0..=32.0).step_by(1.0))
+                        .changed()
+                    {
                         self.submit(
                             Action::Preferences {
                                 font_size: Some(size),
                                 terminal_font: None,
                                 terminal_theme: None,
+                                terminal_antialiasing: None,
                                 light_theme: None,
                                 copy_on_select: None,
                                 trim_paste: None,
@@ -776,27 +928,28 @@ impl App {
                             Pending::Update,
                         );
                     }
-                    ui.add_space(14.0);
-                    ui.separator();
-                    ui.add_space(10.0);
-                    ui.strong(tr("配色主题"));
-                    ui.horizontal(|ui| {
-                        for (label, light) in [(tr("深色界面"), false), (tr("浅色界面"), true)] {
-                            if ui.add(egui::Button::selectable(self.config.light_theme == light, label)).clicked() {
-                                self.submit(
-                                    Action::Preferences {
-                                        font_size: None,
-                                        terminal_font: None,
-                                        terminal_theme: None,
-                                        light_theme: Some(light),
-                                        copy_on_select: None,
-                                        trim_paste: None,
-                                    },
-                                    Pending::Update,
-                                );
-                            }
-                        }
-                    });
+                    let mut antialiasing = self.config.terminal_antialiasing;
+                    if ui
+                        .checkbox(
+                            &mut antialiasing,
+                            tr("启用文字抗锯齿（DirectWrite / LCD 次像素）"),
+                        )
+                        .changed()
+                    {
+                        self.submit(
+                            Action::Preferences {
+                                font_size: None,
+                                terminal_font: None,
+                                terminal_theme: None,
+                                terminal_antialiasing: Some(antialiasing),
+                                light_theme: None,
+                                copy_on_select: None,
+                                trim_paste: None,
+                            },
+                            Pending::Update,
+                        );
+                    }
+                    ui.weak(tr("默认开启。使用 Windows DirectWrite / LCD 次像素渲染提升清晰度；关闭后回退为常规渲染。"));
                     ui.add_space(12.0);
                     ui.strong(tr("终端配色预览"));
                     ui.weak(tr("主题影响默认色和 ANSI 16 色；应用界面明暗单独设置，远端真彩色保持原样。"));
@@ -824,11 +977,11 @@ impl App {
                     ui.strong(tr("复制与粘贴"));
                     let mut copy = self.config.copy_on_select;
                     if ui.checkbox(&mut copy, tr("选定文本后自动复制到剪贴板")).changed() {
-                        self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: None, light_theme: None, copy_on_select: Some(copy), trim_paste: None }, Pending::Update);
+                        self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: None, terminal_antialiasing: None, light_theme: None, copy_on_select: Some(copy), trim_paste: None }, Pending::Update);
                     }
                     let mut trim = self.config.trim_paste;
                     if ui.checkbox(&mut trim, tr("粘贴时自动删除尾部换行和空白")).changed() {
-                        self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: None, light_theme: None, copy_on_select: None, trim_paste: Some(trim) }, Pending::Update);
+                        self.submit(Action::Preferences { font_size: None, terminal_font: None, terminal_theme: None, terminal_antialiasing: None, light_theme: None, copy_on_select: None, trim_paste: Some(trim) }, Pending::Update);
                     }
                     ui.label(tr("清理后仍包含多行的内容，需要确认后粘贴。"));
                     ui.separator();

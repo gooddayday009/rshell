@@ -361,6 +361,13 @@ pub fn apply_palette(ctx: &egui::Context, config: &Config) {
             let hover = color(mix(c.background, c.primary, 0.15));
             v.panel_fill = bg;
             v.window_fill = bg;
+            v.text_options.font_hinting = true;
+            v.text_options.subpixel_binning = false;
+            v.text_options.color_transfer_function = if dark {
+                egui::epaint::FontColorTransferFunction::Gamma(0.75)
+            } else {
+                egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
+            };
             v.extreme_bg_color = color(mix(c.background, c.foreground, 0.025));
             v.faint_bg_color = color(c.sidebar);
             v.override_text_color = None;
