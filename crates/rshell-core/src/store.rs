@@ -94,6 +94,7 @@ pub enum Action {
         font_size: Option<f32>,
         terminal_font: Option<crate::config::TerminalFont>,
         terminal_theme: Option<crate::config::TerminalTheme>,
+        terminal_antialiasing: Option<bool>,
         light_theme: Option<bool>,
         copy_on_select: Option<bool>,
         trim_paste: Option<bool>,
@@ -545,6 +546,7 @@ impl<C: Credentials> State<C> {
                 font_size,
                 terminal_font,
                 terminal_theme,
+                terminal_antialiasing,
                 light_theme,
                 copy_on_select,
                 trim_paste,
@@ -560,6 +562,9 @@ impl<C: Credentials> State<C> {
                 }
                 if let Some(theme) = terminal_theme {
                     candidate.terminal_theme = theme;
+                }
+                if let Some(value) = terminal_antialiasing {
+                    candidate.terminal_antialiasing = value;
                 }
                 if let Some(value) = copy_on_select {
                     candidate.copy_on_select = value;
@@ -1651,6 +1656,7 @@ mod tests {
                 font_size: Some(24.0),
                 terminal_font: None,
                 terminal_theme: None,
+                terminal_antialiasing: None,
                 light_theme: None,
                 copy_on_select: Some(false),
                 trim_paste: Some(false),

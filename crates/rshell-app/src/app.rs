@@ -1801,6 +1801,8 @@ impl App {
         smoke: bool,
     ) -> anyhow::Result<Self> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        #[cfg(windows)]
+        crate::terminal_renderer::install(cc);
         let smoke_shortcut_manager =
             smoke && std::env::args().any(|a| a == "--smoke-shortcut-manager");
         if smoke_shortcut_manager

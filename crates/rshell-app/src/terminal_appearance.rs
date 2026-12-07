@@ -13,6 +13,69 @@ pub const FONTS: &[(TerminalFont, &str, &str)] = &[
     (TerminalFont::Consolas, "Consolas", "consolas"),
 ];
 
+pub fn bold_family_name(font: TerminalFont) -> &'static str {
+    match font {
+        TerminalFont::GeistMono => "geist_mono_bold",
+        TerminalFont::FiraCode => "fira_code_bold",
+        TerminalFont::JetBrainsMono => "jetbrains_mono_bold",
+        TerminalFont::CascadiaCode => "cascadia_code_bold",
+        TerminalFont::Consolas => "consolas_bold",
+    }
+}
+
+pub fn regular_font_files(font: TerminalFont) -> &'static [&'static str] {
+    match font {
+        TerminalFont::GeistMono => &[],
+        TerminalFont::FiraCode => &["FiraCode-Regular.ttf"],
+        TerminalFont::JetBrainsMono => &["JetBrainsMono-Regular.ttf"],
+        TerminalFont::CascadiaCode => &["CascadiaCode.ttf", "CascadiaMono.ttf"],
+        TerminalFont::Consolas => &["consola.ttf"],
+    }
+}
+
+pub fn bold_font_files(font: TerminalFont) -> &'static [&'static str] {
+    match font {
+        TerminalFont::GeistMono => &[],
+        TerminalFont::FiraCode => &["FiraCode-Bold.ttf"],
+        TerminalFont::JetBrainsMono => &["JetBrainsMono-Bold.ttf"],
+        TerminalFont::CascadiaCode => &["CascadiaCode-Bold.ttf", "CascadiaMono-Bold.ttf"],
+        TerminalFont::Consolas => &["consolab.ttf"],
+    }
+}
+
+pub fn italic_font_files(font: TerminalFont) -> &'static [&'static str] {
+    match font {
+        TerminalFont::GeistMono => &[],
+        TerminalFont::FiraCode => &[],
+        TerminalFont::JetBrainsMono => &["JetBrainsMono-Italic.ttf"],
+        TerminalFont::CascadiaCode => &["CascadiaCodeItalic.ttf", "CascadiaMonoItalic.ttf"],
+        TerminalFont::Consolas => &["consolai.ttf"],
+    }
+}
+
+pub fn bold_italic_font_files(font: TerminalFont) -> &'static [&'static str] {
+    match font {
+        TerminalFont::GeistMono => &[],
+        TerminalFont::FiraCode => &[],
+        TerminalFont::JetBrainsMono => &["JetBrainsMono-BoldItalic.ttf"],
+        TerminalFont::CascadiaCode => &["CascadiaCodeItalic.ttf", "CascadiaMonoItalic.ttf"],
+        TerminalFont::Consolas => &["consolaz.ttf"],
+    }
+}
+
+pub fn supports_variable_bold(font: TerminalFont) -> bool {
+    matches!(font, TerminalFont::GeistMono | TerminalFont::CascadiaCode)
+}
+
+pub fn bold_font_available(font: TerminalFont) -> bool {
+    if supports_variable_bold(font) && font_available(font) {
+        return true;
+    }
+    bold_font_files(font)
+        .iter()
+        .any(|file| font_paths(file).iter().any(|path| path.is_file()))
+}
+
 pub const THEMES: &[(TerminalTheme, &str)] = &[
     (TerminalTheme::Xterm, "XTerm"),
     (TerminalTheme::OneDark, "One Dark"),
@@ -35,6 +98,16 @@ pub fn font_id(font: TerminalFont, size: f32) -> egui::FontId {
     }
     let name = FONTS.iter().find(|(value, _, _)| *value == font).unwrap().2;
     egui::FontId::new(size, egui::FontFamily::Name(name.into()))
+}
+
+pub fn bold_font_id(font: TerminalFont, size: f32) -> Option<egui::FontId> {
+    if !bold_font_available(font) {
+        return None;
+    }
+    Some(egui::FontId::new(
+        size,
+        egui::FontFamily::Name(bold_family_name(font).into()),
+    ))
 }
 
 pub fn font_available(font: TerminalFont) -> bool {
