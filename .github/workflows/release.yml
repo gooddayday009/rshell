@@ -2,10 +2,8 @@ name: Release Windows
 
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-
+    branches:
+      - main
 permissions:
   contents: write
 
@@ -40,14 +38,12 @@ jobs:
             throw "Expected a stable X.Y.Z workspace version in Cargo.toml; got '$version'"
           }
           $expectedTag = "v$version"
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($env:GITHUB_REF_NAME -cne $expectedTag) {
-              throw "Expected a stable vX.Y.Z tag matching Cargo.toml; got $env:GITHUB_REF_NAME ($version)"
-            }
-            $releaseTag = $env:GITHUB_REF_NAME
-          } else {
-            $releaseTag = $expectedTag
-          }
+          $releaseTag = $expectedTag
+
+          $releases = (gh api "repos/$env:GH_REPO/releases?per_page=30") | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to query existing GitHub releases' }
+          $published = $releases | Where-Object { -not $_.draft -and $_.tag_name -ceq $releaseTag } | Select-Object -First 1
+          $alreadyPublished = $published -and $published.assets.Count -gt 0
 
           $prevEap = $ErrorActionPreference
           $ErrorActionPreference = 'Continue'
@@ -62,20 +58,14 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Failed to dereference annotated tag $releaseTag" }
               $tagSha = $tagObj.object.sha
             }
-            if ($tagSha -ne $env:GITHUB_SHA) {
+            if ($tagSha -ne $env:GITHUB_SHA -and -not $alreadyPublished) {
               throw "Tag $releaseTag already points to $tagSha (current commit is $env:GITHUB_SHA); bump Cargo.toml version"
             }
           }
 
-          $releases = (gh api "repos/$env:GH_REPO/releases?per_page=30") | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to query existing GitHub releases' }
-          $published = $releases | Where-Object { -not $_.draft -and $_.tag_name -ceq $releaseTag } | Select-Object -First 1
-          if ($published -and $published.assets.Count -gt 0) {
-            throw "Release $releaseTag is already published with assets; bump Cargo.toml version instead of overwriting"
-          }
-
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_TAG=$releaseTag" >> $env:GITHUB_ENV
+          "PUBLISH_RELEASE=$((-not $alreadyPublished).ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
 
       - name: Set up Rust
         run: |
@@ -115,7 +105,6 @@ jobs:
           "MAKENSIS_PATH=$nsis" >> $env:GITHUB_ENV
 
       - name: Test
-        if: github.ref_name != 'v0.2.4'
         run: ./scripts/test.ps1
 
       - name: Build portable package
@@ -124,7 +113,19 @@ jobs:
       - name: Build installer
         run: ./scripts/build-installer.ps1 -SkipBuild -MakensisPath $env:MAKENSIS_PATH
 
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: RShell-${{ env.RELEASE_VERSION }}-windows-x64
+          path: |
+            dist/RShell-${{ env.RELEASE_VERSION }}-windows-x64-portable.zip
+            dist/RShell-${{ env.RELEASE_VERSION }}-windows-x64-portable.zip.sha256
+            dist/RShell-${{ env.RELEASE_VERSION }}-windows-x64-setup.exe
+            dist/RShell-${{ env.RELEASE_VERSION }}-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+
       - name: Publish release
+        if: env.PUBLISH_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
