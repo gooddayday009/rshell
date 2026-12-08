@@ -541,10 +541,7 @@ pub fn should_ignore_command(
     {
         return true;
     }
-    if custom_ignore.is_match(trimmed) {
-        return true;
-    }
-    false
+    custom_ignore.is_match(trimmed)
 }
 
 /// Extract `(command, cwd_hint)` from a terminal logical line using either the captured
