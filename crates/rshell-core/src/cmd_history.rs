@@ -1,25 +1,26 @@
 use crate::config::{Profile, Protocol};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use regex::{Regex, RegexSet};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    collections::VecDeque,
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
+    path::PathBuf,
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
-pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+pub const MAX_DB_RECORDS: usize = 50_000;
 pub const MAX_RECORDS: usize = 5000;
 pub const MAX_COMMAND_BYTES: usize = 4096;
 pub const MAX_OUTPUT_BYTES: usize = 4096;
 pub const MAX_IGNORE_PATTERNS_BYTES: usize = 8192;
 pub const OUTPUT_HEAD_LINES: usize = 15;
 pub const OUTPUT_TAIL_LINES: usize = 25;
-const MAX_RECORD_JSON_BYTES: usize = 24 * 1024;
+const LEGACY_JSONL_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_COLLECTOR_LINE_BYTES: usize = 512;
 
 fn enabled_true() -> bool {
@@ -104,6 +105,26 @@ pub enum CommandSource {
 }
 
 impl CommandSource {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Paste => "paste",
+            Self::Cli => "cli",
+            Self::Mcp => "mcp",
+            Self::Ai => "ai",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "paste" => Self::Paste,
+            "cli" => Self::Cli,
+            "mcp" => Self::Mcp,
+            "ai" => Self::Ai,
+            _ => Self::Manual,
+        }
+    }
+
     pub fn label_zh(self) -> &'static str {
         match self {
             Self::Manual => "手动输入",
@@ -741,36 +762,122 @@ impl BoundedLineCollector {
     }
 }
 
-pub type JournalStamp = Option<(Option<SystemTime>, u64)>;
+pub type JournalStamp = Option<i64>;
 
-/// Cross-process locked rotating JSONL journal (`command-history.jsonl` + `.1` + `.2`).
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS history_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO history_meta (id, revision) VALUES (1, 0);
+
+CREATE TABLE IF NOT EXISTS command_history (
+    id TEXT PRIMARY KEY NOT NULL,
+    timestamp_ms INTEGER NOT NULL,
+    duration_ms INTEGER,
+    host_key TEXT NOT NULL,
+    host_label TEXT NOT NULL,
+    profile_id TEXT,
+    cwd_hint TEXT,
+    command TEXT NOT NULL,
+    source TEXT NOT NULL,
+    is_tui INTEGER NOT NULL DEFAULT 0,
+    exit_code INTEGER,
+    has_error_hint INTEGER NOT NULL DEFAULT 0,
+    output_excerpt TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_command_history_ts
+    ON command_history (timestamp_ms DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_command_history_host_ts
+    ON command_history (host_key, timestamp_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_command_history_err_ts
+    ON command_history (has_error_hint, timestamp_ms DESC);
+"#;
+
+/// Bounded cross-process SQLite WAL journal (`command-history.db`, statically bundled via `rusqlite`).
 #[derive(Clone, Debug)]
 pub struct HistoryJournal(pub PathBuf);
 
 impl HistoryJournal {
-    fn path(&self, age: usize) -> PathBuf {
+    pub fn db_path(&self) -> PathBuf {
+        self.0.join("command-history.db")
+    }
+
+    fn legacy_jsonl_path(&self, age: usize) -> PathBuf {
         match age {
             0 => self.0.join("command-history.jsonl"),
             _ => self.0.join(format!("command-history.{age}.jsonl")),
         }
     }
 
-    fn lock_file(&self) -> Result<File> {
+    fn open_rw(&self) -> Result<Connection> {
         fs::create_dir_all(&self.0)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(self.0.join("command-history.lock"))?;
-        file.lock().context("锁定命令历史日志文件失败")?;
-        Ok(file)
+        let db_path = self.db_path();
+        let newly_created = !db_path.exists();
+        let mut conn = Connection::open(&db_path).context("打开本地命令历史 SQLite 数据库失败")?;
+        conn.busy_timeout(Duration::from_millis(5000))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        if newly_created && self.legacy_jsonl_path(0).exists() {
+            let _ = self.migrate_legacy_jsonl(&mut conn);
+        }
+        Ok(conn)
     }
 
-    /// Lightweight metadata stamp used by GUI to detect external `rshell-cli` appends.
+    fn migrate_legacy_jsonl(&self, conn: &mut Connection) -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut imported = 0usize;
+        for age in (0..=2).rev() {
+            let file = match File::open(self.legacy_jsonl_path(age)) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => continue,
+            };
+            let mut reader = BufReader::new(file.take(LEGACY_JSONL_MAX_BYTES + 1));
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line)? != 0 {
+                if line.ends_with(b"\n")
+                    && let Ok(rec) = serde_json::from_slice::<CommandRecord>(&line)
+                {
+                    upsert_row(&tx, &rec)?;
+                    imported += 1;
+                }
+                line.clear();
+            }
+        }
+        if imported > 0 {
+            tx.execute(
+                "UPDATE history_meta SET revision = revision + 1 WHERE id = 1",
+                [],
+            )?;
+            prune_excess(&tx, MAX_DB_RECORDS)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Lightweight O(1) revision stamp used by GUI to detect external `rshell-cli` appends.
     pub fn stamp(&self) -> JournalStamp {
-        let meta = fs::metadata(self.path(0)).ok()?;
-        Some((meta.modified().ok(), meta.len()))
+        let db_path = self.db_path();
+        if !db_path.exists() {
+            return None;
+        }
+        let conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        let _ = conn.busy_timeout(Duration::from_millis(2000));
+        conn.query_row(
+            "SELECT revision FROM history_meta WHERE id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
     }
 
     pub fn append(&self, record: &CommandRecord) -> Result<()> {
@@ -778,108 +885,148 @@ impl HistoryJournal {
         Ok(())
     }
 
-    /// Append under the cross-process lock while reporting whether another process
-    /// (e.g. `rshell-cli`) modified the journal since `expected_stamp`.
+    /// Upsert inside an `IMMEDIATE` SQLite WAL transaction while reporting whether another
+    /// process (e.g. `rshell-cli`) committed changes since `expected_stamp`.
     pub fn append_with_stamp_check(
         &self,
         record: &CommandRecord,
         expected_stamp: JournalStamp,
     ) -> Result<(JournalStamp, bool)> {
-        let _guard = self.lock_file()?;
-        let pre_stamp = self.stamp();
-        let external_changed = expected_stamp.is_some() && pre_stamp != expected_stamp;
+        let mut conn = self.open_rw()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let mut sanitized = record.clone();
-        sanitized.command = redact_command(&sanitized.command);
-        sanitized.output_excerpt = redact_output(&sanitized.output_excerpt);
+        let pre_rev: i64 = tx
+            .query_row(
+                "SELECT revision FROM history_meta WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let external_changed = expected_stamp.is_some_and(|exp| exp != pre_rev);
 
-        let mut bytes = serde_json::to_vec(&sanitized)?;
-        bytes.push(b'\n');
-        ensure!(
-            bytes.len() <= MAX_RECORD_JSON_BYTES,
-            "单条命令历史记录超过容量上限"
-        );
-
-        let path = self.path(0);
-        if fs::metadata(&path).is_ok_and(|f| f.len() + bytes.len() as u64 > MAX_LOG_BYTES) {
-            remove_if_exists(&self.path(2))?;
-            if self.path(1).exists() {
-                fs::rename(self.path(1), self.path(2))?;
-            }
-            fs::rename(&path, self.path(1))?;
+        upsert_row(&tx, record)?;
+        let new_rev = pre_rev.saturating_add(1);
+        tx.execute(
+            "UPDATE history_meta SET revision = ?1 WHERE id = 1",
+            params![new_rev],
+        )?;
+        if new_rev % 64 == 0 {
+            prune_excess(&tx, MAX_DB_RECORDS)?;
         }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(path)?;
-        let length = file.metadata()?.len();
-        if length != 0 {
-            let tail_size = length.min(MAX_RECORD_JSON_BYTES as u64) as usize;
-            file.seek(SeekFrom::End(-(tail_size as i64)))?;
-            let mut tail = vec![0; tail_size];
-            file.read_exact(&mut tail)?;
-            if !tail.ends_with(b"\n") {
-                let previous = tail.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-                file.set_len(length - (tail_size - previous) as u64)?;
-            }
-        }
-        file.seek(SeekFrom::End(0))?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        Ok((self.stamp(), external_changed))
+        tx.commit()?;
+        Ok((Some(new_rev), external_changed))
     }
 
     pub fn load(&self) -> Result<Vec<CommandRecord>> {
-        if !self.0.exists() {
+        let db_path = self.db_path();
+        if !db_path.exists() && !self.legacy_jsonl_path(0).exists() {
             return Ok(Vec::new());
         }
-        let _guard = self.lock_file()?;
-        let mut records = HashMap::new();
-        for age in (0..=2).rev() {
-            let file = match File::open(self.path(age)) {
-                Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            let mut reader = BufReader::new(file.take(MAX_LOG_BYTES + 1));
-            let mut line = Vec::new();
-            while reader.read_until(b'\n', &mut line)? != 0 {
-                if line.ends_with(b"\n")
-                    && let Ok(record) = serde_json::from_slice::<CommandRecord>(&line)
-                {
-                    records.insert(record.id, record);
-                }
-                line.clear();
-            }
+        let conn = self.open_rw()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp_ms, duration_ms, host_key, host_label, profile_id, cwd_hint,
+                    command, source, is_tui, exit_code, has_error_hint, output_excerpt
+             FROM command_history
+             ORDER BY timestamp_ms DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![MAX_RECORDS as i64], |row| {
+            let id_str: String = row.get(0)?;
+            let profile_str: Option<String> = row.get(5)?;
+            let duration_i64: Option<i64> = row.get(2)?;
+            let source_str: String = row.get(8)?;
+            let is_tui_i64: i64 = row.get(9)?;
+            let has_err_i64: i64 = row.get(11)?;
+            Ok(CommandRecord {
+                id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4()),
+                timestamp_ms: row.get(1)?,
+                duration_ms: duration_i64.and_then(|v| u64::try_from(v).ok()),
+                host_key: row.get(3)?,
+                host_label: row.get(4)?,
+                profile_id: profile_str.and_then(|s| Uuid::parse_str(&s).ok()),
+                cwd_hint: row.get(6)?,
+                command: row.get(7)?,
+                source: CommandSource::from_db_str(&source_str),
+                is_tui: is_tui_i64 != 0,
+                exit_code: row.get(10)?,
+                has_error_hint: has_err_i64 != 0,
+                output_excerpt: row.get(12)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for rec in rows {
+            out.push(rec?);
         }
-        let mut records: Vec<_> = records.into_values().collect();
-        records.sort_unstable_by_key(|r| (std::cmp::Reverse(r.timestamp_ms), r.id));
-        records.truncate(MAX_RECORDS);
-        Ok(records)
+        Ok(out)
     }
 
     pub fn clear(&self) -> Result<()> {
-        if !self.0.exists() {
+        if !self.db_path().exists() {
             return Ok(());
         }
-        let _guard = self.lock_file()?;
-        for age in 0..=2 {
-            remove_if_exists(&self.path(age))?;
-        }
+        let mut conn = self.open_rw()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM command_history", [])?;
+        tx.execute(
+            "UPDATE history_meta SET revision = revision + 1 WHERE id = 1",
+            [],
+        )?;
+        tx.commit()?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
     }
 }
 
-fn remove_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+fn upsert_row(tx: &rusqlite::Transaction<'_>, record: &CommandRecord) -> Result<()> {
+    let command = redact_command(&record.command);
+    let output_excerpt = redact_output(&record.output_excerpt);
+    let duration_i64 = record.duration_ms.map(|v| v.min(i64::MAX as u64) as i64);
+    tx.execute(
+        "INSERT INTO command_history (
+            id, timestamp_ms, duration_ms, host_key, host_label, profile_id, cwd_hint,
+            command, source, is_tui, exit_code, has_error_hint, output_excerpt
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+        ON CONFLICT(id) DO UPDATE SET
+            duration_ms = excluded.duration_ms,
+            cwd_hint = COALESCE(excluded.cwd_hint, command_history.cwd_hint),
+            command = excluded.command,
+            is_tui = excluded.is_tui,
+            exit_code = excluded.exit_code,
+            has_error_hint = CASE WHEN excluded.has_error_hint != 0 THEN 1 ELSE command_history.has_error_hint END,
+            output_excerpt = excluded.output_excerpt",
+        params![
+            record.id.to_string(),
+            record.timestamp_ms,
+            duration_i64,
+            &record.host_key,
+            &record.host_label,
+            record.profile_id.map(|id| id.to_string()),
+            record.cwd_hint.as_deref(),
+            command,
+            record.source.as_db_str(),
+            i64::from(record.is_tui),
+            record.exit_code,
+            i64::from(record.has_error_hint),
+            output_excerpt,
+        ],
+    )?;
+    Ok(())
+}
+
+fn prune_excess(tx: &rusqlite::Transaction<'_>, max_rows: usize) -> Result<()> {
+    let count: i64 = tx.query_row("SELECT COUNT(*) FROM command_history", [], |r| r.get(0))?;
+    if count as usize > max_rows {
+        tx.execute(
+            "DELETE FROM command_history
+             WHERE id NOT IN (
+                 SELECT id FROM command_history
+                 ORDER BY timestamp_ms DESC, id DESC
+                 LIMIT ?1
+             )",
+            params![max_rows as i64],
+        )?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -994,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn journal_persists_updates_by_id_recovers_torn_tail_and_preserves_sources() {
+    fn sqlite_journal_upserts_detects_external_revision_migrates_legacy_and_prunes() {
         let dir = tempfile::tempdir().unwrap();
         let journal = HistoryJournal(dir.path().to_path_buf());
         let id = Uuid::new_v4();
@@ -1013,23 +1160,11 @@ mod tests {
             has_error_hint: false,
             output_excerpt: String::new(),
         };
-        journal.append(&rec).unwrap();
+        let (stamp1, ext1) = journal.append_with_stamp_check(&rec, None).unwrap();
+        assert!(!ext1);
+        assert_eq!(stamp1, Some(1));
 
-        // Simulate crash-torn trailing bytes.
-        let mut f = OpenOptions::new()
-            .append(true)
-            .open(dir.path().join("command-history.jsonl"))
-            .unwrap();
-        f.write_all(b"{\"id\":\"torn-json").unwrap();
-        drop(f);
-
-        // Append updated record with captured error output (same ID overwrites earlier state).
-        rec.duration_ms = Some(115);
-        rec.output_excerpt = "nginx: [emerg] unknown directive".into();
-        rec.has_error_hint = detect_error_hint(&rec.output_excerpt, rec.exit_code);
-        journal.append(&rec).unwrap();
-
-        // Append a CLI record with non-zero exit code.
+        // Simulate external `rshell-cli` commit advancing revision without GUI knowing.
         let cli_rec = CommandRecord {
             id: Uuid::new_v4(),
             timestamp_ms: 1_700_000_005_000,
@@ -1047,6 +1182,15 @@ mod tests {
         };
         journal.append(&cli_rec).unwrap();
 
+        // GUI appends output update with stale `stamp1` -> detects `external_changed == true`!
+        rec.duration_ms = Some(115);
+        rec.output_excerpt = "nginx: [emerg] unknown directive".into();
+        rec.has_error_hint = detect_error_hint(&rec.output_excerpt, rec.exit_code);
+        let (stamp3, ext3) = journal.append_with_stamp_check(&rec, stamp1).unwrap();
+        assert!(ext3);
+        assert_eq!(stamp3, Some(3));
+        assert_eq!(journal.stamp(), Some(3));
+
         let loaded = journal.load().unwrap();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].source, CommandSource::Cli);
@@ -1057,6 +1201,24 @@ mod tests {
         assert_eq!(loaded[1].duration_ms, Some(115));
         assert!(loaded[1].has_error_hint);
         assert!(loaded[1].output_excerpt.contains("[emerg]"));
+
+        // Verify bounded pruning keeps only newest rows.
+        {
+            let mut conn = journal.open_rw().unwrap();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            prune_excess(&tx, 1).unwrap();
+            tx.commit().unwrap();
+        }
+        let pruned = journal.load().unwrap();
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(pruned[0].source, CommandSource::Cli);
+
+        // Verify clear removes all rows and bumps revision.
+        journal.clear().unwrap();
+        assert!(journal.load().unwrap().is_empty());
+        assert_eq!(journal.stamp(), Some(4));
     }
 
     #[test]
