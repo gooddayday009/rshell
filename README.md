@@ -109,7 +109,7 @@ RShell 将本地 Shell、远程连接、文件传输和 AI 辅助操作集中在
 - [JumpServer 集成方案](docs/JumpServer集成方案.md) — 资产同步与认证说明
 - [Agent 组件说明](docs/AGENT_COMPONENT.md) — Agent 下载与使用说明
 - [本地测试指南](docs/LOCAL_TESTING.md) — 单元、回环及 GUI 验证步骤
-- [打包与发布](docs/RELEASING.md) — GitHub Actions 自动打包与发布流程
+- [打包与发布](docs/RELEASING.md) — 推送 `main` 后自动构建，新版本自动发布
 
 ## 支持项目
 
