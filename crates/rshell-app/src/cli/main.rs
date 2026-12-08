@@ -93,6 +93,15 @@ async fn run(options: Options) -> Result<u32> {
             "CLI 默认关闭。请在 RShell 设置 → 会话 中启用“启用命令行（CLI）”；未读取凭据、未连接服务器"
         );
     }
+    if options.host.is_some() {
+        bail!(
+            "CLI 不支持通过普通 IP、账号、密码直接连接 SSH；建议使用系统 ssh 命令：ssh -p <端口> <账号>@<IP>（密码由 ssh 提示输入）；文件传输请使用系统 sftp 或 scp。未读取凭据、未连接服务器"
+        );
+    }
+    if matches!(options.action, Action::JumpServerLogin) {
+        jumpserver::login_command(&config, path, &options).await?;
+        return Ok(0);
+    }
     if let Action::Search(ref query) = options.action {
         search_sessions(&config, query.as_deref(), &options).await?;
         return Ok(0);
@@ -317,7 +326,9 @@ async fn run(options: Options) -> Result<u32> {
                 stdout.flush().await?;
                 Ok(0)
             }
-            Action::Help | Action::Version | Action::Search(_) => unreachable!(),
+            Action::Help | Action::Version | Action::JumpServerLogin | Action::Search(_) => {
+                unreachable!()
+            }
         }
     }
     .await;

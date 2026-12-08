@@ -1666,12 +1666,35 @@ const ENGLISH: &[(&str, &str)] = &[
     ("当前主机", "Current Host"),
     ("仅当前会话主机", "Current Session Host Only"),
     ("回填草稿", "Insert Draft"),
+    ("复制到终端", "Copy to Terminal"),
     ("AI 排查", "Ask AI"),
     ("复制命令", "Copy Command"),
     ("复制输出", "Copy Output"),
     ("疑似报错", "Error Hint"),
     ("TUI 已静默", "TUI Silenced"),
     ("显示 / 隐藏本地命令历史", "Show / Hide Command History"),
+    ("跨主机排查", "Cross-Host History"),
+    ("独立窗口", "Pop Out"),
+    ("松手弹出为独立窗口", "Release to open in standalone window"),
+    ("松手弹出为浮窗", "Release to pop out as floating panel"),
+    (
+        "弹出为独立窗口（也可按住直接拖出）",
+        "Pop out as standalone window (or drag out)",
+    ),
+    (
+        "弹出为浮窗（也可按住直接拖出）",
+        "Pop out as floating panel (or drag out)",
+    ),
+    (
+        "弹出为独立窗口，可自由拖出主窗口并调节大小",
+        "Open in a standalone window that can be dragged outside and resized freely",
+    ),
+    ("收起详情，回到全宽列表", "Close details and return to full-width list"),
+    ("执行命令（已脱敏）", "Command (Redacted)"),
+    (
+        "关联输出快照 / 排查上下文（仅保存最后 1000 字）",
+        "Output Snapshot / Context (Last 1000 Characters Only)",
+    ),
 ];
 
 #[cfg(test)]

@@ -13,15 +13,25 @@ CLI 只主动连接目标服务器，不监听端口。此开关不能隔离同�
   rshell-cli sftp download [连接参数] -- <远端文件> <本地文件>
   rshell-cli sftp sync upload [连接参数] [--dry-run] [--delete] [--json] -- <本地目录> <远端目录>
   rshell-cli sftp sync download [连接参数] [--dry-run] [--delete] [--json] -- <远端目录> <本地目录>
+  rshell-cli jumpserver login [登录参数] [--password-stdin] [--mfa-stdin] [--remember-login]
   rshell-cli search [--json] [-- <会话名或IP关键词>]
 
-连接方式（二选一）：
+连接方式：
   --profile <名称|UUID|IP>       使用已保存 SSH 会话，未匹配本地会话时自动按 JumpServer 资产解析（按名称搜索时需用 IP 确认）
-  --host <主机> --user <用户名>  直接连接，可加 --port <1-65535>
+  普通 IP/账号/密码直接连接会被拒绝；请使用系统 ssh -p <端口> <账号>@<IP>。
   --jumpserver-ip <IP>           按名称搜索 JumpServer 资产时用于确认目标 IP
   --jumpserver-account <账号>    JumpServer 授权账号别名或用户名，需唯一匹配
-  --identity <私钥路径>          直接连接时使用私钥
   --password-stdin               从标准输入第一行读取 SSH 密码、私钥口令或 JumpServer 登录密码
+  --mfa-stdin                    JumpServer 要求 MFA 时，从 stdin 下一行读取验证码
+  --mfa-type <类型>              otp、sms、email、otp_radius、mfa_custom；多种方式时须指定
+登录参数（仅 jumpserver login，未提供时沿用已保存配置）：
+  --jumpserver-url <HTTPS地址>   Web/API 根地址
+  --jumpserver-ssh-host <主机>    KoKo SSH 入口
+  --jumpserver-ssh-port <端口>    默认 2222
+  --jumpserver-user <用户名>     JumpServer 登录用户名
+  --jumpserver-org <组织UUID>    多组织时由用户指定
+  --remember-login               成功后保存实例配置及受保护登录状态，供后续 CLI 使用
+通用参数：
   --config-dir <目录>            优先于 RSHELL_CONFIG_DIR 和默认用户配置
   --timeout <秒>                 整个操作的超时，默认 300，范围 1-86400
   --dry-run                      仅预览目录同步差异，不写入同步目录
@@ -41,6 +51,7 @@ JumpServer SFTP 路径以 KoKo 暴露的 / 为根；目录同步按服务端权�
 pub enum Action {
     Help,
     Version,
+    JumpServerLogin,
     Exec(String),
     List(String),
     Upload {
@@ -70,6 +81,14 @@ pub struct Options {
     pub port: Option<u16>,
     pub identity: Option<String>,
     pub password_stdin: bool,
+    pub mfa_stdin: bool,
+    pub mfa_type: Option<String>,
+    pub jumpserver_url: Option<String>,
+    pub jumpserver_ssh_host: Option<String>,
+    pub jumpserver_ssh_port: Option<u16>,
+    pub jumpserver_user: Option<String>,
+    pub jumpserver_org: Option<String>,
+    pub remember_login: bool,
     pub config_dir: Option<PathBuf>,
     pub timeout: u64,
     pub json: bool,
@@ -94,6 +113,14 @@ impl Options {
             port: None,
             identity: None,
             password_stdin: false,
+            mfa_stdin: false,
+            mfa_type: None,
+            jumpserver_url: None,
+            jumpserver_ssh_host: None,
+            jumpserver_ssh_port: None,
+            jumpserver_user: None,
+            jumpserver_org: None,
+            remember_login: false,
             config_dir: None,
             timeout: 300,
             json: false,
@@ -118,11 +145,12 @@ impl Options {
         } else if matches!(command.as_str(), "search" | "ls") {
             "search".into()
         } else if command == "jumpserver" {
-            let sub = text(args.next().context("jumpserver 需要 search 或 ls")?)?;
+            let sub = text(args.next().context("jumpserver 需要 login、search 或 ls")?)?;
             match sub.as_str() {
                 "search" | "ls" => "search".into(),
+                "login" => "login".into(),
                 "--help" | "-h" => return Ok(options),
-                _ => bail!("未知 jumpserver 操作，支持 search 或 ls"),
+                _ => bail!("未知 jumpserver 操作，支持 login、search 或 ls"),
             }
         } else if command == "exec" {
             command
@@ -131,7 +159,7 @@ impl Options {
         };
         if !matches!(
             operation.as_str(),
-            "exec" | "ls" | "upload" | "download" | "sync" | "search"
+            "exec" | "ls" | "upload" | "download" | "sync" | "search" | "login"
         ) {
             bail!("未知 SFTP 操作");
         }
@@ -163,6 +191,14 @@ impl Options {
                 options.password_stdin = true;
                 continue;
             }
+            if flag == "--mfa-stdin" {
+                options.mfa_stdin = true;
+                continue;
+            }
+            if flag == "--remember-login" {
+                options.remember_login = true;
+                continue;
+            }
             if flag == "--json" {
                 options.json = true;
                 continue;
@@ -182,6 +218,12 @@ impl Options {
             if !matches!(
                 flag.as_str(),
                 "--profile"
+                    | "--mfa-type"
+                    | "--jumpserver-url"
+                    | "--jumpserver-ssh-host"
+                    | "--jumpserver-ssh-port"
+                    | "--jumpserver-user"
+                    | "--jumpserver-org"
                     | "--jumpserver-asset"
                     | "--jumpserver-ip"
                     | "--jumpserver-account"
@@ -211,6 +253,26 @@ impl Options {
                 bail!("参数值不能为空");
             }
             match flag.as_str() {
+                "--mfa-type" => {
+                    if !matches!(
+                        value.as_str(),
+                        "otp" | "sms" | "email" | "otp_radius" | "mfa_custom"
+                    ) {
+                        bail!("不支持的验证码类型");
+                    }
+                    options.mfa_type = Some(value);
+                }
+                "--jumpserver-url" => options.jumpserver_url = Some(value),
+                "--jumpserver-ssh-host" => options.jumpserver_ssh_host = Some(value),
+                "--jumpserver-ssh-port" => {
+                    let port = value.parse::<u16>().context("KoKo 端口必须为 1-65535")?;
+                    if port == 0 {
+                        bail!("KoKo 端口必须为 1-65535");
+                    }
+                    options.jumpserver_ssh_port = Some(port);
+                }
+                "--jumpserver-user" => options.jumpserver_user = Some(value),
+                "--jumpserver-org" => options.jumpserver_org = Some(value),
                 "--profile" => options.profile = Some(value),
                 "--jumpserver-asset" => {
                     if value.chars().any(char::is_control) {
@@ -255,6 +317,28 @@ impl Options {
             || options.user.is_some()
             || options.port.is_some()
             || options.identity.is_some();
+        let login_settings = options.jumpserver_url.is_some()
+            || options.jumpserver_ssh_host.is_some()
+            || options.jumpserver_ssh_port.is_some()
+            || options.jumpserver_user.is_some()
+            || options.jumpserver_org.is_some()
+            || options.remember_login;
+        if operation == "login" {
+            if has_session_selector
+                || direct
+                || options.jumpserver_account.is_some()
+                || options.dry_run
+                || options.delete
+                || !positional.is_empty()
+            {
+                bail!("jumpserver login 仅接受登录参数，不接受资产或远端命令");
+            }
+            options.action = Action::JumpServerLogin;
+            return Ok(options);
+        }
+        if login_settings {
+            bail!("JumpServer 实例参数和 --remember-login 仅用于 jumpserver login");
+        }
         if operation == "search" {
             if options.profile.is_some()
                 || options.jumpserver_asset.is_some()
@@ -486,6 +570,52 @@ mod tests {
                 "--",
                 "local",
                 "/../target",
+            ],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn jumpserver_login_arguments_and_secret_boundaries() {
+        let options = parse(&[
+            "jumpserver",
+            "login",
+            "--jumpserver-url",
+            "https://jump.example.com",
+            "--jumpserver-ssh-host",
+            "koko.example.com",
+            "--jumpserver-user",
+            "alice",
+            "--jumpserver-ssh-port",
+            "2222",
+            "--password-stdin",
+            "--mfa-stdin",
+            "--mfa-type",
+            "otp",
+            "--remember-login",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(options.action, Action::JumpServerLogin));
+        assert!(options.password_stdin && options.mfa_stdin && options.remember_login);
+        assert_eq!(options.jumpserver_ssh_port, Some(2222));
+        for args in [
+            vec!["jumpserver", "login", "--password", "secret"],
+            vec!["jumpserver", "login", "--mfa-code", "123456"],
+            vec!["jumpserver", "login", "--jumpserver-ssh-port", "0"],
+            vec!["jumpserver", "login", "--mfa-type", "unknown"],
+            vec!["jumpserver", "login", "--profile", "p"],
+            vec!["jumpserver", "login", "--", "id"],
+            vec!["search", "--remember-login"],
+            vec![
+                "exec",
+                "--profile",
+                "p",
+                "--jumpserver-user",
+                "alice",
+                "--",
+                "id",
             ],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");

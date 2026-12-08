@@ -30,33 +30,46 @@ $LASTEXITCODE
 
 PowerShell 单引号包住命令可避免本机变量和表达式提前展开。CLI 不拼接多个命令参数，也不推断远端 Shell、权限或工具。远端输出原样写入 stdout/stderr；CLI 不执行输出中的本机操作。命令只通过 SSH `exec` 请求发送；不附加回车、不使用终端解析器、不触发 ZMODEM。远端 stdin 关闭，因此需要交互输入或 TTY 的程序不适用。
 
-## 直接连接与认证
+## 普通 SSH 直连与认证
 
-直接连接要求同时指定 `--host` 与 `--user`，端口默认为 22；可加 `--identity` 使用私钥。`--profile` 不能与 `--host/--user/--port/--identity` 混用，防止把一个会话的已保存凭据发送到另一目标。
-
-```powershell
-.\target\debug\rshell-cli.exe exec --host 192.0.2.10 --user operator --port 22 --identity 'D:\keys\test_ed25519' -- 'id'
-```
-
-192.0.2.10 为文档示例地址，请替换为有权限访问的目标。无口令私钥不需要额外输入。密码或加密私钥口令使用 `--password-stdin`，只读取标准输入的第一行，要求 UTF-8，最多 16384 字节，去除末尾 LF/CRLF、保留其他空格。不支持命令行明文密码参数，也不接受在会回显的控制台中直接输入。可由自己的凭据工具通过管道提供该行；不要将真实密码写进命令历史或脚本。
-
-PowerShell 7 的交互示例（既有凭据工具可替代此输入过程）：
+CLI 拒绝通过普通 IP、账号、密码直接连接 SSH（包括使用私钥的显式直连参数），在读取凭据及联网之前提示改用系统命令：
 
 ```powershell
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$secret = Read-Host 'SSH 密码或私钥口令' -MaskInput
-try {
-    $secret | .\target\debug\rshell-cli.exe exec --host 192.0.2.10 --user operator --password-stdin -- 'id'
-} finally {
-    Remove-Variable secret
-}
+ssh -p 22 operator@192.0.2.10
+sftp -P 22 operator@192.0.2.10
 ```
 
-上述 PowerShell 示例会在短暂的进程内存中使用明文变量。CLI 可复用 GUI 已保存的本机凭据。Windows 上新保存的凭据绑定当前用户和系统盘设备序列号。SSH 服务端发起需要用户操作的键盘交互挑战时，CLI 会提示在 RShell 窗口中连接并完成验证。SSH Agent 和 CLI 密码交互提示尚未实现。
+密码由系统 SSH 提示输入，不要写进命令参数。已有的 `--profile` 保存会话入口保留；未提供标准输入密码时可读取该会话已有的加密凭据。密码或私钥口令通过 `--password-stdin` 输入第一行（UTF-8，最多 16384 字节，去除 LF/CRLF，保留其他空格），不允许在会回显的控制台中直接输入。SSH 键盘交互认证仍需在 GUI 完成。
 
 ## 通过 JumpServer 连接资产
 
-在 RShell 的「选项 → JumpServer 堡垒机配置」保存 API、KoKo 及组织设置。在会话管理器查看资产详情中的 UUID。可在登录时选择「记住登录状态」，让 CLI 读取当前用户受保护的登录状态。
+可在 RShell 的「选项 → JumpServer 堡垒机配置」保存 API、KoKo 及组织设置，也可通过 CLI 登录入口提供信息。缺少必填信息时，CLI 会列出需要用户提供的参数：
+
+- Web/API HTTPS 根地址、KoKo SSH 主机、登录用户名；KoKo 端口默认 2222。
+- 登录密码；按服务端要求提供 MFA 方式和二次验证码。
+- 多组织时提供组织 UUID。目标资产及授权账号用于后续资产操作，与 JumpServer 登录用户名区分。
+
+```powershell
+rshell-cli jumpserver login --jumpserver-url https://jump.example.com --jumpserver-ssh-host koko.example.com --jumpserver-user alice --password-stdin --mfa-stdin --mfa-type otp --remember-login --json
+```
+
+以上命令需由调用程序向 stdin 提供认证输入。密码为第一行，服务端要求 MFA 时验证码为后续行；如果使用已保存密码，第一行就是验证码。密码和验证码不能作为命令行参数或写入脚本、日志。支持服务端提供的 otp、sms、email、otp_radius、mfa_custom；多种方式时必须由用户选择 `--mfa-type`，短信/邮件会先请求发送验证码。仅支持人脸/Passkey 的服务端需使用网页认证。
+
+PowerShell 7 手工 OTP 登录示例（沿用 GUI 已保存的实例配置）：
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+& {
+    Read-Host 'JumpServer 登录密码' -MaskInput
+    Read-Host '二次验证码' -MaskInput
+} | rshell-cli jumpserver login --password-stdin --mfa-stdin --mfa-type otp --remember-login
+```
+
+默认只验证本次登录，不写配置或凭据；显式 `--remember-login` 成功后保存实例设置和受保护的登录状态，后续 CLI 可复用，不保存本次输入的密码和验证码。变更实例地址、用户、组织或 KoKo 时，不会沿用旧身份的凭据。实例参数和保存开关仅用于 `jumpserver login`。CLI 启用开关仍须先在 GUI 打开。
+
+AI/自动化调用方应先向用户收集缺少的非敏感实例信息，再由受保护的用户输入渠道向子进程 stdin 传入密码。使用 `--json` 时，stdout 成功返回 `{"status":"logged_in","remembered":true}`，stderr 在等待密码/验证码时输出 `{"status":"input_required","field":"password|mfa_code","channel":"stdin"}`（验证码事件另含 mfa_type），同时包含人类可读提示。调用方需保持 stdin 打开，读到 MFA 提示后请求用户输入并继续同一进程，不将认证秘密作为模型上下文、命令参数或日志。关闭 stdin 缺少输入时失败；登录审批每 2 秒轮询一次，受 `--timeout` 总超时及 Ctrl+C 取消约束。认证失败不得猜测验证码或绕过认证。
+
+在会话管理器查看资产 UUID，登录后可执行：
 
 ```powershell
 rshell-cli exec --jumpserver-asset '00000000-0000-0000-0000-000000000030' --jumpserver-account 'deploy' -- 'id'
@@ -64,7 +77,7 @@ rshell-cli exec --jumpserver-asset '00000000-0000-0000-0000-000000000030' --jump
 
 资产 UUID 必须存在于当前组织的实时授权列表。一个可连接账号时自动选择，多个账号时按 GUI 的默认账号优先级匹配，或用 `--jumpserver-account` 指定唯一匹配的别名或用户名。CLI 重新检查账号权限，再请求一次性连接令牌。SSH 连接指向已配置的 KoKo，继续执行主机密钥首次信任及变更阻断。
 
-如需本次登录，可用上文的掩码输入示例把 JumpServer **登录密码**传给 `--password-stdin`。未找到已保存的登录状态且启用了「记住密码」时，CLI 也可读取该密码发起登录。已保存登录过期、服务端要求 MFA 或登录审批时，请先在 GUI 完成并选择「记住登录状态」。需要手动输入目标账号凭据、连接审批或二次认证的资产须按服务端提示处理。
+资产操作和搜索同样支持 `--password-stdin`、`--mfa-stdin` 及 `--mfa-type`。保存的登录状态过期后需重新认证；缺少密码或验证码会提示请求用户提供。需要手动输入目标账号凭据、资产连接审批或人脸验证时，仍须按服务端提示使用 GUI/网页流程。
 
 `exec` 要求 KoKo 允许无 PTY 的 SSH exec。真实环境可按 [JumpServer v4.10.2 社区版连接讨论](https://github.com/jumpserver/jumpserver/issues/15628) 对照服务端提示。
 
@@ -94,7 +107,7 @@ rshell-cli sftp sync download --jumpserver-asset $asset --jumpserver-account 'de
 
 配置目录优先级为 `--config-dir` > `RSHELL_CONFIG_DIR` > GUI 的默认用户配置目录。CLI 使用其中的 `config.json` 和现有凭据。首次遇到主机密钥时，验证公钥与指纹、取得 `instance.lock`、重新读取配置并保存信任，保存成功才继续认证；写锁不可用或落盘失败即停止。GUI 正在使用同一目录时，未知主机需先关闭 GUI 后重试；已记录且匹配的主机可以与 GUI 并行连接。密钥变化始终阻断，没有跳过校验参数。
 
-CLI 不创建/修改保存的会话，不更新时间或偏好；仅首次主机信任需要写配置。当配置中启用本地命令历史（默认开启，可在「设置 → 命令历史」关闭）时，`rshell-cli exec` 会在执行结束后自动记录脱敏后的命令、远端退出码、耗时及输出摘要，便于在 GUI「历史」独立窗口中跨主机统一排查。已保存的隧道与空闲发送字符串不在 CLI 中启用。
+CLI 不创建/修改保存的 SSH 会话，不更新时间或偏好；首次主机信任和显式 `jumpserver login --remember-login` 会写配置。当配置中启用本地命令历史（默认开启，可在「设置 → 命令历史」关闭）时，`rshell-cli exec` 会在执行结束后自动记录脱敏后的命令、远端退出码、耗时及输出摘要，输出摘要脱敏后仅保存最后 1000 个字符，统一在 GUI「历史」独立窗口中跨主机查看与排查。CLI 不提供历史命令的查询、搜索或导出入口；`search` 仅用于查找会话和 JumpServer 资产。已保存的隧道与空闲发送字符串不在 CLI 中启用。
 
 ## 默认关闭与安全边界
 
