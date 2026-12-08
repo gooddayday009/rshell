@@ -8,25 +8,25 @@ RShell is a native terminal and SSH client for Windows x64, built with Rust. It 
 
 ## Highlights
 
-### Post-quantum credential encryption and security
+### Security and credential protection
 
-- **ML-KEM-1024 post-quantum protection**: newly saved session passwords, key passphrases, model API keys and JumpServer credentials on Windows have their data keys protected with the **ML-KEM-1024** key-encapsulation mechanism, then encrypted to disk with **AES-256-GCM**.
-- **Hardware and user binding**: the decapsulation key is protected by Windows DPAPI together with the current user and the system-disk hardware identity (serial number / VPD / disk signature), so credential files cannot be decrypted offline after leaving the machine. After changing the system disk or Windows user, re-enter credentials or restore them from an encrypted backup.
-- **Encrypted session migration (`.rsh`)**: via "File → Import/Export → Export all RShell sessions (.rsh)…", set a master password of at least 16 characters; all session settings and saved SSH passwords are exported using **Argon2id + AES-256-GCM** for safe migration between devices. Private keys and passphrases, host trust, folder groups, JumpServer logins and model keys must be configured separately on the target device; `.xts` only exchanges Xshell configuration.
-- **Host keys and execution boundary**: the first SSH connection records the host key automatically, and a changed key is blocked. AI-suggested commands are shown only as editable drafts and must be confirmed each time before execution.
+- **Post-quantum credential encryption**: saved session passwords, managed keys and passphrases, model API keys and JumpServer credentials on Windows are stored with post-quantum encryption.
+- **Device and user binding**: saved credentials are bound to the current Windows user and system disk so credential files cannot be read offline on another machine. After changing the system disk or Windows user, re-enter credentials or restore them from an encrypted backup.
+- **Encrypted session migration (`.rsh`)**: via "File → Import/Export → Export all RShell sessions (.rsh)…", set a master password of at least 16 characters to export all session settings and saved SSH passwords securely across devices. Private keys and passphrases, host trust, folder groups, JumpServer logins and model keys must be configured separately on the target device; `.xts` only exchanges Xshell configuration.
+- **Host keys and execution boundary**: the first SSH connection records the host fingerprint automatically, and a changed key is blocked. AI-suggested commands are shown only as editable drafts and must be confirmed before execution.
 
 ### Local terminal and toolchain
 
-- **Built-in shell out of the box (default)**: the start page, new tabs and disconnect fallback run the **RShell built-in shell (rubash, `rshell-shell.exe`)**, which needs no Git for Windows and provides a local prompt with Bash-compatible syntax. Keep `rshell.exe`, `rshell-cli.exe` and `rshell-shell.exe` together in the install directory or portable package.
-- **Switchable local shells**: in "Settings → Session → Default shell", switch to local **Git Bash** (started with `--noprofile --norc -i` by default; requires Git for Windows) or **local PowerShell**, with custom program paths and auto-detection.
+- **Built-in shell out of the box (default)**: the start page, new tabs and disconnect fallback run the built-in shell without requiring Git for Windows, providing a local prompt and Bash-compatible syntax. Keep all three executables together in the install directory or portable package.
+- **Switchable local shells**: in "Settings → Session → Default shell", switch to local **Git Bash** (fast startup; requires Git for Windows) or **local PowerShell**, with auto-detection and custom paths.
 - **Seamless local fallback after disconnect**: after a remote session ends, the scrollback is kept by default; press Enter to switch the tab back to the default local shell, or click "Reconnect" to restore the remote connection.
-- **Command-line CLI (`rshell-cli.exe`)**: for local scripts and automation — remote SSH commands, SFTP transfer, content-based directory sync and JumpServer targets; `exec` runs are also logged to the local cross-host command history. Disabled by default; enable it explicitly in "Settings → Session". See the [CLI guide](docs/CLI.md).
-- **Local external MCP and audit**: in "Options → MCP settings", external AI clients can attach to bound terminals over stdio, with connection and session authorization, regex-capable command allow/deny lists, a configurable approval switch and local call records. See the [MCP guide](docs/MCP连接方案.md).
-- **Local cross-host command history and troubleshooting**: independent of remote shell `history`, locally records bounded, redacted commands and output excerpts across interactive terminals, `rshell-cli`, MCP and AI (`5 MiB × 3` rotating JSONL). Automatically silences alternate-screen editors/TUIs (`vim`, `less`, `htop`) and drops no-echo password inputs (`sudo`, `ssh`); supports `Ctrl+Shift+H` quick search, error-only filtering, cross-host incident timeline, safe draft insertion without auto-Enter, and one-click AI troubleshooting.
+- **Command-line CLI (`rshell-cli.exe`)**: for local scripts and automation — remote SSH commands, SFTP transfer, content-based directory sync and JumpServer targets. Disabled by default; enable it explicitly in "Settings → Session". See the [CLI guide](docs/CLI.md).
+- **Local external MCP and audit**: in "Options → MCP settings", external AI clients can attach to bound terminals, with connection and session authorization, command allow/deny lists, a configurable approval switch and local call records. See the [MCP guide](docs/MCP连接方案.md).
+- **Local cross-host command history and troubleshooting**: independent of remote server history, locally records executed commands and output excerpts across terminals, CLI, MCP and AI. Automatically ignores edits inside full-screen editors (`vim`, `less`, `htop`), skips password prompts and masks common credentials; press `Ctrl+Shift+H` to open a standalone window for cross-host search, error-only filtering, incident timeline, on-demand row details, safe draft insertion without auto-running, and one-click AI troubleshooting.
 
 ## Other features
 
-- **Modern top bar and free docking workspace**: the native Windows title bar is replaced by a borderless window with a 2-row in-app top bar (7 menu groups, shortcut sessions, window controls). Session manager, SFTP files, command history, AI chat and multiple terminals are dockable panels with arbitrary row/column splits, multi-level stacking, tab merging, divider resizing, automatic edge collapsing and floating windows; the layout is remembered. Layout presets (Three panels / Left-right / Right dock / Focus) are under "View → Panel layout".
+- **Modern top bar and free docking workspace**: combines menus, shortcut sessions and one-click layout presets (Three panels / Left-right / Right dock / Focus under "View → Panel layout"). Session manager, SFTP files, command history, AI chat and multiple terminals support flexible splits, tab merging, resizing, edge collapsing and floating windows, remembering the last layout.
 - **Interface language**: Simplified Chinese and English, configurable in "Settings → Appearance and terminal → Interface language" and applied immediately. Text without an English translation falls back to Simplified Chinese.
 - **Multi-protocol remote access**: SSH, Telnet, serial and JumpServer bastion asset sync and connection. SSH supports passwords, managed/file private keys, multi-round keyboard-interactive authentication (including second-factor codes), a 60-second default keep-alive (global or per session), and local/remote port forwarding and SOCKS5 tunnels. See [SSH tunnels](docs/TUNNELS.md).
 - **Sessions and terminal experience**: folder groups, session-tree drag sorting and quick search; the shortcut bar supports right-click info and a "Manage" window; light and dark themes, smooth scrolling and scrollback. In the terminal `Ctrl+V` is passed through to remote applications; paste with `Ctrl+Shift+V` or `Shift+Insert`. See [session tree](docs/SESSION_TREE.md) and [shortcuts](docs/SHORTCUTS.md).
@@ -66,7 +66,7 @@ See the [local testing guide](docs/LOCAL_TESTING.md) for more tests, smoke tests
 ## Documentation index
 
 - [Current status](docs/STATUS.md) — implemented, verified and pending items
-- [Architecture](docs/ARCHITECTURE.md) — `rshell-app` / `rshell-core` / `rshell-terminal` layering
+- [Architecture](docs/ARCHITECTURE.md) — module layout and project structure
 - [Shortcuts](docs/SHORTCUTS.md) — common shortcuts and customization
 - [Session tree sorting and moving](docs/SESSION_TREE.md) — grouping, drag and sorting rules
 - [SSH tunnels](docs/TUNNELS.md) — local/remote forwarding and SOCKS5

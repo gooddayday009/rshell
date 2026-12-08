@@ -418,12 +418,7 @@ mod win32_top_gap {
         fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
         fn ClientToScreen(hwnd: *mut c_void, point: *mut Point) -> i32;
         fn FillRect(hdc: *mut c_void, rect: *const Rect, hbr: *mut c_void) -> i32;
-        fn RedrawWindow(
-            hwnd: *mut c_void,
-            rect: *const Rect,
-            rgn: *mut c_void,
-            flags: u32,
-        ) -> i32;
+        fn RedrawWindow(hwnd: *mut c_void, rect: *const Rect, rgn: *mut c_void, flags: u32) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -443,11 +438,8 @@ mod win32_top_gap {
             paint_params: *const c_void,
             phdc: *mut *mut c_void,
         ) -> *mut c_void;
-        fn BufferedPaintSetAlpha(
-            h_buffered_paint: *mut c_void,
-            prc: *const Rect,
-            alpha: u8,
-        ) -> i32;
+        fn BufferedPaintSetAlpha(h_buffered_paint: *mut c_void, prc: *const Rect, alpha: u8)
+        -> i32;
         fn EndBufferedPaint(h_buffered_paint: *mut c_void, f_update_target: i32) -> i32;
     }
 

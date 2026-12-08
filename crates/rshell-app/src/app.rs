@@ -2328,6 +2328,10 @@ impl App {
                 self.dock.toggle_tool(crate::dock_layout::DockItem::Sftp);
             }
             18 => {
+                self.toggle_command_history_window();
+            }
+            19 => {
+                self.cmd_history.window_open = false;
                 self.dock
                     .toggle_tool(crate::dock_layout::DockItem::CommandHistory);
             }
@@ -5280,13 +5284,31 @@ impl App {
 
         // Render floating panels
         let floating_snapshot = self.dock.floating.clone();
+        let viewport_rect = ctx.content_rect();
+        let max_float_w = (viewport_rect.width() - 32.0).max(320.0);
+        let max_float_h = (viewport_rect.height() - 64.0).max(260.0);
         let mut float_redock = None;
         let mut float_close = None;
         for panel in floating_snapshot {
             let item = panel.item;
+            let target_size = egui::vec2(
+                panel.rect.width().clamp(320.0, max_float_w),
+                panel.rect.height().clamp(260.0, max_float_h),
+            );
+            let default_pos = egui::pos2(
+                panel.rect.min.x.clamp(
+                    viewport_rect.left() + 8.0,
+                    (viewport_rect.right() - target_size.x - 8.0).max(viewport_rect.left() + 8.0),
+                ),
+                panel.rect.min.y.clamp(
+                    viewport_rect.top() + 8.0,
+                    (viewport_rect.bottom() - target_size.y - 8.0).max(viewport_rect.top() + 8.0),
+                ),
+            );
             let area_resp = egui::Area::new(egui::Id::unique(("dock_float", item)))
                 .order(egui::Order::Middle)
-                .default_pos(panel.rect.min)
+                .constrain_to(viewport_rect)
+                .default_pos(default_pos)
                 .show(ctx, |ui| {
                     egui::Frame::NONE
                         .fill(surface.card_bg)
@@ -5299,83 +5321,114 @@ impl App {
                             color: Color32::from_black_alpha(90),
                         })
                         .show(ui, |ui| {
-                            ui.set_min_size(egui::vec2(300.0, 320.0));
-                            ui.set_max_size(panel.rect.size());
-                            egui::Frame::NONE
-                                .fill(surface.card_header_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 5))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let drag_handle = ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(item.title()).strong().size(12.5),
-                                                )
-                                                .frame(false)
-                                                .sense(egui::Sense::click_and_drag()),
-                                            )
-                                            .on_hover_text(tr("拖放回工作区以重新停靠"));
-                                        if drag_handle.drag_started() {
-                                            egui::DragAndDrop::set_payload(
-                                                ui.ctx(),
-                                                DockDragPayload {
-                                                    item,
-                                                    source_leaf: None,
-                                                },
-                                            );
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .small_button("×")
-                                                    .on_hover_text(tr("关闭浮窗"))
-                                                    .clicked()
-                                                {
-                                                    float_close = Some(item);
+                            ui.allocate_ui_with_layout(
+                                target_size,
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_min_size(target_size);
+                                    ui.set_max_size(target_size);
+                                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                    egui::Frame::NONE
+                                        .fill(surface.card_header_bg)
+                                        .inner_margin(egui::Margin::symmetric(8, 5))
+                                        .show(ui, |ui| {
+                                            ui.set_width((target_size.x - 16.0).max(120.0));
+                                            ui.horizontal(|ui| {
+                                                let drag_handle = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(item.title())
+                                                                .strong()
+                                                                .size(12.5),
+                                                        )
+                                                        .frame(false)
+                                                        .sense(egui::Sense::click_and_drag()),
+                                                    )
+                                                    .on_hover_text(tr("拖放回工作区以重新停靠"));
+                                                if drag_handle.drag_started() {
+                                                    egui::DragAndDrop::set_payload(
+                                                        ui.ctx(),
+                                                        DockDragPayload {
+                                                            item,
+                                                            source_leaf: None,
+                                                        },
+                                                    );
                                                 }
-                                                if ui
-                                                    .small_button(tr("停靠"))
-                                                    .on_hover_text(tr("停靠回主工作区"))
-                                                    .clicked()
-                                                {
-                                                    float_redock = Some(item);
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui
+                                                            .small_button("×")
+                                                            .on_hover_text(tr("关闭浮窗"))
+                                                            .clicked()
+                                                        {
+                                                            float_close = Some(item);
+                                                        }
+                                                        if ui
+                                                            .small_button(tr("停靠"))
+                                                            .on_hover_text(tr("停靠回主工作区"))
+                                                            .clicked()
+                                                        {
+                                                            float_redock = Some(item);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    ui.separator();
+                                    let body_rect = ui.available_rect_before_wrap().shrink(6.0);
+                                    if body_rect.width() > 20.0 && body_rect.height() > 20.0 {
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new()
+                                                .id_salt(("dock_float_body", item))
+                                                .max_rect(body_rect)
+                                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                                            |ui| {
+                                                ui.set_clip_rect(
+                                                    body_rect.intersect(ui.clip_rect()),
+                                                );
+                                                match item {
+                                                    DockItem::Sessions => {
+                                                        search_keys = self.draw_sessions_body(
+                                                            ui,
+                                                            focus_session_search,
+                                                            allow_terminal_input,
+                                                        );
+                                                    }
+                                                    DockItem::Sftp => self.draw_sftp_body(ui),
+                                                    DockItem::CommandHistory => {
+                                                        self.draw_command_history_body(ui)
+                                                    }
+                                                    DockItem::AiChat => {
+                                                        self.show_ai_chat = true;
+                                                        self.draw_ai_chat_body(ui);
+                                                        if !self.show_ai_chat {
+                                                            float_close = Some(DockItem::AiChat);
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
                                             },
                                         );
-                                    });
-                                });
-                            ui.separator();
-                            egui::Frame::NONE
-                                .inner_margin(6.0)
-                                .show(ui, |ui| match item {
-                                    DockItem::Sessions => {
-                                        search_keys = self.draw_sessions_body(
-                                            ui,
-                                            focus_session_search,
-                                            allow_terminal_input,
-                                        );
                                     }
-                                    DockItem::Sftp => self.draw_sftp_body(ui),
-                                    DockItem::CommandHistory => self.draw_command_history_body(ui),
-                                    DockItem::AiChat => {
-                                        self.show_ai_chat = true;
-                                        self.draw_ai_chat_body(ui);
-                                        if !self.show_ai_chat {
-                                            float_close = Some(DockItem::AiChat);
-                                        }
-                                    }
-                                    _ => {}
-                                });
+                                },
+                            );
                         });
                 });
             if let Some(fp) = self.dock.floating.iter_mut().find(|p| p.item == item) {
-                fp.rect = area_resp.response.rect;
+                // Only sync position from Area dragging; never feed rendered Frame size back into fp.rect.
+                fp.rect = egui::Rect::from_min_size(area_resp.response.rect.min, target_size);
             }
         }
         if let Some(item) = float_redock {
-            self.dock
-                .dock_item(item, DropTarget::RootEdge(DropSide::Right));
+            let side = match item {
+                DockItem::Sessions => DropSide::Left,
+                DockItem::Sftp | DockItem::CommandHistory => DropSide::Bottom,
+                _ => DropSide::Right,
+            };
+            self.dock.dock_item(item, DropTarget::RootEdge(side));
         }
         if let Some(item) = float_close {
             self.dock.remove_item(item);
@@ -5724,7 +5777,8 @@ impl App {
                                             (tr("显示 / 隐藏会话管理器"), 7),
                                             (tr("显示 / 隐藏 AI 对话"), 11),
                                             (tr("显示 / 隐藏 SFTP 文件"), 17),
-                                            (tr("显示 / 隐藏本地命令历史"), 18),
+                                            (tr("本地命令历史（独立窗口）"), 18),
+                                            (tr("停靠 / 隐藏本地命令历史面板"), 19),
                                             (tr("回到底部"), 6),
                                         ],
                                     ),
@@ -5976,6 +6030,8 @@ impl App {
                                 ] {
                                     let active = if item == DockItem::Sftp {
                                         self.tabs.iter().any(|t| t.transfer.open)
+                                    } else if item == DockItem::CommandHistory {
+                                        self.cmd_history.window_open || self.dock.is_visible(item)
                                     } else {
                                         self.dock.is_visible(item)
                                     };
@@ -6445,6 +6501,7 @@ impl eframe::App for App {
                     .poll_background(&ctx, self.runtime.handle(), tab.connection.as_ref());
             }
         }
+        self.draw_command_history_window(&ctx);
         if self.active >= self.tabs.len() {
             self.active = 0;
         }
