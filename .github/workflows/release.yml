@@ -50,6 +50,7 @@ jobs:
           $rawRef = gh api "repos/$env:GH_REPO/git/ref/tags/$releaseTag" 2>$null
           $refExit = $LASTEXITCODE
           $ErrorActionPreference = $prevEap
+          if ($refExit -ne 0) { $global:LASTEXITCODE = 0 }
           if ($refExit -eq 0 -and $rawRef) {
             $tagRef = $rawRef | ConvertFrom-Json
             $tagSha = $tagRef.object.sha
