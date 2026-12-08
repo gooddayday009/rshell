@@ -645,3 +645,39 @@ async fn process_directory_sync_dry_run_default_keep_and_explicit_delete() {
         b"payload"
     );
 }
+
+#[tokio::test]
+async fn cli_exec_records_command_history_with_exit_code_and_redaction() {
+    use rshell_core::cmd_history::{CommandSource, HistoryJournal};
+
+    let dir = support::tempdir();
+    let server = server::start().await;
+    save_profile(dir.path(), &server);
+
+    let output = cli(
+        dir.path(),
+        &[
+            "exec",
+            "--profile",
+            "CLI loopback",
+            "--password-stdin",
+            "--",
+            "curl -u admin:TopSecret99 http://127.0.0.1:8080; exit 7",
+        ],
+        Some(b"test-only-secret\n"),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(7));
+
+    let records = HistoryJournal(dir.path().to_path_buf()).load().unwrap();
+    assert_eq!(records.len(), 1);
+    let rec = &records[0];
+    assert_eq!(rec.source, CommandSource::Cli);
+    assert_eq!(rec.exit_code, Some(7));
+    assert!(rec.has_error_hint);
+    assert_eq!(rec.host_label, "CLI loopback");
+    assert!(!rec.command.contains("TopSecret99"));
+    assert!(rec.command.contains("[已遮盖]"));
+    assert!(rec.output_excerpt.contains("hello 你好"));
+    assert!(rec.output_excerpt.contains("remote error"));
+}

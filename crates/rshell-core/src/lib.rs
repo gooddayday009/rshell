@@ -1,6 +1,7 @@
 pub mod agent_component;
 pub mod ai;
 pub mod claude_agent;
+pub mod cmd_history;
 pub mod config;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod credentials;

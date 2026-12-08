@@ -40,6 +40,7 @@ Alt+B/F/D/T 也可依次按 Esc，再按对应的小写字母；Esc、数字、�
 | 按键 | 动作 |
 | --- | --- |
 | Ctrl+Shift+R（可配置） | 显示会话管理器并聚焦搜索；输入后用 ↓/↑ 选择结果，Enter 打开会话，Esc 返回终端 |
+| Ctrl+Shift+H（可配置） | 显示本地跨主机命令历史面板并聚焦搜索框（支持检索命令、报错输出、目录与主机） |
 | Ctrl+Tab / Ctrl+Shift+Tab | 当前分屏下一个 / 上一个标签 |
 | Ctrl+PageDown / Ctrl+PageUp | 下一个 / 上一个标签（可配置） |
 | Ctrl+Alt+→ / Ctrl+Alt+← | 下一个 / 上一个标签备用键（可配置） |

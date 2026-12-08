@@ -20,13 +20,17 @@ pub enum DockItem {
     Sessions,
     Sftp,
     AiChat,
+    CommandHistory,
     Terminal(Uuid),
     EmptyTerminal,
 }
 
 impl DockItem {
     pub fn is_tool(self) -> bool {
-        matches!(self, Self::Sessions | Self::Sftp | Self::AiChat)
+        matches!(
+            self,
+            Self::Sessions | Self::Sftp | Self::AiChat | Self::CommandHistory
+        )
     }
 
     pub fn is_terminal(self) -> bool {
@@ -38,6 +42,7 @@ impl DockItem {
             Self::Sessions => tr("会话管理器"),
             Self::Sftp => tr("SFTP 文件"),
             Self::AiChat => tr("AI 对话"),
+            Self::CommandHistory => tr("本地命令历史"),
             Self::Terminal(_) => tr("终端"),
             Self::EmptyTerminal => tr("终端"),
         }
@@ -48,6 +53,7 @@ impl DockItem {
             Self::Sessions => tr("会话"),
             Self::Sftp => "SFTP",
             Self::AiChat => "AI",
+            Self::CommandHistory => tr("历史"),
             Self::Terminal(_) | Self::EmptyTerminal => tr("终端"),
         }
     }
@@ -57,6 +63,7 @@ impl DockItem {
             Self::Sessions => DockSlotKind::Sessions,
             Self::Sftp => DockSlotKind::Sftp,
             Self::AiChat => DockSlotKind::AiChat,
+            Self::CommandHistory => DockSlotKind::CommandHistory,
             Self::Terminal(_) | Self::EmptyTerminal => DockSlotKind::TerminalSlot,
         }
     }
@@ -66,6 +73,7 @@ impl DockItem {
             DockSlotKind::Sessions => Self::Sessions,
             DockSlotKind::Sftp => Self::Sftp,
             DockSlotKind::AiChat => Self::AiChat,
+            DockSlotKind::CommandHistory => Self::CommandHistory,
             DockSlotKind::TerminalSlot => Self::EmptyTerminal,
         }
     }
@@ -856,6 +864,7 @@ impl DockWorkspace {
             DockItem::Sessions => DropSide::Left,
             DockItem::Sftp => DropSide::Bottom,
             DockItem::AiChat => DropSide::Right,
+            DockItem::CommandHistory => DropSide::Bottom,
             DockItem::Terminal(_) | DockItem::EmptyTerminal => DropSide::Right,
         };
         self.dock_item(item, DropTarget::RootEdge(side));

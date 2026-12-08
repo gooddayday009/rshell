@@ -941,9 +941,10 @@ impl App {
                     .iter_mut()
                     .find(|tab| tab.id == pending.tab_id && tab.connected)
                 {
-                    let mut bytes = pending.command.into_bytes();
-                    bytes.push(b'\r');
-                    tab.input(bytes);
+                    tab.submit_programmatic_command(
+                        &pending.command,
+                        rshell_core::cmd_history::CommandSource::Ai,
+                    );
                 }
             }
             Some(_) => {}

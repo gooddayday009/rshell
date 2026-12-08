@@ -569,9 +569,10 @@ impl App {
                 .iter_mut()
                 .find(|t| t.id == run.target && t.connected)
         {
-            let mut bytes = pending.command.as_bytes().to_vec();
-            bytes.push(b'\r');
-            tab.input(bytes);
+            tab.submit_programmatic_command(
+                &pending.command,
+                rshell_core::cmd_history::CommandSource::Ai,
+            );
             if !tab.connected {
                 self.stop_ai_request();
                 self.ai_error = "命令发送失败，Agent 已停止".into();

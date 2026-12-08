@@ -10,3 +10,5 @@ SFTP uses `folder.svg` and `file.svg`, based on the Lucide/Feather folder and fi
 Session tree additions (2026-11-06): `folder-open.svg`, `chevron-right.svg`, `chevron-down.svg`, and `grip-vertical.svg` retrieved from https://github.com/lucide-icons/lucide/tree/main/icons. Original geometry retained; only `currentColor` replaced with white for theme tinting. The existing Lucide ISC / Feather MIT notices apply.
 
 Terminal tab controls use Lucide `plus.svg`, `x.svg`, and the existing `chevron-right.svg` from https://github.com/lucide-icons/lucide/tree/main/icons. Plus and X retain the original paths with a white stroke for theme tinting. The existing Lucide ISC / Feather MIT license notices apply.
+
+Command history panel additions (2026-12-08): `history.svg` and `search.svg` retrieved from https://github.com/lucide-icons/lucide/tree/main/icons. Original 24×24 geometry and 2px strokes retained; only `currentColor` replaced with `#ffffff` for runtime theme tinting. The existing Lucide ISC / Feather MIT license notices apply.

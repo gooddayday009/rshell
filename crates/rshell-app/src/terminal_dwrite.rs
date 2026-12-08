@@ -240,12 +240,9 @@ impl Drop for DWriteEngine {
 
 impl DWriteEngine {
     pub fn new() -> Result<Self> {
-        let factory: IDWriteFactory5 =
-            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
-                .context("创建 DirectWrite 工厂失败")?;
-        let factory2: IDWriteFactory2 = factory
-            .cast()
-            .context("获取 IDWriteFactory2 接口失败")?;
+        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
+            .context("创建 DirectWrite 工厂失败")?;
+        let factory2: IDWriteFactory2 = factory.cast().context("获取 IDWriteFactory2 接口失败")?;
         let factory6 = factory.cast::<IDWriteFactory6>().ok();
 
         let memory_loader = unsafe { factory.CreateInMemoryFontFileLoader() }
@@ -321,7 +318,10 @@ impl DWriteEngine {
         let em_size_px = em_size_px.round().clamp(8.0, 96.0);
         let metrics = self.cell_metrics(font, em_size_px);
 
-        let mut chars = text.chars().filter(|c| !c.is_control()).take(MAX_CLUSTER_CODEPOINTS);
+        let mut chars = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_CLUSTER_CODEPOINTS);
         let Some(first) = chars.next() else {
             return RasterizedGlyph::empty();
         };
@@ -458,7 +458,11 @@ impl DWriteEngine {
         Some((face, scale))
     }
 
-    fn get_or_load_face(&mut self, font: TerminalFont, style: FontStyle) -> Result<IDWriteFontFace> {
+    fn get_or_load_face(
+        &mut self,
+        font: TerminalFont,
+        style: FontStyle,
+    ) -> Result<IDWriteFontFace> {
         let key = FaceKey { font, style };
         if let Some(face) = self.faces.get(&key) {
             return Ok(face.clone());
@@ -470,28 +474,28 @@ impl DWriteEngine {
 
     fn load_face(&self, font: TerminalFont, style: FontStyle) -> Result<IDWriteFontFace> {
         if font == TerminalFont::GeistMono {
-            return self.create_face_from_file(
-                &self.geist_font_file,
-                style,
-                true,
-                false,
-                false,
-            );
+            return self.create_face_from_file(&self.geist_font_file, style, true, false, false);
         }
 
         // Prefer dedicated Bold / Italic / BoldItalic font files when installed.
-        let (preferred_files, has_dedicated_bold, has_dedicated_italic) = match (style.bold, style.italic) {
-            (true, true) => (terminal_appearance::bold_italic_font_files(font), true, true),
-            (true, false) => (terminal_appearance::bold_font_files(font), true, false),
-            (false, true) => (terminal_appearance::italic_font_files(font), false, true),
-            (false, false) => (terminal_appearance::regular_font_files(font), false, false),
-        };
+        let (preferred_files, has_dedicated_bold, has_dedicated_italic) =
+            match (style.bold, style.italic) {
+                (true, true) => (
+                    terminal_appearance::bold_italic_font_files(font),
+                    true,
+                    true,
+                ),
+                (true, false) => (terminal_appearance::bold_font_files(font), true, false),
+                (false, true) => (terminal_appearance::italic_font_files(font), false, true),
+                (false, false) => (terminal_appearance::regular_font_files(font), false, false),
+            };
 
         if let Some(path) = find_first_font_path(preferred_files)
             && let Ok(file) = self.open_font_file(&path)
         {
-            let variable_bold =
-                style.bold && !has_dedicated_bold && terminal_appearance::supports_variable_bold(font);
+            let variable_bold = style.bold
+                && !has_dedicated_bold
+                && terminal_appearance::supports_variable_bold(font);
             if let Ok(face) = self.create_face_from_file(
                 &file,
                 style,
@@ -508,7 +512,8 @@ impl DWriteEngine {
             && let Ok(file) = self.open_font_file(&path)
         {
             let variable_bold = terminal_appearance::supports_variable_bold(font);
-            if let Ok(face) = self.create_face_from_file(&file, style, variable_bold, false, false) {
+            if let Ok(face) = self.create_face_from_file(&file, style, variable_bold, false, false)
+            {
                 return Ok(face);
             }
         }
@@ -535,7 +540,9 @@ impl DWriteEngine {
         has_dedicated_italic: bool,
     ) -> Result<IDWriteFontFace> {
         // Variable font bold via IDWriteFactory6 + wght=700 axis.
-        if style.bold && use_variable_weight && !has_dedicated_bold
+        if style.bold
+            && use_variable_weight
+            && !has_dedicated_bold
             && let Some(factory6) = &self.factory6
         {
             let sims = if style.italic && !has_dedicated_italic {
@@ -626,15 +633,17 @@ impl DWriteEngine {
 
         let width = (bounds.right - bounds.left).max(0) as u32;
         let height = (bounds.bottom - bounds.top).max(0) as u32;
-        if width == 0 || height == 0 || width > MAX_GLYPH_DIMENSION_PX || height > MAX_GLYPH_DIMENSION_PX {
+        if width == 0
+            || height == 0
+            || width > MAX_GLYPH_DIMENSION_PX
+            || height > MAX_GLYPH_DIMENSION_PX
+        {
             return Ok(RasterizedGlyph::empty());
         }
 
         let mut rgb = vec![0u8; (width as usize) * (height as usize) * 3];
-        unsafe {
-            analysis.CreateAlphaTexture(DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds, &mut rgb)
-        }
-        .context("CreateAlphaTexture 失败")?;
+        unsafe { analysis.CreateAlphaTexture(DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds, &mut rgb) }
+            .context("CreateAlphaTexture 失败")?;
 
         let rgba_coverage = pack_cleartype_rgb_to_rgba(&rgb, self.clear_type.bgr_subpixel);
 
@@ -741,7 +750,10 @@ fn compute_cell_metrics(face: &IDWriteFontFace, em_size_px: f32) -> CellMetrics 
     // DWrite underlinePosition is negative below the baseline.
     let underline_y_px = (baseline_px - font_metrics.underlinePosition as f32 * scale)
         .round()
-        .clamp(1.0, (cell_height_px as f32 - underline_thickness_px).max(1.0));
+        .clamp(
+            1.0,
+            (cell_height_px as f32 - underline_thickness_px).max(1.0),
+        );
 
     let strikeout_thickness_px = (font_metrics.strikethroughThickness as f32 * scale)
         .round()
@@ -749,7 +761,10 @@ fn compute_cell_metrics(face: &IDWriteFontFace, em_size_px: f32) -> CellMetrics 
     // DWrite strikethroughPosition is positive above the baseline.
     let strikeout_y_px = (baseline_px - font_metrics.strikethroughPosition as f32 * scale)
         .round()
-        .clamp(1.0, (cell_height_px as f32 - strikeout_thickness_px).max(1.0));
+        .clamp(
+            1.0,
+            (cell_height_px as f32 - strikeout_thickness_px).max(1.0),
+        );
 
     CellMetrics {
         em_size_px,

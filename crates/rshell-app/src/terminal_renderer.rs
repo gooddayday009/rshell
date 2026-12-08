@@ -188,8 +188,12 @@ impl GlyphAtlas {
             ..Default::default()
         });
 
-        let (texture, bind_group) =
-            create_atlas_texture_and_bind_group(device, &bind_group_layout, &sampler, INITIAL_ATLAS_SIZE);
+        let (texture, bind_group) = create_atlas_texture_and_bind_group(
+            device,
+            &bind_group_layout,
+            &sampler,
+            INITIAL_ATLAS_SIZE,
+        );
 
         Self {
             size: INITIAL_ATLAS_SIZE,
@@ -655,11 +659,7 @@ impl TerminalWgpuRenderer {
         }
     }
 
-    fn prepare_callback(
-        &mut self,
-        callback: &TerminalPaintCallback,
-        screen: &ScreenDescriptor,
-    ) {
+    fn prepare_callback(&mut self, callback: &TerminalPaintCallback, screen: &ScreenDescriptor) {
         self.begin_frame_if_needed(callback.pass_nr);
 
         let viewport_px = egui::epaint::ViewportInPixels::from_points(
@@ -839,7 +839,11 @@ impl TerminalWgpuRenderer {
                     });
                     if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
                         overlay_rects.push(RectInstance {
-                            pos_px: [cell_x, (y + callback.metrics.underline_thickness_px + 1.0).min(cell_y + cell_h_px - 1.0)],
+                            pos_px: [
+                                cell_x,
+                                (y + callback.metrics.underline_thickness_px + 1.0)
+                                    .min(cell_y + cell_h_px - 1.0),
+                            ],
                             size_px: [span_px, callback.metrics.underline_thickness_px],
                             color: color32_to_f32(fg),
                         });
@@ -1245,7 +1249,10 @@ mod tests {
                 cache: None,
             });
             // Validate dual-source LCD pipeline whenever DX12 adapter supports it.
-            assert!(supports_dual, "Windows DX12 adapter should support DUAL_SOURCE_BLENDING");
+            assert!(
+                supports_dual,
+                "Windows DX12 adapter should support DUAL_SOURCE_BLENDING"
+            );
             let dual_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("test_dual"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("terminal_lcd_dual.wgsl").into()),

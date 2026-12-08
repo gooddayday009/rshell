@@ -725,9 +725,10 @@ impl App {
                     .iter_mut()
                     .find(|tab| pending.binding.matches(tab))
                     .unwrap();
-                let mut bytes = pending.command.into_bytes();
-                bytes.push(b'\r');
-                tab.input(bytes);
+                tab.submit_programmatic_command(
+                    &pending.command,
+                    rshell_core::cmd_history::CommandSource::Mcp,
+                );
                 if tab.connected {
                     let id = pending.record.id;
                     self.mcp.last_submitted = Some((id, pending.binding));

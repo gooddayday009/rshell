@@ -5,12 +5,23 @@ use anyhow::{Context, Result, bail};
 use directories::ProjectDirs;
 use options::{Action, Options};
 use rshell_core::{
+    cmd_history::{
+        BoundedLineCollector, CommandRecord, CommandSource, HistoryJournal, detect_error_hint,
+        host_identity, now_timestamp_ms, redact_command, redact_output, should_ignore_command,
+    },
     config::{AuthMethod, Config, Profile, Protocol},
     headless::Session,
     transfer::{Outcome, Request},
 };
-use std::{io::IsTerminal, path::PathBuf, time::Duration};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use std::{
+    io::IsTerminal,
+    path::PathBuf,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context as TaskContext, Poll},
+    time::{Duration, Instant},
+};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroizing;
 
 fn main() {
@@ -72,9 +83,11 @@ async fn run(options: Options) -> Result<u32> {
             ProjectDirs::from("com", "RShell", "RShell").map(|dirs| dirs.config_dir().to_path_buf())
         })
         .context("找不到配置目录")?;
+    let history_dir = directory.clone();
     let path = directory.join("config.json");
     let load_path = path.clone();
     let config = tokio::task::spawn_blocking(move || Config::load(&load_path)).await??;
+    let history_settings = config.command_history.clone();
     if !config.cli_enabled {
         bail!(
             "CLI 默认关闭。请在 RShell 设置 → 会话 中启用“启用命令行（CLI）”；未读取凭据、未连接服务器"
@@ -84,50 +97,52 @@ async fn run(options: Options) -> Result<u32> {
         search_sessions(&config, query.as_deref(), &options).await?;
         return Ok(0);
     }
-    let (profile, secret, is_jumpserver) = if let Some(asset) = options.jumpserver_asset.as_deref()
-    {
-        let settings = config
-            .jumpserver
-            .context("请先在 RShell 中配置 JumpServer")?
-            .settings;
-        let (profile, secret) = jumpserver::resolve(settings, asset, &options).await?;
-        (profile, secret, true)
-    } else if let Some(selector) = options.profile.as_deref() {
-        let force_jumpserver =
-            options.jumpserver_ip.is_some() || options.jumpserver_account.is_some();
-        let local = if force_jumpserver {
-            None
-        } else {
-            options.find_local_profile(&config, selector)?
-        };
-        if let Some(profile) = local {
-            if profile.protocol != Protocol::Ssh {
-                bail!("CLI 仅支持 SSH 会话");
+    let (profile, secret, is_jumpserver, saved_profile_id) =
+        if let Some(asset) = options.jumpserver_asset.as_deref() {
+            let settings = config
+                .jumpserver
+                .context("请先在 RShell 中配置 JumpServer")?
+                .settings;
+            let (profile, secret) = jumpserver::resolve(settings, asset, &options).await?;
+            (profile, secret, true, None)
+        } else if let Some(selector) = options.profile.as_deref() {
+            let force_jumpserver =
+                options.jumpserver_ip.is_some() || options.jumpserver_account.is_some();
+            let local = if force_jumpserver {
+                None
+            } else {
+                options.find_local_profile(&config, selector)?
+            };
+            if let Some(profile) = local {
+                if profile.protocol != Protocol::Ssh {
+                    bail!("CLI 仅支持 SSH 会话");
+                }
+                profile.validate()?;
+                let pid = profile.id;
+                let secret = if options.password_stdin {
+                    stdin_secret().await?
+                } else {
+                    saved_secret(directory, profile.clone()).await?
+                };
+                (profile, secret, false, Some(pid))
+            } else if let Some(jumpserver_config) = config.jumpserver {
+                options.validate_jumpserver_sftp_path()?;
+                let (profile, secret) =
+                    jumpserver::resolve(jumpserver_config.settings, selector, &options).await?;
+                (profile, secret, true, None)
+            } else {
+                bail!("找不到已保存会话；--profile 使用完整名称、UUID 或 IP");
             }
-            profile.validate()?;
+        } else {
+            let profile = options.profile(&config)?;
             let secret = if options.password_stdin {
                 stdin_secret().await?
             } else {
                 saved_secret(directory, profile.clone()).await?
             };
-            (profile, secret, false)
-        } else if let Some(jumpserver_config) = config.jumpserver {
-            options.validate_jumpserver_sftp_path()?;
-            let (profile, secret) =
-                jumpserver::resolve(jumpserver_config.settings, selector, &options).await?;
-            (profile, secret, true)
-        } else {
-            bail!("找不到已保存会话；--profile 使用完整名称、UUID 或 IP");
-        }
-    } else {
-        let profile = options.profile(&config)?;
-        let secret = if options.password_stdin {
-            stdin_secret().await?
-        } else {
-            saved_secret(directory, profile.clone()).await?
+            (profile, secret, false, None)
         };
-        (profile, secret, false)
-    };
+    let history_profile = profile.clone();
     let connecting = Session::connect(profile, secret, path).await;
     let session = if is_jumpserver {
         connecting.context("KoKo SSH 连接或认证失败")?
@@ -138,15 +153,84 @@ async fn run(options: Options) -> Result<u32> {
     let result = async {
         match options.action {
             Action::Exec(command) => {
-                let result = session
-                    .exec(&command, &mut tokio::io::stdout(), &mut tokio::io::stderr())
+                let started_ms = now_timestamp_ms();
+                let started_inst = Instant::now();
+                let collector = Arc::new(Mutex::new(BoundedLineCollector::new()));
+                let mut stdout_tee = TeeWriter {
+                    inner: tokio::io::stdout(),
+                    collector: if history_settings.enabled && history_settings.capture_output {
+                        Some(collector.clone())
+                    } else {
+                        None
+                    },
+                };
+                let mut stderr_tee = TeeWriter {
+                    inner: tokio::io::stderr(),
+                    collector: if history_settings.enabled && history_settings.capture_output {
+                        Some(collector.clone())
+                    } else {
+                        None
+                    },
+                };
+                let raw_result = session
+                    .exec(&command, &mut stdout_tee, &mut stderr_tee)
                     .await;
-                if is_jumpserver {
-                    result
+                let final_result = if is_jumpserver {
+                    raw_result
                         .context("KoKo 无 PTY 的 SSH exec 未完成，请检查服务端支持、权限和远端输出")
                 } else {
-                    result
+                    raw_result
+                };
+                let compiled_ignore = history_settings.compile_ignore_rules().unwrap_or_default();
+                if history_settings.enabled
+                    && !should_ignore_command(&command, None, &compiled_ignore)
+                {
+                    let duration_ms = Some(started_inst.elapsed().as_millis() as u64);
+                    let mut excerpt = if history_settings.capture_output {
+                        collector.lock().unwrap().finish_excerpt()
+                    } else {
+                        String::new()
+                    };
+                    let (exit_code, has_error_hint) = match &final_result {
+                        Ok(code) => {
+                            let c = *code as i32;
+                            (Some(c), detect_error_hint(&excerpt, Some(c)))
+                        }
+                        Err(err) => {
+                            if history_settings.capture_output {
+                                let err_text = redact_output(&format!("{err:#}"));
+                                if !excerpt.is_empty() && !err_text.is_empty() {
+                                    excerpt = redact_output(&format!("{excerpt}\n{err_text}"));
+                                } else if !err_text.is_empty() {
+                                    excerpt = err_text;
+                                }
+                            }
+                            (None, true)
+                        }
+                    };
+                    let js_asset = is_jumpserver.then_some(history_profile.name.as_str());
+                    let (host_key, host_label) = host_identity(&history_profile, false, js_asset);
+                    let record = CommandRecord {
+                        id: uuid::Uuid::new_v4(),
+                        timestamp_ms: started_ms,
+                        duration_ms,
+                        host_key,
+                        host_label,
+                        profile_id: saved_profile_id,
+                        cwd_hint: None,
+                        command: redact_command(&command),
+                        source: CommandSource::Cli,
+                        is_tui: false,
+                        exit_code,
+                        has_error_hint,
+                        output_excerpt: excerpt,
+                    };
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = HistoryJournal(history_dir).append(&record);
+                    })
+                    .await;
                 }
+                final_result
             }
             Action::List(remote) => {
                 let Outcome::Listed { path, entries } = session.sftp(Request::List(remote)).await?
@@ -242,6 +326,40 @@ async fn run(options: Options) -> Result<u32> {
         result.context("KoKo SFTP 操作失败")
     } else {
         result
+    }
+}
+
+struct TeeWriter<W> {
+    inner: W,
+    collector: Option<Arc<Mutex<BoundedLineCollector>>>,
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for TeeWriter<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let poll = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = poll
+            && n > 0
+            && let Some(collector) = &self.collector
+            && let Ok(mut guard) = collector.lock()
+        {
+            guard.push_bytes(&buf[..n]);
+        }
+        poll
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 

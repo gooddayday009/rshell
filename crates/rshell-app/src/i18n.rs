@@ -1655,6 +1655,23 @@ const ENGLISH: &[(&str, &str)] = &[
         "已取消 MFA 验证，请重新登录",
         "MFA cancelled; please sign in again",
     ),
+    ("本地命令历史", "Command History"),
+    ("命令历史", "Command History"),
+    ("跨主机历史与排查", "Cross-Host Command History"),
+    ("仅看报错", "Errors Only"),
+    ("事故时间轴", "Timeline"),
+    ("全部来源", "All Sources"),
+    ("手动 / 粘贴", "Manual / Paste"),
+    ("全部主机", "All Hosts"),
+    ("当前主机", "Current Host"),
+    ("仅当前会话主机", "Current Session Host Only"),
+    ("回填草稿", "Insert Draft"),
+    ("AI 排查", "Ask AI"),
+    ("复制命令", "Copy Command"),
+    ("复制输出", "Copy Output"),
+    ("疑似报错", "Error Hint"),
+    ("TUI 已静默", "TUI Silenced"),
+    ("显示 / 隐藏本地命令历史", "Show / Hide Command History"),
 ];
 
 #[cfg(test)]

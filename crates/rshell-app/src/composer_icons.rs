@@ -15,6 +15,8 @@ pub enum Icon {
     Model,
     Help,
     Send,
+    History,
+    Search,
 }
 
 #[cfg(test)]
@@ -41,6 +43,8 @@ pub fn image(icon: Icon, color: egui::Color32) -> egui::Image<'static> {
         Icon::Model => egui::include_image!("../assets/lucide/cpu.svg"),
         Icon::Help => egui::include_image!("../assets/lucide/circle-question-mark.svg"),
         Icon::Send => egui::include_image!("../assets/lucide/arrow-up.svg"),
+        Icon::History => egui::include_image!("../assets/lucide/history.svg"),
+        Icon::Search => egui::include_image!("../assets/lucide/search.svg"),
     };
     egui::Image::new(source)
         .fit_to_exact_size(egui::vec2(14.0, 14.0))
