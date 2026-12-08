@@ -4193,7 +4193,7 @@ impl App {
         use crate::dock_layout::{
             DockDragPayload, DockItem, DockNode, DockWorkspace, DropSide, DropTarget,
             EDGE_STRIP_WIDTH, EdgeSide, SplitAxis, draw_collapse_hint, draw_drop_overlay,
-            draw_edge_strip,
+            draw_edge_strip, draw_popout_hint,
         };
 
         let mut search_keys = (false, false, false, false);
@@ -4347,6 +4347,7 @@ impl App {
         let mut pending_remove: Option<DockItem> = None;
         let mut pending_collapse: Option<(DockItem, EdgeSide)> = None;
         let mut pending_float: Option<(DockItem, egui::Rect)> = None;
+        let mut pending_popout_history: Option<Option<egui::Pos2>> = None;
         let mut pending_activate: Option<(Uuid, DockItem)> = None;
         type HeaderDropZone = (Uuid, egui::Rect, Vec<(DockItem, egui::Rect)>);
         let mut header_drop_zones: Vec<HeaderDropZone> = Vec::new();
@@ -4492,6 +4493,7 @@ impl App {
                             .id_salt(("dock_tabs", leaf_id))
                             .max_width(scroll_max_w)
                             .auto_shrink([!was_overflow, true])
+                            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
                             .scroll_bar_visibility(
                                 egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
                             )
@@ -5072,26 +5074,43 @@ impl App {
                         {
                             pending_remove = Some(active);
                         }
-                        if ui
+                        let popout_tip = if active == DockItem::CommandHistory {
+                            tr("弹出为独立窗口（也可按住直接拖出）")
+                        } else {
+                            tr("弹出为浮窗（也可按住直接拖出）")
+                        };
+                        let popout_resp = ui
                             .add_sized(
                                 [18.0, 20.0],
                                 egui::Button::image(
                                     image(Icon::GripVertical, ui.visuals().weak_text_color())
                                         .fit_to_exact_size(egui::vec2(12.0, 12.0)),
                                 )
-                                .frame(false),
+                                .frame(false)
+                                .sense(egui::Sense::click_and_drag()),
                             )
-                            .on_hover_text(tr("弹出为浮窗"))
-                            .clicked()
-                        {
-                            let float_rect = egui::Rect::from_center_size(
-                                tree_rect.center(),
-                                egui::vec2(
-                                    rect.width().clamp(300.0, 520.0),
-                                    rect.height().clamp(360.0, 560.0),
-                                ),
+                            .on_hover_text(popout_tip);
+                        if popout_resp.drag_started() {
+                            egui::DragAndDrop::set_payload(
+                                ui.ctx(),
+                                DockDragPayload {
+                                    item: active,
+                                    source_leaf: Some(*leaf_id),
+                                },
                             );
-                            pending_float = Some((active, float_rect));
+                        } else if popout_resp.clicked() {
+                            if active == DockItem::CommandHistory {
+                                pending_popout_history = Some(None);
+                            } else {
+                                let float_rect = egui::Rect::from_center_size(
+                                    tree_rect.center(),
+                                    egui::vec2(
+                                        rect.width().clamp(360.0, 760.0),
+                                        rect.height().clamp(340.0, 560.0),
+                                    ),
+                                );
+                                pending_float = Some((active, float_rect));
+                            }
                         }
                         let edge_side = if rect.center().x <= tree_rect.center().x {
                             EdgeSide::Left
@@ -5163,7 +5182,11 @@ impl App {
                                 self.draw_sftp_body(ui);
                             }
                             DockItem::CommandHistory => {
-                                self.draw_command_history_body(ui);
+                                if self.draw_command_history_body(ui)
+                                    == history_view::HistoryPanelAction::PopOutWindow
+                                {
+                                    pending_popout_history = Some(None);
+                                }
                             }
                             DockItem::AiChat => {
                                 self.show_ai_chat = true;
@@ -5281,6 +5304,9 @@ impl App {
         if let Some((item, rect)) = pending_float {
             self.dock.float_item(item, rect);
         }
+        if let Some(drop_pos) = pending_popout_history {
+            self.pop_out_command_history_window(ctx, drop_pos);
+        }
 
         // Render floating panels
         let floating_snapshot = self.dock.floating.clone();
@@ -5289,6 +5315,7 @@ impl App {
         let max_float_h = (viewport_rect.height() - 64.0).max(260.0);
         let mut float_redock = None;
         let mut float_close = None;
+        let mut float_popout_history = false;
         for panel in floating_snapshot {
             let item = panel.item;
             let target_size = egui::vec2(
@@ -5305,10 +5332,13 @@ impl App {
                     (viewport_rect.bottom() - target_size.y - 8.0).max(viewport_rect.top() + 8.0),
                 ),
             );
+            let mut move_delta = egui::Vec2::ZERO;
+            let mut resize_delta = egui::Vec2::ZERO;
             let area_resp = egui::Area::new(egui::Id::unique(("dock_float", item)))
                 .order(egui::Order::Middle)
+                .movable(false)
                 .constrain_to(viewport_rect)
-                .default_pos(default_pos)
+                .current_pos(default_pos)
                 .show(ctx, |ui| {
                     egui::Frame::NONE
                         .fill(surface.card_bg)
@@ -5321,14 +5351,14 @@ impl App {
                             color: Color32::from_black_alpha(90),
                         })
                         .show(ui, |ui| {
-                            ui.allocate_ui_with_layout(
+                            let inner_resp = ui.allocate_ui_with_layout(
                                 target_size,
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
                                     ui.set_min_size(target_size);
                                     ui.set_max_size(target_size);
                                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                                    egui::Frame::NONE
+                                    let hdr_resp = egui::Frame::NONE
                                         .fill(surface.card_header_bg)
                                         .inner_margin(egui::Margin::symmetric(8, 5))
                                         .show(ui, |ui| {
@@ -5354,31 +5384,71 @@ impl App {
                                                         },
                                                     );
                                                 }
+                                                let title_right = drag_handle.rect.right();
+                                                let mut right_ctrl_left = ui.max_rect().right();
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
-                                                        if ui
+                                                        let close_r = ui
                                                             .small_button("×")
-                                                            .on_hover_text(tr("关闭浮窗"))
-                                                            .clicked()
-                                                        {
+                                                            .on_hover_text(tr("关闭浮窗"));
+                                                        right_ctrl_left =
+                                                            right_ctrl_left.min(close_r.rect.left());
+                                                        if close_r.clicked() {
                                                             float_close = Some(item);
                                                         }
-                                                        if ui
+                                                        let dock_r = ui
                                                             .small_button(tr("停靠"))
-                                                            .on_hover_text(tr("停靠回主工作区"))
-                                                            .clicked()
-                                                        {
+                                                            .on_hover_text(tr("停靠回主工作区"));
+                                                        right_ctrl_left =
+                                                            right_ctrl_left.min(dock_r.rect.left());
+                                                        if dock_r.clicked() {
                                                             float_redock = Some(item);
+                                                        }
+                                                        if item == DockItem::CommandHistory {
+                                                            let pop_r = ui
+                                                                .small_button(tr("独立窗口"))
+                                                                .on_hover_text(tr(
+                                                                    "弹出为独立窗口，可自由拖出主窗口并调节大小",
+                                                                ));
+                                                            right_ctrl_left = right_ctrl_left
+                                                                .min(pop_r.rect.left());
+                                                            if pop_r.clicked() {
+                                                                float_popout_history = true;
+                                                            }
                                                         }
                                                     },
                                                 );
-                                            });
+                                                (title_right, right_ctrl_left)
+                                            })
+                                            .inner
                                         });
+                                    let (title_right, right_ctrl_left) = hdr_resp.inner;
+                                    let move_left = title_right + 6.0;
+                                    let move_right = right_ctrl_left - 6.0;
+                                    if move_right - move_left > 8.0 {
+                                        let move_rect = egui::Rect::from_min_max(
+                                            egui::pos2(move_left, hdr_resp.response.rect.top()),
+                                            egui::pos2(move_right, hdr_resp.response.rect.bottom()),
+                                        );
+                                        let move_resp = ui.interact(
+                                            move_rect,
+                                            egui::Id::unique(("dock_float_move", item)),
+                                            egui::Sense::drag(),
+                                        );
+                                        if move_resp.hovered() || move_resp.dragged() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                        }
+                                        if move_resp.dragged() {
+                                            move_delta += move_resp.drag_delta();
+                                        }
+                                    }
                                     ui.separator();
-                                    let body_rect = ui.available_rect_before_wrap().shrink(6.0);
+                                    let mut body_rect = ui.available_rect_before_wrap().shrink(6.0);
+                                    body_rect.max.x = (body_rect.max.x - 2.0).max(body_rect.min.x);
+                                    body_rect.max.y = (body_rect.max.y - 4.0).max(body_rect.min.y);
                                     if body_rect.width() > 20.0 && body_rect.height() > 20.0 {
                                         ui.scope_builder(
                                             egui::UiBuilder::new()
@@ -5399,7 +5469,11 @@ impl App {
                                                     }
                                                     DockItem::Sftp => self.draw_sftp_body(ui),
                                                     DockItem::CommandHistory => {
-                                                        self.draw_command_history_body(ui)
+                                                        if self.draw_command_history_body(ui)
+                                                            == history_view::HistoryPanelAction::PopOutWindow
+                                                        {
+                                                            float_popout_history = true;
+                                                        }
                                                     }
                                                     DockItem::AiChat => {
                                                         self.show_ai_chat = true;
@@ -5415,12 +5489,95 @@ impl App {
                                     }
                                 },
                             );
+
+                            // Interactive resize handles (right edge, bottom edge, bottom-right corner)
+                            let card_rect = inner_resp.response.rect;
+                            let grip = 14.0;
+                            let edge_thick = 7.0;
+                            let corner_rect = egui::Rect::from_min_max(
+                                egui::pos2(card_rect.right() - grip, card_rect.bottom() - grip),
+                                card_rect.max,
+                            );
+                            let right_edge = egui::Rect::from_min_max(
+                                egui::pos2(card_rect.right() - edge_thick, card_rect.top() + 34.0),
+                                egui::pos2(card_rect.right(), card_rect.bottom() - grip),
+                            );
+                            let bottom_edge = egui::Rect::from_min_max(
+                                egui::pos2(card_rect.left() + 8.0, card_rect.bottom() - edge_thick),
+                                egui::pos2(card_rect.right() - grip, card_rect.bottom()),
+                            );
+                            let corner_resp = ui.interact(
+                                corner_rect,
+                                egui::Id::unique(("dock_float_resize_se", item)),
+                                egui::Sense::drag(),
+                            );
+                            if corner_resp.hovered() || corner_resp.dragged() {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                            }
+                            if corner_resp.dragged() {
+                                resize_delta += corner_resp.drag_delta();
+                            }
+                            let right_resp = ui.interact(
+                                right_edge,
+                                egui::Id::unique(("dock_float_resize_e", item)),
+                                egui::Sense::drag(),
+                            );
+                            if right_resp.hovered() || right_resp.dragged() {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            }
+                            if right_resp.dragged() {
+                                resize_delta.x += right_resp.drag_delta().x;
+                            }
+                            let bottom_resp = ui.interact(
+                                bottom_edge,
+                                egui::Id::unique(("dock_float_resize_s", item)),
+                                egui::Sense::drag(),
+                            );
+                            if bottom_resp.hovered() || bottom_resp.dragged() {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                            }
+                            if bottom_resp.dragged() {
+                                resize_delta.y += bottom_resp.drag_delta().y;
+                            }
+                            let grip_col = if corner_resp.hovered() || corner_resp.dragged() {
+                                surface.accent
+                            } else {
+                                ui.visuals().weak_text_color().gamma_multiply(0.55)
+                            };
+                            let br = card_rect.max - egui::vec2(3.0, 3.0);
+                            ui.painter().line_segment(
+                                [br - egui::vec2(8.0, 0.0), br - egui::vec2(0.0, 8.0)],
+                                egui::Stroke::new(1.2, grip_col),
+                            );
+                            ui.painter().line_segment(
+                                [br - egui::vec2(4.0, 0.0), br - egui::vec2(0.0, 4.0)],
+                                egui::Stroke::new(1.2, grip_col),
+                            );
                         });
                 });
             if let Some(fp) = self.dock.floating.iter_mut().find(|p| p.item == item) {
-                // Only sync position from Area dragging; never feed rendered Frame size back into fp.rect.
-                fp.rect = egui::Rect::from_min_size(area_resp.response.rect.min, target_size);
+                let next_size = egui::vec2(
+                    (target_size.x + resize_delta.x).clamp(320.0, max_float_w),
+                    (target_size.y + resize_delta.y).clamp(260.0, max_float_h),
+                );
+                let next_pos = egui::pos2(
+                    (default_pos.x + move_delta.x).clamp(
+                        viewport_rect.left() + 8.0,
+                        (viewport_rect.right() - next_size.x - 8.0)
+                            .max(viewport_rect.left() + 8.0),
+                    ),
+                    (default_pos.y + move_delta.y).clamp(
+                        viewport_rect.top() + 8.0,
+                        (viewport_rect.bottom() - next_size.y - 8.0)
+                            .max(viewport_rect.top() + 8.0),
+                    ),
+                );
+                let _ = area_resp;
+                fp.rect = egui::Rect::from_min_size(next_pos, next_size);
             }
+        }
+        if float_popout_history {
+            self.pop_out_command_history_window(ctx, None);
         }
         if let Some(item) = float_redock {
             let side = match item {
@@ -5435,64 +5592,103 @@ impl App {
         }
 
         // Drag & drop hit-testing and release
-        if let Some(payload) = drag_payload
-            && let Some(pointer) = ctx.pointer_latest_pos()
-        {
-            // Priority 1: Dropping onto ANY leaf's header bar -> reorder within same leaf or merge into target leaf at exact position
-            if let Some((target_leaf, hdr_rect, tab_rects)) = header_drop_zones
-                .iter()
-                .find(|(_, hdr, _)| hdr.contains(pointer))
-            {
-                let insert_index = tab_rects
+        if let Some(payload) = drag_payload {
+            let released = ctx.input(|i| i.pointer.any_released());
+            if let Some(pointer) = ctx.pointer_latest_pos() {
+                // Priority 1: Dropping onto ANY leaf's header bar -> reorder within same leaf or merge into target leaf at exact position
+                if let Some((target_leaf, hdr_rect, tab_rects)) = header_drop_zones
                     .iter()
-                    .take_while(|(_, r)| r.center().x < pointer.x)
-                    .count();
-                let bar_x = if let Some((_, r)) = tab_rects.get(insert_index) {
-                    r.left() - 2.0
-                } else if let Some((_, r)) = tab_rects.last() {
-                    r.right() + 2.0
-                } else {
-                    hdr_rect.left() + 8.0
-                }
-                .clamp(
-                    hdr_rect.left() + 6.0,
-                    (hdr_rect.right() - 6.0).max(hdr_rect.left() + 6.0),
-                );
-                let painter = ctx.layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    egui::Id::unique("dock_tab_insert_indicator"),
-                ));
-                painter.rect_stroke(
-                    hdr_rect.shrink(1.0),
-                    6.0,
-                    egui::Stroke::new(1.5, surface.accent.gamma_multiply(0.8)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.line_segment(
-                    [
-                        egui::pos2(bar_x, hdr_rect.top() + 4.0),
-                        egui::pos2(bar_x, hdr_rect.bottom() - 4.0),
-                    ],
-                    egui::Stroke::new(2.5, surface.accent),
-                );
-                if ctx.input(|i| i.pointer.any_released()) {
-                    self.dock.reorder_or_insert_in_leaf_from(
-                        payload.item,
-                        payload.source_leaf,
-                        *target_leaf,
-                        insert_index,
+                    .find(|(_, hdr, _)| hdr.contains(pointer))
+                {
+                    let insert_index = tab_rects
+                        .iter()
+                        .take_while(|(_, r)| r.center().x < pointer.x)
+                        .count();
+                    let bar_x = if let Some((_, r)) = tab_rects.get(insert_index) {
+                        r.left() - 2.0
+                    } else if let Some((_, r)) = tab_rects.last() {
+                        r.right() + 2.0
+                    } else {
+                        hdr_rect.left() + 8.0
+                    }
+                    .clamp(
+                        hdr_rect.left() + 6.0,
+                        (hdr_rect.right() - 6.0).max(hdr_rect.left() + 6.0),
                     );
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("dock_tab_insert_indicator"),
+                    ));
+                    painter.rect_stroke(
+                        hdr_rect.shrink(1.0),
+                        6.0,
+                        egui::Stroke::new(1.5, surface.accent.gamma_multiply(0.8)),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.line_segment(
+                        [
+                            egui::pos2(bar_x, hdr_rect.top() + 4.0),
+                            egui::pos2(bar_x, hdr_rect.bottom() - 4.0),
+                        ],
+                        egui::Stroke::new(2.5, surface.accent),
+                    );
+                    if released {
+                        self.dock.reorder_or_insert_in_leaf_from(
+                            payload.item,
+                            payload.source_leaf,
+                            *target_leaf,
+                            insert_index,
+                        );
+                        egui::DragAndDrop::clear_payload(ctx);
+                    }
+                } else if let Some((target, preview_rect)) =
+                    DockWorkspace::hit_test_drop(tree_rect, &leaf_rects, pointer)
+                {
+                    draw_drop_overlay(ui, target, preview_rect, surface.accent);
+                    if released {
+                        self.dock
+                            .dock_item_from(payload.item, payload.source_leaf, target);
+                        egui::DragAndDrop::clear_payload(ctx);
+                    }
+                } else if payload.item.is_tool() {
+                    // Dragged outside the workspace tree (e.g., over top chrome or outside main window):
+                    // pop out CommandHistory as a true standalone OS window, or float other tool panels.
+                    draw_popout_hint(ui, viewport_rect, pointer, payload.item, surface.accent);
+                    if released {
+                        if payload.item == DockItem::CommandHistory {
+                            self.pop_out_command_history_window(ctx, Some(pointer));
+                        } else {
+                            let float_size = egui::vec2(
+                                460.0_f32.min(max_float_w),
+                                420.0_f32.min(max_float_h),
+                            );
+                            let float_pos = egui::pos2(
+                                (pointer.x - float_size.x * 0.5).clamp(
+                                    viewport_rect.left() + 8.0,
+                                    (viewport_rect.right() - float_size.x - 8.0)
+                                        .max(viewport_rect.left() + 8.0),
+                                ),
+                                pointer.y.clamp(
+                                    viewport_rect.top() + 8.0,
+                                    (viewport_rect.bottom() - float_size.y - 8.0)
+                                        .max(viewport_rect.top() + 8.0),
+                                ),
+                            );
+                            self.dock.float_item(
+                                payload.item,
+                                egui::Rect::from_min_size(float_pos, float_size),
+                            );
+                        }
+                        egui::DragAndDrop::clear_payload(ctx);
+                    }
+                } else if released {
                     egui::DragAndDrop::clear_payload(ctx);
                 }
-            } else if let Some((target, preview_rect)) =
-                DockWorkspace::hit_test_drop(tree_rect, &leaf_rects, pointer)
-            {
-                draw_drop_overlay(ui, target, preview_rect, surface.accent);
-                if ctx.input(|i| i.pointer.any_released()) {
-                    self.dock
-                        .dock_item_from(payload.item, payload.source_leaf, target);
-                    egui::DragAndDrop::clear_payload(ctx);
+            } else if released {
+                if payload.item == DockItem::CommandHistory {
+                    self.pop_out_command_history_window(ctx, None);
                 }
+                egui::DragAndDrop::clear_payload(ctx);
             }
         }
 

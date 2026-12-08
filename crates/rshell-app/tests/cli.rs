@@ -402,63 +402,41 @@ async fn process_help_errors_and_output_contract() {
 }
 
 #[tokio::test]
-async fn process_sftp_binary_roundtrip_and_json_with_direct_connection() {
+async fn direct_ip_credentials_are_rejected_before_input_or_network() {
     let server = server::start().await;
     let dir = support::tempdir();
     save_profile(dir.path(), &server);
-    let source = dir.path().join("输入 空格.bin");
-    let target = dir.path().join("输出 空格.bin");
-    let data: Vec<u8> = (0..131073).map(|i| (i % 256) as u8).collect();
-    std::fs::write(&source, &data).unwrap();
-    let port = server.profile.port.to_string();
-    let connection = [
-        "--host",
-        "127.0.0.1",
-        "--user",
-        "tester",
-        "--port",
-        port.as_str(),
-        "--password-stdin",
-    ];
-    let mut upload = vec!["sftp", "upload"];
-    upload.extend(connection);
-    upload.extend(["--", source.to_str().unwrap(), "/测试 file.bin"]);
-    let result = cli(dir.path(), &upload, Some(b"test-only-secret\n")).await;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let mut download = vec!["sftp", "download"];
-    download.extend(connection);
-    download.extend(["--", "/测试 file.bin", target.to_str().unwrap()]);
-    assert!(
-        cli(dir.path(), &download, Some(b"test-only-secret\n"))
-            .await
-            .status
-            .success()
-    );
-    assert_eq!(std::fs::read(&target).unwrap(), data);
+    let before = std::fs::read(dir.path().join("config.json")).unwrap();
+    for operation in [vec!["exec"], vec!["sftp", "ls"], vec!["sftp", "upload"]] {
+        let mut args = operation.clone();
+        let port = server.profile.port.to_string();
+        args.extend([
+            "--host",
+            "127.0.0.1",
+            "--user",
+            "tester",
+            "--port",
+            &port,
+            "--password-stdin",
+            "--",
+        ]);
+        if operation.last() == Some(&"upload") {
+            args.extend(["missing", "/target"]);
+        } else {
+            args.push(if operation[0] == "exec" { "id" } else { "/" });
+        }
+        // Empty stdin proves rejection precedes credential reads.
+        let output = cli(dir.path(), &args, None).await;
+        assert_eq!(output.status.code(), Some(255));
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("建议使用系统 ssh"), "{error}");
+        assert!(!error.contains("标准输入未提供"));
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(server.state.auth_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        cli(dir.path(), &download, Some(b"test-only-secret\n"))
-            .await
-            .status
-            .code(),
-        Some(255)
-    );
-    assert_eq!(std::fs::read(&target).unwrap(), data);
-    let mut list = vec!["sftp", "ls"];
-    list.extend(connection);
-    list.extend(["--json", "--", "/"]);
-    let output = cli(dir.path(), &list, Some(b"test-only-secret\n")).await;
-    assert!(output.status.success());
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        json["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|entry| entry["name"] == "测试 file.bin" && entry["size"] == 131073)
+        std::fs::read(dir.path().join("config.json")).unwrap(),
+        before
     );
 }
 
@@ -680,4 +658,264 @@ async fn cli_exec_records_command_history_with_exit_code_and_redaction() {
     assert!(rec.command.contains("[已遮盖]"));
     assert!(rec.output_excerpt.contains("hello 你好"));
     assert!(rec.output_excerpt.contains("remote error"));
+}
+
+#[tokio::test]
+async fn jumpserver_login_mfa_pipe_and_missing_user_input() {
+    jumpserver_login_scenarios(false).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires current-user JumpServer credential store"]
+async fn jumpserver_login_remembers_protected_state() {
+    jumpserver_login_scenarios(true).await;
+}
+
+async fn cli_delayed_mfa(dir: &Path, args: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rshell-cli"))
+        .args(args)
+        .env("RSHELL_CONFIG_DIR", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"synthetic-password\n").await.unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut prefix = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut line = String::new();
+            assert_ne!(errors.read_line(&mut line).await.unwrap(), 0);
+            prefix.extend_from_slice(line.as_bytes());
+            if line.contains("\"field\":\"mfa_code\"") {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // Supply the user's code only after observing the input-required event.
+    input.write_all(b"654321\n").await.unwrap();
+    drop(input);
+    tokio::time::timeout(Duration::from_secs(5), errors.read_to_end(&mut prefix))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut output = child.wait_with_output().await.unwrap();
+    output.stderr = prefix;
+    output
+}
+
+async fn jumpserver_login_scenarios(remember: bool) {
+    use rshell_core::jumpserver::{Saved, Settings};
+    use serde_json::json;
+    for (kind, enabled, supplied, bad_code) in [
+        ("otp", true, true, false),
+        ("sms", true, true, false),
+        ("email", true, true, false),
+        ("otp", false, false, false),
+        ("otp", true, false, false),
+        ("otp", true, true, true),
+    ] {
+        if remember && !(enabled && supplied && !bad_code) {
+            continue;
+        }
+        let api = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let dir = support::tempdir();
+        let path = dir.path().join("config.json");
+        Config {
+            cli_enabled: true,
+            jumpserver: Some(Saved {
+                settings: Settings {
+                    url: format!("http://{}", api.local_addr().unwrap()),
+                    allow_http: true,
+                    ssh_host: "127.0.0.1".into(),
+                    username: "alice".into(),
+                    ..Default::default()
+                },
+                snapshot: None,
+            }),
+            ..Default::default()
+        }
+        .save(&path)
+        .unwrap();
+        let original = std::fs::read(&path).unwrap();
+        #[cfg(windows)]
+        struct Cleanup(uuid::Uuid);
+        #[cfg(windows)]
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = rshell_core::jumpserver::credentials::delete(self.0);
+            }
+        }
+        #[cfg(windows)]
+        let _cleanup =
+            remember.then(|| Cleanup(Config::load(&path).unwrap().jumpserver.unwrap().settings.id));
+        let mock = tokio::spawn(async move {
+            let mut steps = vec![(
+                "/api/v1/authentication/auth/",
+                json!({"username":"alice","password":"synthetic-password"}),
+                json!({"error":"mfa_required","data":{"choices":[kind]}}),
+                200,
+            )];
+            if enabled && matches!(kind, "sms" | "email") {
+                steps.push((
+                    "/api/v1/authentication/mfa/send-code/",
+                    json!({"type":kind}),
+                    json!({}),
+                    200,
+                ));
+            }
+            if enabled && supplied {
+                steps.push((
+                    "/api/v1/authentication/mfa/challenge/",
+                    json!({"type":kind,"code":"654321"}),
+                    json!({}),
+                    if bad_code { 401 } else { 200 },
+                ));
+                if !bad_code {
+                    steps.push(("/api/v1/authentication/auth/", json!({}), json!({"token":"synthetic-token","date_expired":"2099/01/01 08:00:00 +0800"}), 200));
+                    steps.push(("/api/v1/users/profile/permissions/", serde_json::Value::Null, json!({"id":"alice-id","username":"alice","workbench_orgs":[{"id":"00000000-0000-0000-0000-000000000020","name":"Test"}]}), 200));
+                }
+            }
+            for (index, (path, expected, response, status)) in steps.into_iter().enumerate() {
+                let (socket, _) = tokio::time::timeout(Duration::from_secs(5), api.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert_eq!(
+                    line.trim_end(),
+                    format!(
+                        "{} {path} HTTP/1.1",
+                        if expected.is_null() { "GET" } else { "POST" }
+                    )
+                );
+                let mut headers = String::new();
+                loop {
+                    line.clear();
+                    socket.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line.to_lowercase());
+                }
+                if index > 0 {
+                    assert!(headers.contains("cookie: sessionid=synthetic-session"));
+                }
+                let length = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |n| n.parse().unwrap());
+                let mut body = vec![0; length];
+                socket.read_exact(&mut body).await.unwrap();
+                if !expected.is_null() {
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                        expected
+                    );
+                }
+                let response = response.to_string();
+                socket.write_all(format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nSet-Cookie: sessionid=synthetic-session; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let mut args = vec!["jumpserver", "login", "--password-stdin", "--json"];
+        if remember {
+            args.push("--remember-login");
+        }
+        if enabled {
+            args.extend(["--mfa-stdin", "--mfa-type", kind]);
+        }
+        let input: &[u8] = if supplied {
+            b"synthetic-password\r\n654321\r\n"
+        } else {
+            b"synthetic-password\n"
+        };
+        let output = if kind == "otp" && enabled && supplied && !bad_code && !remember {
+            cli_delayed_mfa(dir.path(), &args).await
+        } else {
+            cli(dir.path(), &args, Some(input)).await
+        };
+        mock.await.unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !error.contains("synthetic-password")
+                && !error.contains("654321")
+                && !error.contains("synthetic-token")
+        );
+        if enabled && supplied && !bad_code {
+            assert!(output.status.success(), "{error}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["status"],
+                "logged_in"
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(255));
+            assert!(
+                error.contains(if !enabled {
+                    "需要用户提供 JumpServer 二次验证码"
+                } else if !supplied {
+                    "缺少二次验证码"
+                } else {
+                    "验证码错误"
+                }),
+                "{error}"
+            );
+        }
+        if remember {
+            let saved = Config::load(&path).unwrap().jumpserver.unwrap();
+            assert!(saved.settings.remember && !saved.settings.remember_password);
+            assert!(!saved.settings.org_id.is_empty());
+            #[cfg(windows)]
+            assert!(
+                rshell_core::jumpserver::credentials::read(saved.settings.id)
+                    .unwrap()
+                    .is_some()
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains("synthetic-password")
+                    && !text.contains("654321")
+                    && !text.contains("synthetic-token")
+            );
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+    }
+}
+
+#[tokio::test]
+async fn jumpserver_login_requests_missing_settings_without_network() {
+    let dir = support::tempdir();
+    Config {
+        cli_enabled: true,
+        ..Default::default()
+    }
+    .save(&dir.path().join("config.json"))
+    .unwrap();
+    let output = cli(
+        dir.path(),
+        &["jumpserver", "login", "--password-stdin"],
+        None,
+    )
+    .await;
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(255));
+    for required in [
+        "需要用户提供",
+        "--jumpserver-url",
+        "--jumpserver-ssh-host",
+        "--jumpserver-user",
+        "二次验证码",
+    ] {
+        assert!(error.contains(required), "{error}");
+    }
 }

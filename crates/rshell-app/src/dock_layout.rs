@@ -1591,6 +1591,43 @@ pub fn draw_drop_overlay(ui: &egui::Ui, target: DropTarget, preview_rect: Rect, 
     );
 }
 
+pub fn draw_popout_hint(
+    ui: &egui::Ui,
+    viewport: Rect,
+    pointer: Pos2,
+    item: DockItem,
+    accent: Color32,
+) {
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("dock_popout_hint"),
+    ));
+    let label = if item == DockItem::CommandHistory {
+        tr("松手弹出为独立窗口")
+    } else {
+        tr("松手弹出为浮窗")
+    };
+    let font = egui::FontId::proportional(12.5);
+    let galley = painter.layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    let pill_size = galley.size() + Vec2::new(22.0, 12.0);
+    let safe = viewport.shrink(10.0);
+    let half = pill_size * 0.5;
+    let center = Pos2::new(
+        pointer
+            .x
+            .clamp(safe.left() + half.x, (safe.right() - half.x).max(safe.left() + half.x)),
+        (pointer.y + 22.0)
+            .clamp(safe.top() + half.y, (safe.bottom() - half.y).max(safe.top() + half.y)),
+    );
+    let pill_rect = Rect::from_center_size(center, pill_size);
+    painter.rect_filled(pill_rect, CornerRadius::same(12), accent);
+    painter.galley(
+        pill_rect.center() - galley.size() * 0.5,
+        galley,
+        Color32::WHITE,
+    );
+}
+
 pub fn draw_collapse_hint(
     ui: &egui::Ui,
     bounds: Rect,

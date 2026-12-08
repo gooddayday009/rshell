@@ -216,7 +216,7 @@ FunctionEnd
   ${EndIf}
 
   ${If} $R3 == "1"
-    MessageBox MB_YESNO|MB_ICONEXCLAMATION "检测到 RShell 正在运行。$\r$\n$\r$\n点击“是”自动关闭正在运行的 RShell 并继续${ACTION_LABEL}，点击“否”取消${ACTION_LABEL}。" /SD IDYES IDYES +2
+    MessageBox MB_YESNO|MB_ICONSTOP "检测到 RShell 正在运行。$\r$\n$\r$\n点击“是”自动关闭正在运行的 RShell 并继续${ACTION_LABEL}，点击“否”取消${ACTION_LABEL}。" /SD IDYES IDYES +2
     Abort
 
     DetailPrint "正在关闭运行中的 RShell..."

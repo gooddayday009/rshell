@@ -9,9 +9,8 @@ use rshell_core::{
     cmd_history::{
         CommandHistorySettings, CommandRecord, CommandSource, CompiledIgnoreRules, HistoryJournal,
         JournalStamp, OUTPUT_HEAD_LINES, OUTPUT_TAIL_LINES, detect_error_hint, display_duration_ms,
-        display_relative_age, display_timestamp_ms, extract_command_from_line,
-        format_terminal_output_excerpt, host_identity, is_secret_prompt, now_timestamp_ms,
-        redact_command, should_ignore_command,
+        display_timestamp_ms, extract_command_from_line, format_terminal_output_excerpt,
+        host_identity, is_secret_prompt, now_timestamp_ms, redact_command, should_ignore_command,
     },
     store::Action,
 };
@@ -140,6 +139,13 @@ impl TabCaptureTracker {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HistoryPanelAction {
+    None,
+    DockToMain,
+    PopOutWindow,
+}
+
 pub struct State {
     dir: PathBuf,
     disk: mpsc::SyncSender<DiskTask>,
@@ -157,6 +163,8 @@ pub struct State {
     pub selected_id: Option<Uuid>,
     pub focus_search: bool,
     pub window_open: bool,
+    pub window_initial_pos: Option<egui::Pos2>,
+    pub detail_split_ratio: f32,
     pub confirm_clear: bool,
     pub patterns_draft: Option<String>,
     pub patterns_error: String,
@@ -200,6 +208,8 @@ impl State {
             selected_id: None,
             focus_search: false,
             window_open: false,
+            window_initial_pos: None,
+            detail_split_ratio: 0.58,
             confirm_clear: false,
             patterns_draft: None,
             patterns_error: String::new(),
@@ -881,6 +891,24 @@ impl App {
         }
     }
 
+    pub(super) fn pop_out_command_history_window(
+        &mut self,
+        ctx: &egui::Context,
+        drop_pointer: Option<egui::Pos2>,
+    ) {
+        self.dock.remove_item(DockItem::CommandHistory);
+        if let Some(pointer) = drop_pointer
+            && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
+        {
+            let pos = egui::pos2(
+                (outer.min.x + pointer.x - 180.0).max(0.0),
+                (outer.min.y + pointer.y - 24.0).max(0.0),
+            );
+            self.cmd_history.window_initial_pos = Some(pos);
+        }
+        self.cmd_history.window_open = true;
+    }
+
     pub(super) fn draw_command_history_window(&mut self, ctx: &egui::Context) {
         if !self.cmd_history.window_open || self.dock.is_visible(DockItem::CommandHistory) {
             return;
@@ -888,21 +916,26 @@ impl App {
         let mut open = self.cmd_history.window_open;
         let mut dock_to_main = false;
         let title = tr("RShell · 本地跨主机命令历史").to_string();
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([980.0, 620.0])
+            .with_min_inner_size([480.0, 340.0])
+            .with_resizable(true);
+        if let Some(pos) = self.cmd_history.window_initial_pos.take() {
+            builder = builder.with_position(pos);
+        }
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("rshell-command-history-window"),
-            egui::ViewportBuilder::default()
-                .with_title(title)
-                .with_inner_size([960.0, 600.0])
-                .with_min_inner_size([520.0, 380.0])
-                .with_resizable(true),
+            builder,
             |ui, class| {
                 if ui.input(|i| i.viewport().close_requested()) {
                     open = false;
                 }
                 ui.ctx().request_repaint_after(Duration::from_millis(120));
                 let mut render_content = |ui: &mut egui::Ui| {
-                    let dock_clicked = self.draw_command_history_body_inner(ui, true);
-                    if dock_clicked {
+                    if self.draw_command_history_body_inner(ui, true)
+                        == HistoryPanelAction::DockToMain
+                    {
                         dock_to_main = true;
                     }
                 };
@@ -934,12 +967,12 @@ impl App {
                 .as_ref()
                 .is_some_and(super::agent_view::Run::blocks_input)
         {
-            self.message = tr("当前有待确认的 AI 命令操作，请先处理后再回填草稿").into();
+            self.message = tr("当前有待确认的 AI 命令操作，请先处理后再复制到终端").into();
             return;
         }
         #[cfg(windows)]
         if self.mcp.blocks_input() {
-            self.message = tr("当前有待处理的 MCP 命令请求，请先处理后再回填草稿").into();
+            self.message = tr("当前有待处理的 MCP 命令请求，请先处理后再复制到终端").into();
             return;
         }
         let Some(tab) = self.tabs.get_mut(self.active) else {
@@ -947,7 +980,7 @@ impl App {
             return;
         };
         if !tab.connected || tab.profile.tunnel_only {
-            self.message = tr("当前活动终端未连接，无法回填命令草稿").into();
+            self.message = tr("当前活动终端未连接，无法复制命令到终端").into();
             return;
         }
         let is_alt = tab
@@ -957,7 +990,7 @@ impl App {
             .unwrap_or(tab.capture.last_known_alt_screen);
         if is_alt {
             self.message =
-                tr("当前终端处于全屏程序（如 vim / tmux）中，已取消直接回填，请先退出或使用复制")
+                tr("当前终端处于全屏程序（如 vim / tmux）中，已取消复制到终端，请先退出或使用复制")
                     .into();
             return;
         }
@@ -1023,14 +1056,19 @@ impl App {
         self.add_terminal_selection_to_ai(tab_id, &prompt);
     }
 
-    pub(super) fn draw_command_history_body(&mut self, ui: &mut egui::Ui) {
-        let _ = self.draw_command_history_body_inner(ui, false);
+    pub(super) fn draw_command_history_body(&mut self, ui: &mut egui::Ui) -> HistoryPanelAction {
+        self.draw_command_history_body_inner(ui, false)
     }
 
-    fn draw_command_history_body_inner(&mut self, ui: &mut egui::Ui, in_window: bool) -> bool {
-        let mut request_dock = false;
+    fn draw_command_history_body_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        in_window: bool,
+    ) -> HistoryPanelAction {
+        let mut panel_action = HistoryPanelAction::None;
         let en = is_en();
-        let now_ms = now_timestamp_ms();
+        let dark = ui.visuals().dark_mode;
+        let surface = crate::ui_appearance::modern_surface(&self.config, dark);
         let active_host_info = self
             .tabs
             .get(self.active)
@@ -1096,125 +1134,312 @@ impl App {
             self.cmd_history.selected_id = None;
         }
 
-        // Top toolbar row
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        let subtle_border = egui::Stroke::new(1.0, surface.border.color.gamma_multiply(0.45));
+        let err_red = if dark {
+            Color32::from_rgb(242, 108, 108)
+        } else {
+            Color32::from_rgb(198, 52, 52)
+        };
+        let err_pill_bg = if dark {
+            Color32::from_rgba_unmultiplied(220, 72, 72, 42)
+        } else {
+            Color32::from_rgba_unmultiplied(210, 56, 56, 26)
+        };
+        let text_col = ui.visuals().text_color();
+        let toolbar_btn = |label: &str, active: bool, active_fg: Color32, active_bg: Color32| {
+            let fg = if active { active_fg } else { text_col };
+            let bg = if active { active_bg } else { surface.pill_bg };
+            let stroke = if active {
+                egui::Stroke::new(1.0, active_fg.gamma_multiply(0.55))
+            } else {
+                subtle_border
+            };
+            egui::Button::new(RichText::new(label).size(12.0).color(fg))
+                .fill(bg)
+                .stroke(stroke)
+                .corner_radius(5.0)
+                .min_size(egui::vec2(0.0, 24.0))
+        };
+
+        // Top toolbar row: unified height (24px) & consistent pill styling
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let header_avail = ui.available_width();
+        let draw_title_left = |ui: &mut egui::Ui| {
             ui.add(composer_icons::image(
                 Icon::History,
                 ui.visuals().strong_text_color(),
             ));
-            ui.strong(tr("跨主机历史与排查"));
-            let count_text = if en {
-                format!("{}/{}", filtered_indices.len(), self.cmd_history.records.len())
+            let title_text = if in_window {
+                tr("跨主机历史与排查")
             } else {
-                format!("{}/{} 条", filtered_indices.len(), self.cmd_history.records.len())
+                tr("跨主机排查")
             };
-            ui.weak(count_text);
-
+            ui.label(RichText::new(title_text).size(13.0).strong());
+            let count_text = if en {
+                format!(
+                    "{}/{}",
+                    filtered_indices.len(),
+                    self.cmd_history.records.len()
+                )
+            } else {
+                format!(
+                    "{}/{} 条",
+                    filtered_indices.len(),
+                    self.cmd_history.records.len()
+                )
+            };
+            draw_pill(
+                ui,
+                &count_text,
+                surface.pill_bg,
+                ui.visuals().weak_text_color(),
+            );
             let help_resp = ui.add(
                 composer_icons::image(Icon::Help, ui.visuals().weak_text_color())
+                    .fit_to_exact_size(egui::vec2(13.0, 13.0))
                     .sense(egui::Sense::hover()),
             );
             help_resp.on_hover_text(tr(
                 "仅在本地有界保存终端、CLI、MCP 与 AI 执行过的命令及脱敏输出快照（不依赖远端 history）。默认自动静默 vim / less / htop 等备用屏幕内部编辑，并自动丢弃无回显口令输入。",
             ));
-
             if !self.config.command_history.enabled {
-                ui.colored_label(Color32::from_rgb(220, 140, 40), tr("记录已暂停"));
+                draw_pill(
+                    ui,
+                    tr("记录已暂停"),
+                    Color32::from_rgba_unmultiplied(220, 150, 40, 34),
+                    Color32::from_rgb(225, 160, 50),
+                );
             }
+        };
 
-            ui.separator();
-            let err_btn = egui::Button::selectable(
-                self.cmd_history.errors_only,
-                RichText::new(tr("仅看报错")).size(12.0).color(
-                    if self.cmd_history.errors_only {
-                        Color32::from_rgb(235, 85, 85)
-                    } else {
-                        ui.visuals().text_color()
-                    },
-                ),
-            );
-            if ui
-                .add(err_btn)
-                .on_hover_text(tr("仅筛选非零退出码或输出命中报错特征的历史命令"))
-                .clicked()
-            {
-                self.cmd_history.errors_only = !self.cmd_history.errors_only;
-            }
-
-            if ui
-                .add(egui::Button::selectable(
-                    self.cmd_history.timeline_mode,
-                    RichText::new(tr("事故时间轴")).size(12.0),
-                ))
-                .on_hover_text(tr("按统一本机时钟混排多台主机的操作与报错输出，复盘跨主机故障因果链"))
-                .clicked()
-            {
-                self.cmd_history.timeline_mode = !self.cmd_history.timeline_mode;
-            }
-
-            if ui
-                .small_button(tr("设置"))
-                .on_hover_text(tr("打开命令历史过滤规则与存储管理"))
-                .clicked()
-            {
-                self.settings = true;
-                self.settings_page = super::settings_view::SettingsPage::History;
-            }
-            if in_window
-                && ui
-                    .small_button(tr("停靠"))
-                    .on_hover_text(tr("停靠到主窗口工作区"))
-                    .clicked()
-            {
-                request_dock = true;
-            }
-        });
-
-        // Search & Cross-host / Source filters row
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let search_id = egui::Id::unique("cmd_history_search");
-            let avail = ui.available_width();
-            let search_w = (avail - 230.0).clamp(130.0, 340.0);
-            ui.add(composer_icons::image(
-                Icon::Search,
-                ui.visuals().weak_text_color(),
-            ));
-            let search_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.cmd_history.query)
-                    .id(search_id)
-                    .desired_width(search_w)
-                    .hint_text(tr("搜命令、报错词、目录或主机…")),
-            );
-            if std::mem::take(&mut self.cmd_history.focus_search) {
-                search_resp.request_focus();
-            }
-            if !self.cmd_history.query.is_empty()
-                && ui
-                    .add(
-                        egui::Button::image(composer_icons::image(
-                            Icon::X,
-                            ui.visuals().weak_text_color(),
+        if header_avail >= 520.0 {
+            ui.horizontal(|ui| {
+                ui.set_height(26.0);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                draw_title_left(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if in_window {
+                        if ui
+                            .add(toolbar_btn(
+                                tr("停靠"),
+                                false,
+                                surface.accent,
+                                surface.pill_active_bg,
+                            ))
+                            .on_hover_text(tr("停靠到主窗口工作区"))
+                            .clicked()
+                        {
+                            panel_action = HistoryPanelAction::DockToMain;
+                        }
+                    } else if ui
+                        .add(toolbar_btn(
+                            tr("独立窗口"),
+                            false,
+                            surface.accent,
+                            surface.pill_active_bg,
                         ))
-                        .frame(false),
-                    )
-                    .on_hover_text(tr("清除搜索"))
+                        .on_hover_text(tr("弹出为独立窗口，可自由拖出主窗口并调节大小"))
+                        .clicked()
+                    {
+                        panel_action = HistoryPanelAction::PopOutWindow;
+                    }
+                    if ui
+                        .add(toolbar_btn(
+                            tr("设置"),
+                            false,
+                            surface.accent,
+                            surface.pill_active_bg,
+                        ))
+                        .on_hover_text(tr("打开命令历史过滤规则与存储管理"))
+                        .clicked()
+                    {
+                        self.settings = true;
+                        self.settings_page = super::settings_view::SettingsPage::History;
+                    }
+                    if ui
+                        .add(toolbar_btn(
+                            tr("事故时间轴"),
+                            self.cmd_history.timeline_mode,
+                            surface.accent,
+                            surface.pill_active_bg,
+                        ))
+                        .on_hover_text(tr(
+                            "按统一本机时钟混排多台主机的操作与报错输出，复盘跨主机故障因果链",
+                        ))
+                        .clicked()
+                    {
+                        self.cmd_history.timeline_mode = !self.cmd_history.timeline_mode;
+                    }
+                    if ui
+                        .add(toolbar_btn(
+                            tr("仅看报错"),
+                            self.cmd_history.errors_only,
+                            err_red,
+                            err_pill_bg,
+                        ))
+                        .on_hover_text(tr("仅筛选非零退出码或输出命中报错特征的历史命令"))
+                        .clicked()
+                    {
+                        self.cmd_history.errors_only = !self.cmd_history.errors_only;
+                    }
+                });
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
+                draw_title_left(ui);
+                if ui
+                    .add(toolbar_btn(
+                        tr("仅看报错"),
+                        self.cmd_history.errors_only,
+                        err_red,
+                        err_pill_bg,
+                    ))
+                    .on_hover_text(tr("仅筛选非零退出码或输出命中报错特征的历史命令"))
                     .clicked()
-            {
-                self.cmd_history.query.clear();
-            }
-
-            let host_selected_text = match &self.cmd_history.host_filter {
-                HostFilter::All => tr("全部主机").to_string(),
-                HostFilter::CurrentTab => tr("当前主机").to_string(),
-                HostFilter::Specific(k) => {
-                    distinct_hosts.get(k).cloned().unwrap_or_else(|| k.clone())
+                {
+                    self.cmd_history.errors_only = !self.cmd_history.errors_only;
                 }
+                if ui
+                    .add(toolbar_btn(
+                        tr("事故时间轴"),
+                        self.cmd_history.timeline_mode,
+                        surface.accent,
+                        surface.pill_active_bg,
+                    ))
+                    .on_hover_text(tr(
+                        "按统一本机时钟混排多台主机的操作与报错输出，复盘跨主机故障因果链",
+                    ))
+                    .clicked()
+                {
+                    self.cmd_history.timeline_mode = !self.cmd_history.timeline_mode;
+                }
+                if ui
+                    .add(toolbar_btn(
+                        tr("设置"),
+                        false,
+                        surface.accent,
+                        surface.pill_active_bg,
+                    ))
+                    .on_hover_text(tr("打开命令历史过滤规则与存储管理"))
+                    .clicked()
+                {
+                    self.settings = true;
+                    self.settings_page = super::settings_view::SettingsPage::History;
+                }
+                if in_window {
+                    if ui
+                        .add(toolbar_btn(
+                            tr("停靠"),
+                            false,
+                            surface.accent,
+                            surface.pill_active_bg,
+                        ))
+                        .on_hover_text(tr("停靠到主窗口工作区"))
+                        .clicked()
+                    {
+                        panel_action = HistoryPanelAction::DockToMain;
+                    }
+                } else if ui
+                    .add(toolbar_btn(
+                        tr("独立窗口"),
+                        false,
+                        surface.accent,
+                        surface.pill_active_bg,
+                    ))
+                    .on_hover_text(tr("弹出为独立窗口，可自由拖出主窗口并调节大小"))
+                    .clicked()
+                {
+                    panel_action = HistoryPanelAction::PopOutWindow;
+                }
+            });
+        }
+
+        // Search & Cross-host / Source filters row (unified 26px height, full-width search bar)
+        let filter_avail = ui.available_width();
+        let host_combo_w = 128.0_f32;
+        let src_combo_w = 96.0_f32;
+        let single_row_filters = filter_avail >= 430.0;
+        let search_box_w = if single_row_filters {
+            (filter_avail - host_combo_w - src_combo_w - 28.0).max(140.0)
+        } else {
+            filter_avail.max(140.0)
+        };
+        let search_id = egui::Id::unique("cmd_history_search");
+        let search_focused = ui.memory(|m| m.has_focus(search_id));
+
+        let draw_search_box =
+            |ui: &mut egui::Ui, query: &mut String, focus_search: &mut bool, box_w: f32| {
+                let stroke = if search_focused {
+                    egui::Stroke::new(1.0, surface.accent)
+                } else {
+                    subtle_border
+                };
+                egui::Frame::NONE
+                    .fill(ui.visuals().extreme_bg_color)
+                    .stroke(stroke)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.set_width((box_w - 16.0).max(90.0));
+                        ui.set_height(20.0);
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add(
+                                composer_icons::image(Icon::Search, ui.visuals().weak_text_color())
+                                    .fit_to_exact_size(egui::vec2(13.0, 13.0)),
+                            );
+                            let clear_reserve = if query.is_empty() { 0.0 } else { 20.0 };
+                            let edit_w = (ui.available_width() - clear_reserve).max(60.0);
+                            let search_resp = ui.add(
+                                egui::TextEdit::singleline(query)
+                                    .id(search_id)
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(edit_w)
+                                    .hint_text(tr("搜命令、报错词、目录或主机…")),
+                            );
+                            if std::mem::take(focus_search) {
+                                search_resp.request_focus();
+                            }
+                            if !query.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::image(
+                                            composer_icons::image(
+                                                Icon::X,
+                                                ui.visuals().weak_text_color(),
+                                            )
+                                            .fit_to_exact_size(egui::vec2(12.0, 12.0)),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(tr("清除搜索"))
+                                    .clicked()
+                            {
+                                query.clear();
+                            }
+                        });
+                    });
             };
+
+        let host_selected_text = match &self.cmd_history.host_filter {
+            HostFilter::All => tr("全部主机").to_string(),
+            HostFilter::CurrentTab => tr("当前主机").to_string(),
+            HostFilter::Specific(k) => distinct_hosts.get(k).cloned().unwrap_or_else(|| k.clone()),
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            draw_search_box(
+                ui,
+                &mut self.cmd_history.query,
+                &mut self.cmd_history.focus_search,
+                search_box_w,
+            );
             egui::ComboBox::from_id_salt("cmd_history_host_filter")
-                .width(118.0)
+                .width(host_combo_w)
+                .height(220.0)
                 .selected_text(host_selected_text)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
@@ -1240,7 +1465,7 @@ impl App {
                 });
 
             egui::ComboBox::from_id_salt("cmd_history_source_filter")
-                .width(92.0)
+                .width(src_combo_w)
                 .selected_text(self.cmd_history.source_filter.label())
                 .show_ui(ui, |ui| {
                     for opt in [
@@ -1256,14 +1481,13 @@ impl App {
         });
 
         if !self.cmd_history.error.is_empty() {
-            ui.colored_label(Color32::LIGHT_RED, &self.cmd_history.error);
+            ui.colored_label(err_red, &self.cmd_history.error);
         }
 
-        ui.separator();
-
         if filtered_indices.is_empty() {
+            ui.add_space(6.0);
             ui.vertical_centered(|ui| {
-                ui.add_space(24.0);
+                ui.add_space(28.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(if self.cmd_history.records.is_empty() {
@@ -1276,7 +1500,7 @@ impl App {
                     .wrap(),
                 );
             });
-            return request_dock;
+            return panel_action;
         }
 
         let mut pending_draft_cmd: Option<String> = None;
@@ -1298,19 +1522,30 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         for &idx in &filtered_indices {
                             let rec = &self.cmd_history.records[idx];
-                            let border_col = if rec.has_error_hint {
-                                Color32::from_rgb(210, 75, 75)
+                            let card_bg = if rec.has_error_hint {
+                                Color32::from_rgba_unmultiplied(
+                                    220,
+                                    72,
+                                    72,
+                                    if dark { 18 } else { 12 },
+                                )
                             } else {
-                                ui.visuals().widgets.noninteractive.bg_stroke.color
+                                ui.visuals().faint_bg_color
                             };
-                            egui::Frame::new()
-                                .fill(ui.visuals().faint_bg_color)
-                                .stroke(egui::Stroke::new(1.0, border_col))
+                            let frame_resp = egui::Frame::new()
+                                .fill(card_bg)
+                                .stroke(subtle_border)
                                 .corner_radius(6.0)
-                                .inner_margin(8.0)
+                                .inner_margin(egui::Margin {
+                                    left: 12,
+                                    right: 10,
+                                    top: 7,
+                                    bottom: 7,
+                                })
                                 .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width((ui.available_width() - 22.0).max(120.0));
                                     ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
                                         ui.monospace(
                                             RichText::new(display_timestamp_ms(rec.timestamp_ms))
                                                 .size(11.5)
@@ -1319,25 +1554,51 @@ impl App {
                                         draw_pill(
                                             ui,
                                             &rec.host_label,
-                                            ui.visuals().widgets.inactive.bg_fill,
+                                            surface.pill_bg,
                                             ui.visuals().strong_text_color(),
                                         );
                                         draw_source_pill(ui, rec.source, en);
                                         if let Some(ms) = rec.duration_ms {
-                                            ui.weak(display_duration_ms(ms));
+                                            ui.label(
+                                                RichText::new(display_duration_ms(ms))
+                                                    .size(11.5)
+                                                    .color(ui.visuals().weak_text_color()),
+                                            );
                                         }
                                         draw_status_pill(ui, rec);
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.small_button(tr("AI 排查")).clicked() {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                if ui
+                                                    .add(row_action_btn(
+                                                        tr("AI 排查"),
+                                                        &surface,
+                                                        subtle_border,
+                                                        ui.visuals().text_color(),
+                                                    ))
+                                                    .clicked()
+                                                {
                                                     pending_ai_rec = Some(rec.clone());
                                                 }
-                                                if ui.small_button(tr("复制")).clicked() {
+                                                if ui
+                                                    .add(row_action_btn(
+                                                        tr("复制"),
+                                                        &surface,
+                                                        subtle_border,
+                                                        ui.visuals().text_color(),
+                                                    ))
+                                                    .clicked()
+                                                {
                                                     pending_copy_text = Some(rec.command.clone());
                                                 }
                                                 if ui
-                                                    .small_button(tr("回填草稿"))
+                                                    .add(row_action_btn(
+                                                        tr("复制到终端"),
+                                                        &surface,
+                                                        subtle_border,
+                                                        ui.visuals().text_color(),
+                                                    ))
                                                     .on_hover_text(tr(
                                                         "填入当前活动终端提示符，不自动执行",
                                                     ))
@@ -1348,16 +1609,19 @@ impl App {
                                             },
                                         );
                                     });
+                                    ui.add_space(3.0);
                                     ui.monospace(RichText::new(&rec.command).size(12.5).strong());
                                     if !rec.output_excerpt.is_empty() {
+                                        ui.add_space(3.0);
                                         egui::Frame::new()
                                             .fill(ui.visuals().extreme_bg_color)
-                                            .corner_radius(4.0)
-                                            .inner_margin(6.0)
+                                            .stroke(subtle_border)
+                                            .corner_radius(5.0)
+                                            .inner_margin(7.0)
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
                                                 let color = if rec.has_error_hint {
-                                                    Color32::from_rgb(230, 95, 95)
+                                                    err_red
                                                 } else {
                                                     ui.visuals().weak_text_color()
                                                 };
@@ -1373,6 +1637,14 @@ impl App {
                                             });
                                     }
                                 });
+                            if rec.has_error_hint {
+                                let r = frame_resp.response.rect;
+                                let bar = egui::Rect::from_min_max(
+                                    egui::pos2(r.left() + 1.0, r.top() + 4.0),
+                                    egui::pos2(r.left() + 4.0, r.bottom() - 4.0),
+                                );
+                                ui.painter().rect_filled(bar, 2.0, err_red);
+                            }
                         }
                     });
                 });
@@ -1383,16 +1655,24 @@ impl App {
                 &filtered_indices,
                 body_w,
                 body_h,
-                now_ms,
                 en,
+                &surface,
                 &mut pending_draft_cmd,
                 &mut pending_copy_text,
             );
-        } else if body_w >= 640.0 {
-            // Side-by-side list + detail drawer (explicit top_down layout in each column!).
-            let left_w = (body_w * 0.56).floor();
-            let right_w = (body_w - left_w - 14.0).max(220.0);
+        } else if body_w >= 620.0 {
+            // Side-by-side list + resizable detail drawer.
+            let ratio = self.cmd_history.detail_split_ratio.clamp(0.38, 0.76);
+            let split_gap = 10.0;
+            let min_left = 320.0_f32;
+            let min_right = 240.0_f32;
+            let left_w = (body_w * ratio)
+                .clamp(min_left, (body_w - min_right - split_gap).max(min_left))
+                .floor();
+            let right_w = (body_w - left_w - split_gap).max(min_right);
+            let mut next_ratio = None;
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
                     egui::vec2(left_w, body_h),
                     egui::Layout::top_down(egui::Align::Min),
@@ -1402,14 +1682,38 @@ impl App {
                             &filtered_indices,
                             left_w,
                             body_h,
-                            now_ms,
                             en,
+                            &surface,
                             &mut pending_draft_cmd,
                             &mut pending_copy_text,
                         );
                     },
                 );
-                ui.separator();
+                let (sep_rect, sep_resp) =
+                    ui.allocate_exact_size(egui::vec2(split_gap, body_h), egui::Sense::drag());
+                let active_sep = sep_resp.hovered() || sep_resp.dragged();
+                if active_sep {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                let line_x = sep_rect.center().x;
+                let line_stroke = if active_sep {
+                    egui::Stroke::new(2.0, surface.accent)
+                } else {
+                    egui::Stroke::new(1.0, surface.border.color.gamma_multiply(0.38))
+                };
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(line_x, sep_rect.top() + 2.0),
+                        egui::pos2(line_x, sep_rect.bottom() - 2.0),
+                    ],
+                    line_stroke,
+                );
+                if sep_resp.dragged() {
+                    let delta = sep_resp.drag_delta().x;
+                    if delta.abs() > 0.01 {
+                        next_ratio = Some(((left_w + delta) / body_w.max(1.0)).clamp(0.38, 0.76));
+                    }
+                }
                 ui.allocate_ui_with_layout(
                     egui::vec2(right_w, body_h),
                     egui::Layout::top_down(egui::Align::Min),
@@ -1420,6 +1724,7 @@ impl App {
                             active_host_key,
                             active_host_info.as_ref().map(|(_, l, _)| l.as_str()),
                             en,
+                            &surface,
                             &mut pending_draft_cmd,
                             &mut pending_ai_rec,
                             &mut pending_copy_text,
@@ -1428,17 +1733,20 @@ impl App {
                     },
                 );
             });
+            if let Some(r) = next_ratio {
+                self.cmd_history.detail_split_ratio = r;
+            }
         } else {
             // Narrow view: stacked list + detail drawer.
-            let list_h = (body_h * 0.50).max(100.0);
+            let list_h = (body_h * 0.48).max(100.0);
             let detail_h = (body_h - list_h - 10.0).max(100.0);
             self.draw_history_master_list(
                 ui,
                 &filtered_indices,
                 body_w,
                 list_h,
-                now_ms,
                 en,
+                &surface,
                 &mut pending_draft_cmd,
                 &mut pending_copy_text,
             );
@@ -1449,6 +1757,7 @@ impl App {
                 active_host_key,
                 active_host_info.as_ref().map(|(_, l, _)| l.as_str()),
                 en,
+                &surface,
                 &mut pending_draft_cmd,
                 &mut pending_ai_rec,
                 &mut pending_copy_text,
@@ -1468,7 +1777,7 @@ impl App {
         if let Some(rec) = pending_ai_rec {
             self.send_history_record_to_ai(&rec);
         }
-        request_dock
+        panel_action
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1478,209 +1787,254 @@ impl App {
         filtered_indices: &[usize],
         avail_w: f32,
         max_h: f32,
-        now_ms: i64,
         en: bool,
+        surface: &crate::ui_appearance::ModernSurface,
         pending_draft_cmd: &mut Option<String>,
         pending_copy_text: &mut Option<String>,
     ) {
         let mut clicked_id: Option<Uuid> = None;
-        let compact = avail_w < 540.0;
+        let dark = ui.visuals().dark_mode;
+        let err_red = if dark {
+            Color32::from_rgb(242, 108, 108)
+        } else {
+            Color32::from_rgb(198, 52, 52)
+        };
+        let subtle_border = egui::Stroke::new(1.0, surface.border.color.gamma_multiply(0.42));
 
-        // Clean table column header
-        let time_w = 68.0_f32;
-        let host_w = if compact { 88.0 } else { 132.0 };
-        let src_w = 62.0_f32;
-        let status_w = if compact { 76.0 } else { 120.0 };
-        let actions_w = if compact { 0.0 } else { 96.0 };
-        let cmd_w = (avail_w - time_w - host_w - src_w - status_w - actions_w - 48.0).max(110.0);
+        let cols = TableCols::compute(avail_w);
+        let table_w = (avail_w - 2.0).max(160.0);
 
-        egui::Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .corner_radius(4.0)
+        // Clean table column header (strict left/right alignment matching every row)
+        egui::Frame::NONE
+            .fill(surface.card_header_bg)
+            .stroke(egui::Stroke::new(
+                1.0,
+                surface.border.color.gamma_multiply(0.28),
+            ))
+            .corner_radius(egui::CornerRadius {
+                nw: 6,
+                ne: 6,
+                sw: 0,
+                se: 0,
+            })
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 12,
+                top: 5,
+                bottom: 5,
+            })
             .show(ui, |ui| {
-                ui.set_width((avail_w - 16.0).max(120.0));
+                ui.set_width((table_w - 22.0).max(120.0));
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add_sized(
-                        [time_w, 18.0],
-                        egui::Label::new(RichText::new(tr("时间")).weak().size(11.5)),
-                    );
-                    ui.add_sized(
-                        [host_w, 18.0],
-                        egui::Label::new(RichText::new(tr("主机")).weak().size(11.5)),
-                    );
-                    ui.add_sized(
-                        [src_w, 18.0],
-                        egui::Label::new(RichText::new(tr("来源")).weak().size(11.5)),
-                    );
-                    ui.add_sized(
-                        [cmd_w, 18.0],
-                        egui::Label::new(RichText::new(tr("命令")).weak().size(11.5)),
-                    );
-                    ui.add_sized(
-                        [status_w, 18.0],
-                        egui::Label::new(RichText::new(tr("状态 / 耗时")).weak().size(11.5)),
-                    );
-                    if !compact {
-                        ui.add_sized(
-                            [actions_w, 18.0],
-                            egui::Label::new(RichText::new(tr("操作")).weak().size(11.5)),
+                    ui.spacing_mut().item_spacing.x = cols.gap;
+                    cell_left(ui, cols.time_w, 16.0, |ui| {
+                        ui.label(
+                            RichText::new(format!("{} (UTC)", tr("时间")))
+                                .weak()
+                                .size(11.5),
                         );
+                    });
+                    cell_left(ui, cols.host_w, 16.0, |ui| {
+                        ui.label(RichText::new(tr("主机")).weak().size(11.5));
+                    });
+                    if cols.src_w > 0.0 {
+                        cell_left(ui, cols.src_w, 16.0, |ui| {
+                            ui.label(RichText::new(tr("来源")).weak().size(11.5));
+                        });
+                    }
+                    cell_left(ui, cols.cmd_w, 16.0, |ui| {
+                        ui.label(RichText::new(tr("命令")).weak().size(11.5));
+                    });
+                    cell_right(ui, cols.status_w, 16.0, |ui| {
+                        ui.label(RichText::new(tr("状态 / 耗时")).weak().size(11.5));
+                    });
+                    if cols.actions_w > 0.0 {
+                        cell_right(ui, cols.actions_w, 16.0, |ui| {
+                            ui.label(RichText::new(tr("操作")).weak().size(11.5));
+                        });
                     }
                 });
             });
 
-        let list_h = (max_h - 32.0).max(60.0);
+        let list_h = (max_h - 30.0).max(60.0);
         egui::ScrollArea::vertical()
             .id_salt("cmd_history_master_scroll")
             .max_height(list_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for (row_i, &idx) in filtered_indices.iter().enumerate() {
                         let rec = &self.cmd_history.records[idx];
                         let selected = self.cmd_history.selected_id == Some(rec.id);
+                        let row_id = egui::Id::unique(("cmd_hist_row", rec.id));
+                        let was_hovered =
+                            ui.ctx().read_response(row_id).is_some_and(|r| r.hovered());
+
                         let fill = if selected {
-                            ui.visuals().selection.bg_fill
+                            surface
+                                .accent
+                                .gamma_multiply(if dark { 0.18 } else { 0.14 })
+                        } else if was_hovered {
+                            ui.visuals().faint_bg_color.gamma_multiply(if dark {
+                                1.35
+                            } else {
+                                0.95
+                            })
+                        } else if rec.has_error_hint {
+                            Color32::from_rgba_unmultiplied(220, 72, 72, if dark { 15 } else { 10 })
                         } else if row_i % 2 == 1 {
-                            ui.visuals().faint_bg_color.gamma_multiply(0.55)
+                            ui.visuals().faint_bg_color.gamma_multiply(0.45)
                         } else {
                             Color32::TRANSPARENT
                         };
-                        let stroke = if selected {
-                            egui::Stroke::new(
-                                1.0,
-                                ui.visuals().selection.stroke.color.gamma_multiply(0.55),
-                            )
-                        } else if rec.has_error_hint {
-                            egui::Stroke::new(
-                                1.0,
-                                Color32::from_rgb(205, 75, 75).gamma_multiply(0.45),
-                            )
-                        } else {
-                            egui::Stroke::NONE
-                        };
 
                         let mut row_action_clicked = false;
-                        let frame_resp = egui::Frame::new()
+                        let frame_resp = egui::Frame::NONE
                             .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(4.0)
-                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .inner_margin(egui::Margin {
+                                left: 10,
+                                right: 12,
+                                top: 6,
+                                bottom: 6,
+                            })
                             .show(ui, |ui| {
-                                ui.set_width((avail_w - 22.0).max(120.0));
+                                ui.set_width((table_w - 22.0).max(120.0));
                                 ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.spacing_mut().item_spacing.y = 3.0;
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        ui.add_sized(
-                                            [time_w, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(display_relative_age(
-                                                    rec.timestamp_ms,
-                                                    now_ms,
-                                                    en,
-                                                ))
-                                                .size(11.5)
-                                                .color(ui.visuals().weak_text_color()),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.add_sized(
-                                            [host_w, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(&rec.host_label).size(12.0).strong(),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(src_w, 20.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                draw_source_pill(ui, rec.source, en);
-                                            },
-                                        );
-                                        let cmd_preview = single_line_preview(&rec.command, 140);
-                                        ui.add_sized(
-                                            [cmd_w, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(cmd_preview).monospace().size(12.2),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(status_w, 20.0),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 4.0;
-                                                draw_status_pill(ui, rec);
-                                                if let Some(ms) = rec.duration_ms {
-                                                    ui.label(
-                                                        RichText::new(display_duration_ms(ms))
-                                                            .size(11.0)
-                                                            .color(ui.visuals().weak_text_color()),
-                                                    );
-                                                }
-                                            },
-                                        );
-                                        if !compact {
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(actions_w, 20.0),
-                                                egui::Layout::left_to_right(egui::Align::Center),
-                                                |ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    if ui
-                                                        .small_button(tr("回填"))
-                                                        .on_hover_text(tr(
-                                                            "回填到当前终端提示符，不自动回车",
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        *pending_draft_cmd =
-                                                            Some(rec.command.clone());
-                                                        row_action_clicked = true;
-                                                    }
-                                                    if ui.small_button(tr("复制")).clicked() {
-                                                        *pending_copy_text =
-                                                            Some(rec.command.clone());
-                                                        row_action_clicked = true;
-                                                    }
-                                                },
-                                            );
-                                        }
-                                    });
-                                    if rec.has_error_hint && !rec.output_excerpt.is_empty() {
-                                        let first_err = rec
-                                            .output_excerpt
-                                            .lines()
-                                            .find(|l| !l.trim().is_empty())
-                                            .unwrap_or("");
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(time_w + host_w + src_w + 18.0);
+                                        ui.spacing_mut().item_spacing.x = cols.gap;
+                                        cell_left(ui, cols.time_w, 34.0, |ui| {
+                                            let timestamp = display_timestamp_ms(rec.timestamp_ms);
+                                            let mut parts = timestamp.split_whitespace();
+                                            let date = parts.next().unwrap_or_default();
+                                            let clock = parts.next().unwrap_or_default();
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.label(
+                                                    RichText::new(clock).monospace().size(12.0),
+                                                );
+                                                ui.label(
+                                                    RichText::new(date)
+                                                        .monospace()
+                                                        .size(10.5)
+                                                        .weak(),
+                                                );
+                                            })
+                                            .response
+                                            .on_hover_text(timestamp);
+                                        });
+                                        cell_left(ui, cols.host_w, 34.0, |ui| {
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(single_line_preview(
-                                                        first_err, 120,
-                                                    ))
-                                                    .monospace()
-                                                    .size(11.2)
-                                                    .color(Color32::from_rgb(225, 90, 90)),
+                                                    RichText::new(&rec.host_label)
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(ui.visuals().strong_text_color()),
                                                 )
                                                 .truncate(),
                                             );
                                         });
-                                    }
+                                        if cols.src_w > 0.0 {
+                                            cell_left(ui, cols.src_w, 34.0, |ui| {
+                                                draw_source_pill(ui, rec.source, en);
+                                            });
+                                        }
+                                        let cmd_preview = single_line_preview(&rec.command, 160);
+                                        cell_left(ui, cols.cmd_w, 34.0, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(cmd_preview)
+                                                        .monospace()
+                                                        .size(12.4)
+                                                        .color(ui.visuals().strong_text_color()),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_ui(|ui| {
+                                                ui.set_max_width(560.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&rec.command).monospace(),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                        });
+                                        cell_right(ui, cols.status_w, 34.0, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                draw_status_pill(ui, rec);
+                                                if let Some(ms) = rec.duration_ms {
+                                                    ui.label(
+                                                        RichText::new(display_duration_ms(ms))
+                                                            .size(10.5)
+                                                            .monospace()
+                                                            .weak(),
+                                                    );
+                                                }
+                                            });
+                                        });
+                                        if cols.actions_w > 0.0 {
+                                            cell_right(ui, cols.actions_w, 34.0, |ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                if ui
+                                                    .add(row_action_btn(
+                                                        tr("复制"),
+                                                        surface,
+                                                        subtle_border,
+                                                        ui.visuals().text_color(),
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    *pending_copy_text = Some(rec.command.clone());
+                                                    row_action_clicked = true;
+                                                }
+                                                if ui
+                                                    .add(row_action_btn(
+                                                        tr("复制到终端"),
+                                                        surface,
+                                                        subtle_border,
+                                                        ui.visuals().text_color(),
+                                                    ))
+                                                    .on_hover_text(tr(
+                                                        "复制到当前终端输入区，不自动回车",
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    *pending_draft_cmd = Some(rec.command.clone());
+                                                    row_action_clicked = true;
+                                                }
+                                            });
+                                        }
+                                    });
                                 });
                             });
 
-                        if !row_action_clicked {
-                            let interact = ui.interact(
-                                frame_resp.response.rect,
-                                egui::Id::unique(("cmd_hist_row", rec.id)),
-                                egui::Sense::click(),
+                        let r = frame_resp.response.rect;
+                        // Subtle bottom divider
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(r.left() + 4.0, r.bottom()),
+                                egui::pos2(r.right() - 4.0, r.bottom()),
+                            ],
+                            egui::Stroke::new(1.0, surface.border.color.gamma_multiply(0.18)),
+                        );
+                        // Left accent indicator (selected takes primary accent; error shows red bar)
+                        if selected || rec.has_error_hint {
+                            let bar_col = if selected { surface.accent } else { err_red };
+                            let bar = egui::Rect::from_min_max(
+                                egui::pos2(r.left() + 1.0, r.top() + 3.0),
+                                egui::pos2(r.left() + 4.0, r.bottom() - 3.0),
                             );
+                            ui.painter().rect_filled(bar, 1.5, bar_col);
+                        }
+
+                        if !row_action_clicked {
+                            let interact = ui.interact(r, row_id, egui::Sense::click());
+                            if interact.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
                             if interact.clicked() {
                                 clicked_id = Some(rec.id);
                             }
@@ -1711,6 +2065,7 @@ impl App {
         active_host_key: Option<&str>,
         active_host_label: Option<&str>,
         en: bool,
+        surface: &crate::ui_appearance::ModernSurface,
         pending_draft_cmd: &mut Option<String>,
         pending_ai_rec: &mut Option<CommandRecord>,
         pending_copy_text: &mut Option<String>,
@@ -1723,143 +2078,240 @@ impl App {
         else {
             return;
         };
+        let dark = ui.visuals().dark_mode;
+        let subtle_border = egui::Stroke::new(1.0, surface.border.color.gamma_multiply(0.42));
+        let err_red = if dark {
+            Color32::from_rgb(242, 108, 108)
+        } else {
+            Color32::from_rgb(198, 52, 52)
+        };
 
         egui::ScrollArea::vertical()
             .id_salt("cmd_history_detail_scroll")
             .max_height(max_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.horizontal(|ui| {
-                        ui.strong(tr("命令详情"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button(tr("收起详情"))
-                                .on_hover_text(tr("关闭详情抽屉，回到全宽列表"))
-                                .clicked()
-                            {
-                                *close_detail = true;
-                            }
-                        });
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(&rec.host_label);
-                        ui.weak(format!("({})", rec.host_key));
-                        draw_source_pill(ui, rec.source, en);
-                        draw_status_pill(ui, rec);
-                    });
-
-                let mut meta = display_timestamp_ms(rec.timestamp_ms);
-                if let Some(ref cwd) = rec.cwd_hint {
-                    meta.push_str(&format!(" · {}: {cwd}", tr("目录")));
-                }
-                if let Some(ms) = rec.duration_ms {
-                    meta.push_str(&format!(" · {}: {}", tr("耗时"), display_duration_ms(ms)));
-                }
-                ui.weak(meta);
-
-                if let (Some(cur_key), Some(cur_label)) = (active_host_key, active_host_label)
-                    && cur_key != rec.host_key
-                {
-                    egui::Frame::new()
-                        .fill(ui.visuals().faint_bg_color)
-                        .stroke(egui::Stroke::new(
-                            1.0,
-                            Color32::from_rgb(215, 155, 45).gamma_multiply(0.7),
-                        ))
-                        .corner_radius(5.0)
-                        .inner_margin(6.0)
-                        .show(ui, |ui| {
-                            ui.colored_label(
-                                Color32::from_rgb(220, 160, 50),
-                                if en {
-                                    format!(
-                                        "Cross-host notice: recorded on `{}` vs active `{}`. Insert Draft will NOT press Enter.",
-                                        rec.host_label, cur_label
-                                    )
-                                } else {
-                                    format!(
-                                        "跨主机提示：原记录执行于「{}」，当前活动终端为「{}」；回填草稿不会自动回车。",
-                                        rec.host_label, cur_label
-                                    )
-                                },
-                            );
-                        });
-                }
-
-                // Action bar (kept near top so narrow/short panels never clip primary actions)
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button(tr("回填草稿"))
-                        .on_hover_text(tr("安全填入当前活动终端提示符，供修改确认后再回车（双击列表项亦可触发）"))
-                        .clicked()
-                    {
-                        *pending_draft_cmd = Some(rec.command.clone());
-                    }
-                    if ui
-                        .button(tr("AI 排查"))
-                        .on_hover_text(tr("将原主机身份、执行命令与输出摘要发送到 AI 对话面板"))
-                        .clicked()
-                    {
-                        *pending_ai_rec = Some(rec.clone());
-                    }
-                    if ui.button(tr("复制命令")).clicked() {
-                        *pending_copy_text = Some(rec.command.clone());
-                    }
-                    if !rec.output_excerpt.is_empty() && ui.button(tr("复制输出")).clicked() {
-                        *pending_copy_text = Some(rec.output_excerpt.clone());
-                    }
-                });
-
-                ui.weak(tr("执行命令（已脱敏）："));
-                egui::Frame::new()
-                    .fill(ui.visuals().extreme_bg_color)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .corner_radius(5.0)
-                    .inner_margin(6.0)
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin {
+                        left: 6,
+                        right: 4,
+                        top: 2,
+                        bottom: 6,
+                    })
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(RichText::new(&rec.command).monospace().size(12.2))
-                                .selectable(true)
-                                .wrap(),
-                        );
-                    });
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
 
-                ui.weak(tr("关联输出快照 / 排查上下文（上限 4 KiB）："));
-                egui::Frame::new()
-                    .fill(ui.visuals().extreme_bg_color)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .corner_radius(5.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if rec.output_excerpt.is_empty() {
-                            ui.weak(if !self.config.command_history.capture_output {
-                                tr("已在设置中关闭输出摘要保存")
-                            } else {
-                                tr("（无标准输出或正在等待输出静默结算）")
+                            // Header bar
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr("命令详情"))
+                                        .size(13.5)
+                                        .strong()
+                                        .color(ui.visuals().strong_text_color()),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let close_btn = ui
+                                            .add(
+                                                egui::Button::image(
+                                                    composer_icons::image(
+                                                        Icon::X,
+                                                        ui.visuals().weak_text_color(),
+                                                    )
+                                                    .fit_to_exact_size(egui::vec2(13.0, 13.0)),
+                                                )
+                                                .fill(surface.pill_bg)
+                                                .stroke(subtle_border)
+                                                .corner_radius(5.0)
+                                                .min_size(egui::vec2(24.0, 22.0)),
+                                            )
+                                            .on_hover_text(tr("收起详情，回到全宽列表"));
+                                        if close_btn.clicked() {
+                                            *close_detail = true;
+                                        }
+                                    },
+                                );
                             });
-                        } else {
-                            let out_color = if rec.has_error_hint {
-                                Color32::from_rgb(230, 95, 95)
-                            } else {
-                                ui.visuals().text_color()
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&rec.output_excerpt)
-                                        .monospace()
-                                        .size(11.8)
-                                        .color(out_color),
+
+                            // Host & badges row
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                ui.label(
+                                    RichText::new(&rec.host_label)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(ui.visuals().strong_text_color()),
+                                );
+                                draw_source_pill(ui, rec.source, en);
+                                draw_status_pill(ui, rec);
+                            });
+
+                            ui.add(egui::Label::new(RichText::new(&rec.host_key).size(11.5).weak())
+                                .truncate()).on_hover_text(&rec.host_key);
+
+                            // Separate metadata rows keep long paths readable.
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.label(RichText::new(display_timestamp_ms(rec.timestamp_ms))
+                                    .size(11.5).monospace().weak());
+                                if let Some(ms) = rec.duration_ms {
+                                    ui.label(RichText::new(format!("{}: {}", tr("耗时"), display_duration_ms(ms)))
+                                        .size(11.5).weak());
+                                }
+                                if let Some(ref cwd) = rec.cwd_hint {
+                                    ui.add(egui::Label::new(RichText::new(format!("{}: {cwd}", tr("目录")))
+                                        .size(11.5).weak()).wrap());
+                                }
+                            });
+
+                            if let (Some(cur_key), Some(cur_label)) =
+                                (active_host_key, active_host_label)
+                                && cur_key != rec.host_key
+                            {
+                                egui::Frame::NONE
+                                    .fill(Color32::from_rgba_unmultiplied(215, 155, 45, 22))
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        Color32::from_rgb(215, 155, 45).gamma_multiply(0.55),
+                                    ))
+                                    .corner_radius(6.0)
+                                    .inner_margin(egui::Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        ui.colored_label(
+                                            Color32::from_rgb(225, 168, 60),
+                                            if en {
+                                                format!(
+                                                    "Cross-host notice: recorded on `{}` vs active `{}`. Copy to Terminal will NOT press Enter.",
+                                                    rec.host_label, cur_label
+                                                )
+                                            } else {
+                                                format!(
+                                                    "跨主机提示：原记录执行于「{}」，当前活动终端为「{}」；复制到终端不会自动回车。",
+                                                    rec.host_label, cur_label
+                                                )
+                                            },
+                                        );
+                                    });
+                            }
+
+                            // Action bar (unified height 25px, primary accent for Copy to Terminal)
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                                let primary_btn = egui::Button::new(
+                                    RichText::new(tr("复制到终端"))
+                                        .size(12.0)
+                                        .color(surface.accent),
                                 )
-                                .selectable(true)
-                                .wrap(),
+                                .fill(surface.pill_active_bg)
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    surface.accent.gamma_multiply(0.55),
+                                ))
+                                .corner_radius(5.0)
+                                .min_size(egui::vec2(0.0, 25.0));
+                                if ui
+                                    .add(primary_btn)
+                                    .on_hover_text(tr(
+                                        "安全填入当前活动终端提示符，供修改确认后再回车（双击列表项亦可触发）",
+                                    ))
+                                    .clicked()
+                                {
+                                    *pending_draft_cmd = Some(rec.command.clone());
+                                }
+                                let detail_text_col = ui.visuals().text_color();
+                                let secondary_btn = |label: &str| {
+                                    egui::Button::new(
+                                        RichText::new(label).size(12.0).color(detail_text_col),
+                                    )
+                                    .fill(surface.pill_bg)
+                                    .stroke(subtle_border)
+                                    .corner_radius(5.0)
+                                    .min_size(egui::vec2(0.0, 25.0))
+                                };
+                                if ui
+                                    .add(secondary_btn(tr("AI 排查")))
+                                    .on_hover_text(tr(
+                                        "将原主机身份、执行命令与输出摘要发送到 AI 对话面板",
+                                    ))
+                                    .clicked()
+                                {
+                                    *pending_ai_rec = Some(rec.clone());
+                                }
+                                if ui.add(secondary_btn(tr("复制命令"))).clicked() {
+                                    *pending_copy_text = Some(rec.command.clone());
+                                }
+                                if !rec.output_excerpt.is_empty()
+                                    && ui.add(secondary_btn(tr("复制输出"))).clicked()
+                                {
+                                    *pending_copy_text = Some(rec.output_excerpt.clone());
+                                }
+                            });
+
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(tr("执行命令（已脱敏）"))
+                                    .size(11.5)
+                                    .color(ui.visuals().weak_text_color()),
                             );
-                        }
+                            egui::Frame::NONE
+                                .fill(ui.visuals().extreme_bg_color)
+                                .stroke(subtle_border)
+                                .corner_radius(6.0)
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.set_width((ui.available_width() - 2.0).max(80.0));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&rec.command)
+                                                .monospace()
+                                                .size(12.4)
+                                                .color(ui.visuals().strong_text_color()),
+                                        )
+                                        .selectable(true)
+                                        .wrap(),
+                                    );
+                                });
+
+                            ui.label(
+                                RichText::new(tr("关联输出快照 / 排查上下文（仅保存最后 1000 字）"))
+                                    .size(11.5)
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                            egui::Frame::NONE
+                                .fill(ui.visuals().extreme_bg_color)
+                                .stroke(subtle_border)
+                                .corner_radius(6.0)
+                                .inner_margin(8.0)
+                                .show(ui, |ui| {
+                                    ui.set_width((ui.available_width() - 2.0).max(80.0));
+                                    if rec.output_excerpt.is_empty() {
+                                        ui.weak(if !self.config.command_history.capture_output {
+                                            tr("已在设置中关闭输出摘要保存")
+                                        } else {
+                                            tr("（无标准输出或正在等待输出静默结算）")
+                                        });
+                                    } else {
+                                        let out_color = if rec.has_error_hint {
+                                            err_red
+                                        } else {
+                                            ui.visuals().text_color()
+                                        };
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&rec.output_excerpt)
+                                                    .monospace()
+                                                    .size(11.8)
+                                                    .color(out_color),
+                                            )
+                                            .selectable(true)
+                                            .wrap(),
+                                        );
+                                    }
+                                });
+                        });
                     });
-                });
             });
     }
 
@@ -1883,7 +2335,7 @@ impl App {
             if ui
                 .checkbox(
                     &mut next.capture_output,
-                    tr("保存命令输出摘要供问题排查（每条最多 4 KiB，自动脱敏）"),
+                    tr("保存命令输出摘要供问题排查（仅保存最后 1000 字，自动脱敏）"),
                 )
                 .changed()
             {
@@ -2030,6 +2482,133 @@ impl App {
             }
         }
     }
+}
+
+struct TableCols {
+    time_w: f32,
+    host_w: f32,
+    src_w: f32,
+    cmd_w: f32,
+    status_w: f32,
+    actions_w: f32,
+    gap: f32,
+}
+
+impl TableCols {
+    fn compute(avail_w: f32) -> Self {
+        let inner_w = (avail_w - 30.0).max(160.0);
+        if avail_w >= 900.0 {
+            let gap = 8.0;
+            let time_w = 76.0;
+            let host_w = 124.0;
+            let src_w = 66.0;
+            let status_w = 118.0;
+            let actions_w = 124.0;
+            let fixed = time_w + host_w + src_w + status_w + actions_w + gap * 5.0;
+            Self {
+                time_w,
+                host_w,
+                src_w,
+                cmd_w: (inner_w - fixed).max(96.0),
+                status_w,
+                actions_w,
+                gap,
+            }
+        } else if avail_w >= 680.0 {
+            let gap = 5.0;
+            let time_w = 76.0;
+            let host_w = 86.0;
+            let src_w = 56.0;
+            let status_w = 96.0;
+            let actions_w = 124.0;
+            let fixed = time_w + host_w + src_w + status_w + actions_w + gap * 5.0;
+            Self {
+                time_w,
+                host_w,
+                src_w,
+                cmd_w: (inner_w - fixed).max(88.0),
+                status_w,
+                actions_w,
+                gap,
+            }
+        } else {
+            let gap = 6.0;
+            let time_w = 76.0;
+            let host_w = 70.0;
+            let src_w = 0.0;
+            let status_w = 68.0;
+            let actions_w = 0.0;
+            let fixed = time_w + host_w + status_w + gap * 3.0;
+            Self {
+                time_w,
+                host_w,
+                src_w,
+                cmd_w: (inner_w - fixed).max(64.0),
+                status_w,
+                actions_w,
+                gap,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn total_width(&self) -> f32 {
+        let mut cols = 4usize; // time, host, cmd, status
+        let mut sum = self.time_w + self.host_w + self.cmd_w + self.status_w;
+        if self.src_w > 0.0 {
+            sum += self.src_w;
+            cols += 1;
+        }
+        if self.actions_w > 0.0 {
+            sum += self.actions_w;
+            cols += 1;
+        }
+        sum + self.gap * (cols.saturating_sub(1) as f32)
+    }
+}
+
+fn cell_left(ui: &mut egui::Ui, width: f32, height: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, height));
+            ui.set_max_size(egui::vec2(width, height));
+            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+            add_contents(ui);
+        },
+    );
+}
+
+fn cell_right(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, height));
+            ui.set_max_size(egui::vec2(width, height));
+            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+            add_contents(ui);
+        },
+    );
+}
+
+fn row_action_btn<'a>(
+    label: &'a str,
+    surface: &crate::ui_appearance::ModernSurface,
+    stroke: egui::Stroke,
+    fg: Color32,
+) -> egui::Button<'a> {
+    egui::Button::new(RichText::new(label).size(11.2).color(fg))
+        .fill(surface.pill_bg)
+        .stroke(stroke)
+        .corner_radius(4.0)
+        .min_size(egui::vec2(36.0, 20.0))
 }
 
 fn single_line_preview(text: &str, max_chars: usize) -> String {
@@ -2303,10 +2882,27 @@ mod tests {
         assert!(app.cmd_history.window_open);
         assert!(!app.dock.is_visible(DockItem::CommandHistory));
         assert!(app.cmd_history.selected_id.is_none());
+        // Exercise long, unbroken arguments and multiline commands in both themes.
+        app.cmd_history.records[0].command = format!(
+            "curl --header 'X-Debug: {}' https://example.test/api\n  --retry 3",
+            "long-argument".repeat(40)
+        );
+        app.cmd_history.records[0].has_error_hint = true;
+        app.cmd_history.records[0].output_excerpt = "curl: connection refused".into();
         let first_id = app.cmd_history.records[0].id;
         for selected in [None, Some(first_id)] {
             app.cmd_history.selected_id = selected;
-            for width in [960.0_f32, 320.0_f32] {
+            for (width, dark) in [
+                (960.0_f32, false),
+                (320.0, false),
+                (960.0, true),
+                (320.0, true),
+            ] {
+                ctx.set_visuals(if dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                });
                 let mut out = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -2362,5 +2958,161 @@ mod tests {
             fp.rect.height()
         );
         assert!(fp.rect.right() <= viewport.right());
+    }
+
+    #[test]
+    fn dragging_command_history_outside_workspace_pops_out_standalone_window() {
+        let (_dir, ctx, mut app) = test_app();
+        app.dock.ensure_tool_visible(DockItem::CommandHistory);
+        assert!(app.dock.is_docked(DockItem::CommandHistory));
+        assert!(!app.cmd_history.window_open);
+
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 700.0));
+        egui::DragAndDrop::set_payload(
+            &ctx,
+            crate::dock_layout::DockDragPayload {
+                item: DockItem::CommandHistory,
+                source_leaf: None,
+            },
+        );
+
+        // Simulate dragging outside the workspace viewport (negative Y / outside window) and releasing.
+        let outside_pos = egui::pos2(420.0, -30.0);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                events: vec![
+                    egui::Event::PointerMoved(outside_pos),
+                    egui::Event::PointerButton {
+                        pos: outside_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = app.draw_dock_workspace(ui, &ctx, true, false);
+            },
+        );
+        out.textures_delta.clear();
+
+        assert!(app.cmd_history.window_open);
+        assert!(!app.dock.is_visible(DockItem::CommandHistory));
+    }
+
+    #[test]
+    fn floating_panel_resize_handle_controls_size_without_drift() {
+        let (_dir, ctx, mut app) = test_app();
+        let initial_rect =
+            egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(460.0, 340.0));
+        app.dock.float_item(DockItem::CommandHistory, initial_rect);
+
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 760.0));
+        let run_frame = |app: &mut App, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = app.draw_dock_workspace(ui, &ctx, true, false);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+        };
+
+        // Warmup frames so egui lays out the floating panel & registers resize handles.
+        run_frame(&mut app, vec![]);
+        run_frame(&mut app, vec![]);
+
+        let rect_before = app
+            .dock
+            .floating
+            .iter()
+            .find(|p| p.item == DockItem::CommandHistory)
+            .unwrap()
+            .rect;
+        let corner_resp = ctx
+            .read_response(egui::Id::unique((
+                "dock_float_resize_se",
+                DockItem::CommandHistory,
+            )))
+            .expect("floating panel resize corner handle should be registered");
+        let corner_start = corner_resp.rect.center();
+        let corner_end = corner_start + egui::vec2(120.0, 80.0);
+
+        // Hover -> Press -> Drag -> Release across frames (matches real pointer input).
+        for events in [
+            vec![egui::Event::PointerMoved(corner_start)],
+            vec![egui::Event::PointerButton {
+                pos: corner_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(corner_end)],
+            vec![egui::Event::PointerButton {
+                pos: corner_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            run_frame(&mut app, events);
+        }
+
+        let rect_after = app
+            .dock
+            .floating
+            .iter()
+            .find(|p| p.item == DockItem::CommandHistory)
+            .unwrap()
+            .rect;
+        assert!(
+            rect_after.width() > rect_before.width() + 80.0,
+            "expected width to grow from {}, got {} (corner_rect={:?})",
+            rect_before.width(),
+            rect_after.width(),
+            corner_resp.rect
+        );
+        assert!(
+            rect_after.height() > rect_before.height() + 40.0,
+            "expected height to grow from {}, got {} (corner_rect={:?})",
+            rect_before.height(),
+            rect_after.height(),
+            corner_resp.rect
+        );
+
+        // Subsequent idle frames must not drift the resized dimensions.
+        for _ in 0..5 {
+            run_frame(&mut app, vec![]);
+        }
+        let rect_stable = app
+            .dock
+            .floating
+            .iter()
+            .find(|p| p.item == DockItem::CommandHistory)
+            .unwrap()
+            .rect;
+        assert!((rect_stable.width() - rect_after.width()).abs() <= 1.0);
+        assert!((rect_stable.height() - rect_after.height()).abs() <= 1.0);
+    }
+
+    #[test]
+    fn table_cols_never_overflow_across_widths() {
+        for avail_w in [320.0_f32, 420.0, 679.0, 680.0, 899.0, 900.0, 960.0, 1400.0] {
+            let cols = TableCols::compute(avail_w);
+            assert!(
+                cols.total_width() <= avail_w - 22.0,
+                "avail_w={avail_w}, total={} exceeded usable width",
+                cols.total_width()
+            );
+        }
     }
 }

@@ -16,12 +16,12 @@ use uuid::Uuid;
 pub const MAX_DB_RECORDS: usize = 50_000;
 pub const MAX_RECORDS: usize = 5000;
 pub const MAX_COMMAND_BYTES: usize = 4096;
-pub const MAX_OUTPUT_BYTES: usize = 4096;
+pub const MAX_OUTPUT_CHARS: usize = 1000;
 pub const MAX_IGNORE_PATTERNS_BYTES: usize = 8192;
-pub const OUTPUT_HEAD_LINES: usize = 15;
-pub const OUTPUT_TAIL_LINES: usize = 25;
+pub const OUTPUT_HEAD_LINES: usize = 0;
+pub const OUTPUT_TAIL_LINES: usize = MAX_OUTPUT_CHARS;
 const LEGACY_JSONL_MAX_BYTES: u64 = 5 * 1024 * 1024;
-const MAX_COLLECTOR_LINE_BYTES: usize = 512;
+const MAX_COLLECTOR_LINE_BYTES: usize = MAX_OUTPUT_CHARS * 4;
 
 fn enabled_true() -> bool {
     true
@@ -460,7 +460,15 @@ pub fn redact_command(command: &str) -> String {
 }
 
 pub fn redact_output(output: &str) -> String {
-    redact_common(output.trim_end(), MAX_OUTPUT_BYTES)
+    // Redact before taking the suffix so truncation cannot remove a secret's label.
+    let redacted = redact_common(output.trim_end(), usize::MAX);
+    let start = redacted
+        .char_indices()
+        .rev()
+        .nth(MAX_OUTPUT_CHARS - 1)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    redacted[start..].to_owned()
 }
 
 pub fn is_secret_prompt(prompt_or_line: &str) -> bool {
@@ -655,7 +663,7 @@ pub fn detect_error_hint(output: &str, exit_code: Option<i32>) -> bool {
 pub fn format_terminal_output_excerpt(
     completed_lines: &[String],
     active_cursor_line: Option<&str>,
-    omitted_lines: usize,
+    _omitted_lines: usize,
 ) -> String {
     let mut lines: Vec<&str> = completed_lines.iter().map(String::as_str).collect();
     if let Some(cursor_line) = active_cursor_line
@@ -677,40 +685,18 @@ pub fn format_terminal_output_excerpt(
         return String::new();
     }
 
-    let mut raw = String::new();
-    if omitted_lines > 0 && lines.len() > OUTPUT_HEAD_LINES {
-        for line in &lines[..OUTPUT_HEAD_LINES] {
-            raw.push_str(line);
-            raw.push('\n');
-        }
-        raw.push_str(&format!("... [中间省略 {omitted_lines} 行] ...\n"));
-        for line in &lines[OUTPUT_HEAD_LINES..] {
-            raw.push_str(line);
-            raw.push('\n');
-        }
-    } else if omitted_lines > 0 {
-        raw.push_str("... [上方已省略超长输出] ...\n");
-        for line in &lines {
-            raw.push_str(line);
-            raw.push('\n');
-        }
-    } else {
-        for line in &lines {
-            raw.push_str(line);
-            raw.push('\n');
-        }
-    }
+    let raw = lines.join("\n");
     redact_output(&raw)
 }
 
 /// Constant-memory streaming collector for `rshell-cli exec` stdout/stderr.
 #[derive(Default)]
 pub struct BoundedLineCollector {
-    head: Vec<String>,
     tail: VecDeque<String>,
-    current: Vec<u8>,
-    current_truncated: bool,
-    omitted_lines: usize,
+    current: VecDeque<u8>,
+    // Keep the start of oversized lines for redaction before discarding their middle.
+    current_prefix: Vec<u8>,
+    current_bytes: usize,
 }
 
 impl BoundedLineCollector {
@@ -723,42 +709,45 @@ impl BoundedLineCollector {
             if b == b'\n' {
                 self.finish_line();
             } else if b != b'\r' {
-                if self.current.len() < MAX_COLLECTOR_LINE_BYTES {
-                    self.current.push(b);
-                } else {
-                    self.current_truncated = true;
+                if self.current_prefix.len() < MAX_COLLECTOR_LINE_BYTES {
+                    self.current_prefix.push(b);
                 }
+                self.current_bytes = self.current_bytes.saturating_add(1);
+                if self.current.len() >= MAX_COLLECTOR_LINE_BYTES {
+                    self.current.pop_front();
+                }
+                self.current.push_back(b);
             }
         }
     }
 
     fn finish_line(&mut self) {
-        let mut line = String::from_utf8_lossy(&self.current).into_owned();
-        if self.current_truncated {
-            line.push_str(" ...");
-        }
-        self.current.clear();
-        self.current_truncated = false;
-
-        if self.head.len() < OUTPUT_HEAD_LINES {
-            self.head.push(line);
+        let mut raw = Vec::new();
+        if self.current_bytes > MAX_COLLECTOR_LINE_BYTES {
+            raw.extend_from_slice(&self.current_prefix);
+            // Avoid duplicating the overlap between the prefix and suffix.
+            let overlap = (MAX_COLLECTOR_LINE_BYTES * 2).saturating_sub(self.current_bytes);
+            raw.extend(self.current.iter().skip(overlap));
         } else {
-            if self.tail.len() >= OUTPUT_TAIL_LINES {
-                self.tail.pop_front();
-                self.omitted_lines = self.omitted_lines.saturating_add(1);
-            }
-            self.tail.push_back(line);
+            raw.extend(&self.current);
         }
+        // Keep multiline key markers until the complete excerpt is redacted.
+        let line = String::from_utf8_lossy(&raw).into_owned();
+        self.current.clear();
+        self.current_prefix.clear();
+        self.current_bytes = 0;
+        if self.tail.len() >= OUTPUT_TAIL_LINES {
+            self.tail.pop_front();
+        }
+        self.tail.push_back(line);
     }
 
     pub fn finish_excerpt(&mut self) -> String {
         if !self.current.is_empty() {
             self.finish_line();
         }
-        let mut combined = Vec::with_capacity(self.head.len() + self.tail.len());
-        combined.extend(self.head.iter().cloned());
-        combined.extend(self.tail.iter().cloned());
-        format_terminal_output_excerpt(&combined, None, self.omitted_lines)
+        let combined: Vec<String> = self.tail.iter().cloned().collect();
+        format_terminal_output_excerpt(&combined, None, 0)
     }
 }
 
@@ -950,7 +939,7 @@ impl HistoryJournal {
                 is_tui: is_tui_i64 != 0,
                 exit_code: row.get(10)?,
                 has_error_hint: has_err_i64 != 0,
-                output_excerpt: row.get(12)?,
+                output_excerpt: redact_output(&row.get::<_, String>(12)?),
             })
         })?;
         let mut out = Vec::new();
@@ -1125,7 +1114,7 @@ mod tests {
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef12345\n-----END OPENSSH PRIVATE KEY-----";
         assert!(!redact_output(pem).contains("abcdef12345"));
 
-        // Verify orphan `-----END` after head+tail truncation still scrubs trailing PEM body!
+        // Verify multiline private keys remain redacted in collected output.
         let mut collector = BoundedLineCollector::new();
         for i in 1..=20 {
             collector.push_bytes(format!("header-{i}\n").as_bytes());
@@ -1222,16 +1211,30 @@ mod tests {
     }
 
     #[test]
-    fn bounded_line_collector_caps_memory_and_keeps_head_and_tail() {
+    fn bounded_line_collector_keeps_last_1000_characters() {
         let mut collector = BoundedLineCollector::new();
-        for i in 1..=100 {
-            collector.push_bytes(format!("line-{i}\n").as_bytes());
+        let output = (1..=1500).map(|i| format!("行-{i}\n")).collect::<String>();
+        for chunk in output.as_bytes().chunks(7) {
+            collector.push_bytes(chunk);
         }
-        let excerpt = collector.finish_excerpt();
-        assert!(excerpt.contains("line-1\n"));
-        assert!(excerpt.contains("line-15\n"));
-        assert!(excerpt.contains("中间省略 60 行"));
-        assert!(excerpt.contains("line-100"));
-        assert!(!excerpt.contains("line-40\n"));
+        let expected = output
+            .trim_end()
+            .chars()
+            .rev()
+            .take(1000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<String>();
+        assert_eq!(collector.finish_excerpt(), expected);
+        assert_eq!(collector.finish_excerpt().chars().count(), 1000);
+
+        let long_line = format!("{}结尾", "长".repeat(5000));
+        let mut collector = BoundedLineCollector::new();
+        for chunk in long_line.as_bytes().chunks(11) {
+            collector.push_bytes(chunk);
+        }
+        let expected = format!("{}结尾", "长".repeat(998));
+        assert_eq!(collector.finish_excerpt(), expected);
     }
 }
