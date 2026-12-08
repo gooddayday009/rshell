@@ -305,6 +305,8 @@ pub struct Config {
     pub jumpserver: Option<crate::jumpserver::Saved>,
     #[serde(default)]
     pub ai: crate::ai::AiSettings,
+    #[serde(default)]
+    pub command_history: crate::cmd_history::CommandHistorySettings,
     pub schema_version: u32,
     pub profiles: Vec<Profile>,
     #[serde(default)]
@@ -411,6 +413,7 @@ pub struct Shortcuts {
     pub copy_selection: KeyBinding,
     pub search_terminal: KeyBinding,
     pub search_sessions: KeyBinding,
+    pub command_history: KeyBinding,
 }
 
 impl Default for Shortcuts {
@@ -425,6 +428,7 @@ impl Default for Shortcuts {
             copy_selection: KeyBinding::new("C", true, false, true),
             search_terminal: KeyBinding::new("F", true, false, true),
             search_sessions: KeyBinding::new("R", true, false, true),
+            command_history: KeyBinding::new("H", true, false, true),
         }
     }
 }
@@ -434,6 +438,7 @@ impl Shortcuts {
         self.repair_modifier_keys();
         self.migrate_shell_search();
         self.migrate_session_search();
+        self.migrate_command_history_conflict();
         if !self.valid() {
             *self = Self::default();
         }
@@ -441,10 +446,36 @@ impl Shortcuts {
 
     fn repair_modifier_keys(&mut self) {
         let defaults = Self::default();
-        for index in 0..9 {
+        for index in 0..10 {
             let broken = self.bindings()[index].is_modifier_only();
             if broken {
                 *self.binding_mut(index) = defaults.bindings()[index].clone();
+            }
+        }
+    }
+
+    fn migrate_command_history_conflict(&mut self) {
+        let existing = [
+            &self.new_local,
+            &self.close_tab,
+            &self.previous_tab,
+            &self.next_tab,
+            &self.previous_tab_alt,
+            &self.next_tab_alt,
+            &self.copy_selection,
+            &self.search_terminal,
+            &self.search_sessions,
+        ];
+        if existing.contains(&&self.command_history) {
+            for candidate in [
+                KeyBinding::new("H", true, false, true),
+                KeyBinding::new("H", true, true, false),
+                KeyBinding::new("H", false, true, true),
+            ] {
+                if !existing.contains(&&candidate) {
+                    self.command_history = candidate;
+                    break;
+                }
             }
         }
     }
@@ -470,7 +501,7 @@ impl Shortcuts {
         }
     }
 
-    pub fn bindings(&self) -> [&KeyBinding; 9] {
+    pub fn bindings(&self) -> [&KeyBinding; 10] {
         [
             &self.new_local,
             &self.close_tab,
@@ -481,6 +512,7 @@ impl Shortcuts {
             &self.copy_selection,
             &self.search_terminal,
             &self.search_sessions,
+            &self.command_history,
         ]
     }
 
@@ -495,6 +527,7 @@ impl Shortcuts {
             6 => &mut self.copy_selection,
             7 => &mut self.search_terminal,
             8 => &mut self.search_sessions,
+            9 => &mut self.command_history,
             _ => unreachable!(),
         }
     }
@@ -547,6 +580,33 @@ mod shortcut_tests {
         let saved: Config =
             serde_json::from_str(&serde_json::to_string(&restored).unwrap()).unwrap();
         assert_eq!(saved.shortcuts, restored.shortcuts);
+    }
+
+    #[test]
+    fn command_history_shortcut_defaults_to_ctrl_shift_h_and_resolves_legacy_conflict() {
+        let mut value = serde_json::to_value(Shortcuts::default()).unwrap();
+        value.as_object_mut().unwrap().remove("command_history");
+        let restored: Shortcuts = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            restored.command_history,
+            KeyBinding::new("H", true, false, true)
+        );
+        assert!(restored.valid());
+
+        let mut conflicted = Shortcuts {
+            search_terminal: KeyBinding::new("H", true, false, true),
+            ..Default::default()
+        };
+        conflicted.migrate();
+        assert!(conflicted.valid());
+        assert_eq!(
+            conflicted.search_terminal,
+            KeyBinding::new("H", true, false, true)
+        );
+        assert_ne!(
+            conflicted.command_history,
+            KeyBinding::new("H", true, false, true)
+        );
     }
 
     #[test]
@@ -805,6 +865,7 @@ pub enum DockSlotKind {
     Sessions,
     Sftp,
     AiChat,
+    CommandHistory,
     TerminalSlot,
 }
 
@@ -925,6 +986,7 @@ impl Default for Config {
             default_keep_alive: KeepAlive::default(),
             jumpserver: None,
             ai: Default::default(),
+            command_history: Default::default(),
             folders: vec![],
             session_order: vec![],
             profiles: vec![],
@@ -1085,6 +1147,7 @@ impl Config {
                 }
                 config.validate_folders()?;
                 config.ai.validate()?;
+                config.command_history.validate()?;
                 if config.scrollback_lines > MAX_SCROLLBACK_LINES {
                     bail!("终端回看上限必须在 0–100000 行之间");
                 }
@@ -1121,6 +1184,7 @@ impl Config {
         }
         self.validate_folders()?;
         self.ai.validate()?;
+        self.command_history.validate()?;
         let parent = path.parent().context("配置目录无效")?;
         fs::create_dir_all(parent)?;
         let tmp: PathBuf = parent.join(format!("config-{}.tmp", Uuid::new_v4()));

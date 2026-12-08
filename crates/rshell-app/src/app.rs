@@ -2,6 +2,8 @@
 mod agent_view;
 #[path = "ai_settings.rs"]
 mod ai_settings;
+#[path = "history_view.rs"]
+mod history_view;
 #[path = "jumpserver_view.rs"]
 mod jumpserver_view;
 #[path = "key_manager.rs"]
@@ -506,6 +508,7 @@ pub struct Tab {
     ssh_auth_waiting: bool,
     ssh_auth_pending_code: Option<PendingSshMfaCode>,
     transfer: transfer_view::Browser,
+    pub(crate) capture: history_view::TabCaptureTracker,
     #[cfg(test)]
     pub test_sent: Vec<ssh::Command>,
 }
@@ -1069,6 +1072,7 @@ impl Tab {
             terminal.bottom();
             self.pending_bottom = false;
         }
+        self.observe_input_before_send(&bytes);
         self.send(ssh::Command::Input(bytes));
     }
 }
@@ -1297,6 +1301,7 @@ enum TerminalLayout {
 pub struct App {
     #[cfg(windows)]
     mcp: mcp_view::State,
+    cmd_history: history_view::State,
     jumpserver: jumpserver_view::State,
     session_file_picker: Option<std::sync::mpsc::Receiver<Option<SessionFilePick>>>,
     session_file_password: Option<SessionFilePassword>,
@@ -1886,6 +1891,10 @@ impl App {
                 path.parent().unwrap().to_path_buf(),
                 &cc.egui_ctx,
             )?,
+            cmd_history: history_view::State::new(
+                path.parent().unwrap().to_path_buf(),
+                &cc.egui_ctx,
+            )?,
             jumpserver,
             session_file_picker: None,
             session_file_password: None,
@@ -2318,6 +2327,10 @@ impl App {
             17 => {
                 self.dock.toggle_tool(crate::dock_layout::DockItem::Sftp);
             }
+            18 => {
+                self.dock
+                    .toggle_tool(crate::dock_layout::DockItem::CommandHistory);
+            }
             _ => {}
         }
     }
@@ -2470,6 +2483,7 @@ impl App {
             ssh_auth_waiting: false,
             ssh_auth_pending_code: None,
             transfer: transfer_view::Browser::default(),
+            capture: history_view::TabCaptureTracker::default(),
             #[cfg(test)]
             test_sent: Vec::new(),
         }
@@ -2516,6 +2530,11 @@ impl App {
             }
             match completion.result {
                 Ok(Outcome::ImportedRsh(config, count)) => {
+                    if self.config.command_history.ignore_patterns
+                        != config.command_history.ignore_patterns
+                    {
+                        self.cmd_history.patterns_draft = None;
+                    }
                     self.config = config;
                     self.dock
                         .ensure_tool_visible(crate::dock_layout::DockItem::Sessions);
@@ -2529,12 +2548,22 @@ impl App {
                     self.message = format!("会话已导出：{}", path.display());
                 }
                 Ok(Outcome::RepairedNames(config, report)) => {
+                    if self.config.command_history.ignore_patterns
+                        != config.command_history.ignore_patterns
+                    {
+                        self.cmd_history.patterns_draft = None;
+                    }
                     self.config = config;
                     self.import_result = report.summary();
                     self.message = self.import_result.clone();
                     self.import_open = true;
                 }
                 Ok(Outcome::Imported(config, report)) => {
+                    if self.config.command_history.ignore_patterns
+                        != config.command_history.ignore_patterns
+                    {
+                        self.cmd_history.patterns_draft = None;
+                    }
                     self.config = config;
                     self.import_result = report.summary();
                     self.message = self.import_result.clone();
@@ -2553,6 +2582,11 @@ impl App {
                                 .unwrap()
                                 .set_history_limit(config.scrollback_lines);
                         }
+                    }
+                    if self.config.command_history.ignore_patterns
+                        != config.command_history.ignore_patterns
+                    {
+                        self.cmd_history.patterns_draft = None;
                     }
                     self.config = config;
                     if font_changed {
@@ -5124,6 +5158,9 @@ impl App {
                             DockItem::Sftp => {
                                 self.draw_sftp_body(ui);
                             }
+                            DockItem::CommandHistory => {
+                                self.draw_command_history_body(ui);
+                            }
                             DockItem::AiChat => {
                                 self.show_ai_chat = true;
                                 self.draw_ai_chat_body(ui);
@@ -5320,6 +5357,7 @@ impl App {
                                         );
                                     }
                                     DockItem::Sftp => self.draw_sftp_body(ui),
+                                    DockItem::CommandHistory => self.draw_command_history_body(ui),
                                     DockItem::AiChat => {
                                         self.show_ai_chat = true;
                                         self.draw_ai_chat_body(ui);
@@ -5632,7 +5670,7 @@ impl App {
                         0.0
                     };
                     let toolbar_w = if self.config.chrome.toolbar {
-                        190.0_f32.min(row1_rect.width() * 0.45)
+                        248.0_f32.min(row1_rect.width() * 0.48)
                     } else {
                         0.0
                     };
@@ -5686,6 +5724,7 @@ impl App {
                                             (tr("显示 / 隐藏会话管理器"), 7),
                                             (tr("显示 / 隐藏 AI 对话"), 11),
                                             (tr("显示 / 隐藏 SFTP 文件"), 17),
+                                            (tr("显示 / 隐藏本地命令历史"), 18),
                                             (tr("回到底部"), 6),
                                         ],
                                     ),
@@ -5930,9 +5969,11 @@ impl App {
                             |ui| {
                                 ui.set_clip_rect(right_rect);
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                for (item, label, id) in
-                                    [(DockItem::AiChat, "AI", 11), (DockItem::Sftp, "SFTP", 12)]
-                                {
+                                for (item, label, id) in [
+                                    (DockItem::AiChat, "AI", 11),
+                                    (DockItem::Sftp, "SFTP", 12),
+                                    (DockItem::CommandHistory, tr("历史"), 18),
+                                ] {
                                     let active = if item == DockItem::Sftp {
                                         self.tabs.iter().any(|t| t.transfer.open)
                                     } else {
@@ -6291,6 +6332,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         text_edit_clipboard_shortcuts(ctx, input);
     }
@@ -6308,6 +6353,7 @@ impl eframe::App for App {
         self.poll_shell_actions(ctx);
         #[cfg(windows)]
         self.poll_mcp(ctx);
+        self.tick_command_history(ctx);
         if ctx.input(|input| input.viewport().close_requested()) {
             if !self.exit_approved
                 && !self.smoke
@@ -6445,7 +6491,13 @@ impl eframe::App for App {
                 tab.focus = false;
             }
         }
-        if allow_terminal_input && !focus_session_search {
+        let focus_cmd_history = allow_terminal_input
+            && !focus_session_search
+            && consume_shortcut(&ctx, &self.config.shortcuts.command_history);
+        if focus_cmd_history {
+            self.open_and_focus_command_history();
+        }
+        if allow_terminal_input && !focus_session_search && !focus_cmd_history {
             if consume_shortcut(&ctx, &self.config.shortcuts.new_local) {
                 self.start_shell(&ctx, None);
                 allow_terminal_input = false;
@@ -6483,12 +6535,16 @@ impl eframe::App for App {
             dialog_blocks_terminal,
             self.tabs.get_mut(self.active),
         );
-        if ctx.memory(|m| m.has_focus(egui::Id::unique("session_search"))) {
+        if ctx.memory(|m| {
+            m.has_focus(egui::Id::unique("session_search"))
+                || m.has_focus(egui::Id::unique("cmd_history_search"))
+        }) {
             for tab in &mut self.tabs {
                 tab.focus = false;
             }
         }
-        let workspace_allow_input = allow_terminal_input && !focus_session_search;
+        let workspace_allow_input =
+            allow_terminal_input && !focus_session_search && !focus_cmd_history;
         let (search_keys, local_reopen, selection_for_ai) = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {

@@ -89,6 +89,7 @@ pub enum Action {
         custom_colors: Option<crate::config::CustomUiColors>,
     },
     Shortcuts(crate::config::Shortcuts),
+    CommandHistory(crate::cmd_history::CommandHistorySettings),
     SessionOption(SessionOption, bool),
     Preferences {
         font_size: Option<f32>,
@@ -616,6 +617,10 @@ impl<C: Credentials> State<C> {
                     bail!("快捷键不能重复，且必须包含 Ctrl 或 Alt；Enter、Tab、Esc 不可用");
                 }
                 candidate.shortcuts = shortcuts;
+            }
+            Action::CommandHistory(settings) => {
+                settings.validate()?;
+                candidate.command_history = settings;
             }
             Action::DefaultShell(shell) => candidate.session_options.default_shell = Some(shell),
             Action::DetectShellPaths { replace } => {

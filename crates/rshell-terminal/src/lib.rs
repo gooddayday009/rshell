@@ -70,6 +70,26 @@ pub struct Snapshot {
     pub history_size: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorLineSnapshot {
+    pub mode: TermMode,
+    pub history_size: usize,
+    pub history_limit: usize,
+    pub cursor_line: i32,
+    pub cursor_col: usize,
+    pub start_line: i32,
+    pub end_line: i32,
+    pub prefix_before_cursor: String,
+    pub full_text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutputCaptureSlice {
+    pub completed_lines: Vec<String>,
+    pub active_cursor_line: Option<String>,
+    pub omitted_lines: usize,
+}
+
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
@@ -290,6 +310,223 @@ impl Terminal {
         self.snapshot_cache
             .get_or_init(|| Arc::new(self.snapshot()))
             .clone()
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
+    pub fn is_alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    fn line_is_wrapped(&self, line: i32) -> bool {
+        let grid = self.term.grid();
+        if line < grid.topmost_line().0 || line > grid.bottommost_line().0 || self.size.cols == 0 {
+            return false;
+        }
+        grid[Point::new(Line(line), Column(self.size.cols - 1))]
+            .flags
+            .contains(Flags::WRAPLINE)
+    }
+
+    fn logical_line_bounds(&self, line: i32) -> (i32, i32) {
+        const MAX_WRAP_SPAN: i32 = 64;
+        let grid = self.term.grid();
+        let topmost = grid.topmost_line().0;
+        let bottommost = grid.bottommost_line().0;
+        let clamped = line.clamp(topmost, bottommost);
+        let mut start = clamped;
+        while start > topmost
+            && (clamped - start) < MAX_WRAP_SPAN
+            && self.line_is_wrapped(start - 1)
+        {
+            start -= 1;
+        }
+        let mut end = clamped;
+        while end < bottommost && (end - clamped) < MAX_WRAP_SPAN && self.line_is_wrapped(end) {
+            end += 1;
+        }
+        (start, end)
+    }
+
+    fn append_row_range(&self, line: i32, col_end: usize, out: &mut String) {
+        let grid = self.term.grid();
+        let limit = col_end.min(self.size.cols);
+        for col in 0..limit {
+            let cell = &grid[Point::new(Line(line), Column(col))];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            out.push(cell.c);
+            if let Some(extra) = cell.zerowidth() {
+                out.extend(extra);
+            }
+        }
+    }
+
+    fn read_logical_line(&self, start_line: i32, end_line: i32) -> String {
+        let mut out = String::new();
+        for line in start_line..=end_line {
+            if line < end_line {
+                self.append_row_range(line, self.size.cols, &mut out);
+            } else {
+                let mut tail = String::new();
+                self.append_row_range(line, self.size.cols, &mut tail);
+                out.push_str(tail.trim_end_matches(' '));
+            }
+        }
+        out
+    }
+
+    /// Lightweight O(cols) read of the logical line containing the cursor.
+    pub fn cursor_line_snapshot(&self) -> CursorLineSnapshot {
+        let grid = self.term.grid();
+        let point = grid.cursor.point;
+        let cursor_line = point.line.0;
+        let cursor_col = if grid.cursor.input_needs_wrap {
+            self.size.cols
+        } else {
+            point.column.0.min(self.size.cols)
+        };
+        let (start_line, end_line) = self.logical_line_bounds(cursor_line);
+
+        let mut prefix_before_cursor = String::new();
+        for line in start_line..cursor_line {
+            self.append_row_range(line, self.size.cols, &mut prefix_before_cursor);
+        }
+        self.append_row_range(cursor_line, cursor_col, &mut prefix_before_cursor);
+
+        let full_text = self.read_logical_line(start_line, end_line);
+        CursorLineSnapshot {
+            mode: *self.term.mode(),
+            history_size: grid.history_size(),
+            history_limit: self.history_limit,
+            cursor_line,
+            cursor_col,
+            start_line,
+            end_line,
+            prefix_before_cursor,
+            full_text,
+        }
+    }
+
+    /// Extract bounded logical output lines emitted after a submitted command line.
+    pub fn extract_output_since(
+        &self,
+        old_history_size: usize,
+        old_end_line: i32,
+        anchor_text: &str,
+        head_lines: usize,
+        tail_lines: usize,
+    ) -> OutputCaptureSlice {
+        if self.is_alt_screen() {
+            return OutputCaptureSlice::default();
+        }
+        let grid = self.term.grid();
+        let topmost = grid.topmost_line().0;
+        let bottommost = grid.bottommost_line().0;
+        let new_history_size = grid.history_size();
+        let (cur_start, cur_end) = self.logical_line_bounds(grid.cursor.point.line.0);
+
+        let mut cmd_end = if new_history_size >= old_history_size
+            && (self.history_limit == 0 || new_history_size < self.history_limit)
+        {
+            Some(old_end_line - (new_history_size - old_history_size) as i32)
+        } else {
+            None
+        };
+
+        // Verify or recover the command line via anchor scan when scrollback wraps or screen shifts.
+        let anchor_trimmed = anchor_text.trim_end_matches(' ');
+        if let Some(est) = cmd_end
+            && !anchor_trimmed.is_empty()
+            && est >= topmost
+            && est <= bottommost
+        {
+            let (s, e) = self.logical_line_bounds(est);
+            if self.read_logical_line(s, e) != anchor_trimmed {
+                cmd_end = None;
+            } else {
+                cmd_end = Some(e);
+            }
+        }
+
+        let mut capped_by_scan = false;
+        if cmd_end.is_none() && !anchor_trimmed.is_empty() {
+            let scan_floor = (cur_start - 600).max(topmost);
+            let mut probe = cur_start - 1;
+            while probe >= scan_floor {
+                let (s, e) = self.logical_line_bounds(probe);
+                if self.read_logical_line(s, e) == anchor_trimmed {
+                    cmd_end = Some(e);
+                    break;
+                }
+                probe = s - 1;
+            }
+            if cmd_end.is_none() && scan_floor > topmost {
+                capped_by_scan = true;
+            }
+        }
+
+        let first_output_line = match cmd_end {
+            Some(end) => (end + 1).max(topmost),
+            None if new_history_size < old_history_size => return OutputCaptureSlice::default(),
+            None => {
+                capped_by_scan = true;
+                (cur_start - 200).max(topmost)
+            }
+        };
+
+        // Bounded streaming collection: only materialize head_lines + tail_lines Strings!
+        let mut head_vec = Vec::with_capacity(head_lines);
+        let mut tail_ranges: std::collections::VecDeque<(i32, i32)> =
+            std::collections::VecDeque::with_capacity(tail_lines.max(1));
+        let mut total = 0usize;
+        let mut line = first_output_line;
+        while line < cur_start && line <= bottommost {
+            let (s, e) = self.logical_line_bounds(line);
+            let clamped_s = s.max(first_output_line);
+            total += 1;
+            if head_vec.len() < head_lines {
+                head_vec.push(self.read_logical_line(clamped_s, e));
+            } else if tail_lines > 0 {
+                if tail_ranges.len() >= tail_lines {
+                    tail_ranges.pop_front();
+                }
+                tail_ranges.push_back((clamped_s, e));
+            }
+            line = e + 1;
+        }
+
+        let active_cursor_line = if cur_start >= first_output_line && cur_start <= bottommost {
+            let text = self.read_logical_line(cur_start, cur_end);
+            (!text.is_empty()).then_some(text)
+        } else {
+            None
+        };
+
+        let budget = head_lines.saturating_add(tail_lines);
+        let mut omitted_lines = total.saturating_sub(budget);
+        let mut completed_lines = head_vec;
+        for (s, e) in tail_ranges {
+            completed_lines.push(self.read_logical_line(s, e));
+        }
+        if budget == 0 {
+            completed_lines.clear();
+        }
+        if capped_by_scan && omitted_lines == 0 {
+            omitted_lines = 1;
+        }
+
+        OutputCaptureSlice {
+            completed_lines,
+            active_cursor_line,
+            omitted_lines,
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -698,5 +935,82 @@ mod tests {
         let first = terminal.find("a", None, false).unwrap();
         let next = terminal.find("a", Some(first), false).unwrap();
         assert!(next > first);
+    }
+
+    #[test]
+    fn cursor_line_snapshot_handles_soft_wrap_wide_chars_and_mid_line_cursor() {
+        let mut terminal = Terminal::new(12, 4);
+        terminal.feed("root@主机# ".as_bytes());
+        let baseline = terminal.cursor_line_snapshot();
+        assert!(!terminal.is_alt_screen());
+        assert_eq!(baseline.prefix_before_cursor, "root@主机# ");
+        assert_eq!(baseline.full_text, "root@主机#");
+
+        // Feed a command that soft-wraps across rows, then move cursor left into the middle.
+        terminal.feed(b"systemctl status nginx");
+        terminal.feed(b"\x1b[5D"); // move cursor 5 cols left (before "nginx")
+        let snap = terminal.cursor_line_snapshot();
+        assert!(snap.end_line > snap.start_line);
+        assert_eq!(snap.full_text, "root@主机# systemctl status nginx");
+        assert_eq!(snap.prefix_before_cursor, "root@主机# systemctl status ");
+    }
+
+    #[test]
+    fn alt_screen_detection_and_output_extraction_across_scrollback_wrap() {
+        let mut terminal = Terminal::with_history(30, 3, 6);
+        terminal.feed(b"root@web:~# nginx -t");
+        let submitted = terminal.cursor_line_snapshot();
+        terminal.feed(b"\r\n");
+        terminal.feed(b"nginx: [emerg] bad directive\r\n");
+        terminal.feed(b"nginx: test failed\r\n");
+        terminal.feed(b"root@web:~# ");
+
+        let slice = terminal.extract_output_since(
+            submitted.history_size,
+            submitted.end_line,
+            &submitted.full_text,
+            15,
+            25,
+        );
+        assert_eq!(
+            slice.completed_lines,
+            vec!["nginx: [emerg] bad directive", "nginx: test failed"]
+        );
+        assert_eq!(slice.active_cursor_line.as_deref(), Some("root@web:~#"));
+        assert_eq!(slice.omitted_lines, 0);
+
+        // Entering vim (?1049h) switches to ALT_SCREEN and suppresses extraction.
+        terminal.feed(b"\x1b[?1049h~ vim buffer\r\n:wq");
+        assert!(terminal.is_alt_screen());
+        let alt_slice = terminal.extract_output_since(
+            submitted.history_size,
+            submitted.end_line,
+            &submitted.full_text,
+            15,
+            25,
+        );
+        assert!(alt_slice.completed_lines.is_empty());
+        terminal.feed(b"\x1b[?1049l");
+        assert!(!terminal.is_alt_screen());
+
+        // Overflow scrollback cap (history_limit = 6) and verify head+tail bounding + anchor recovery.
+        terminal.feed(b"seq 1 10");
+        let seq_snap = terminal.cursor_line_snapshot();
+        terminal.feed(b"\r\n");
+        for i in 1..=8 {
+            terminal.feed(format!("out-{i}\r\n").as_bytes());
+        }
+        terminal.feed(b"root@web:~# ");
+        let bounded = terminal.extract_output_since(
+            seq_snap.history_size,
+            seq_snap.end_line,
+            &seq_snap.full_text,
+            2,
+            2,
+        );
+        assert_eq!(bounded.completed_lines.len(), 4);
+        assert_eq!(bounded.completed_lines[2], "out-7");
+        assert_eq!(bounded.completed_lines[3], "out-8");
+        assert!(bounded.omitted_lines > 0);
     }
 }

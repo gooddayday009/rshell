@@ -325,26 +325,231 @@ pub fn apply_native_window_chrome(frame: &eframe::Frame, colors: Colors, dark: b
     let RawWindowHandle::Win32(window) = handle.as_raw() else {
         return false;
     };
+    let hwnd = window.hwnd.get() as *mut c_void;
     let colorref =
         |rgb: [u8; 3]| u32::from(rgb[0]) | (u32::from(rgb[1]) << 8) | (u32::from(rgb[2]) << 16);
+    let bg_colorref = colorref(colors.background);
     let attributes = [
         (20, u32::from(dark)),
         (34, colorref(colors.border)),
-        (35, colorref(colors.background)),
+        (35, bg_colorref),
         (36, colorref(colors.foreground)),
     ];
     for (attribute, value) in attributes {
         // Unsupported attributes are ignored by older Windows versions.
         unsafe {
             DwmSetWindowAttribute(
-                window.hwnd.get() as *mut c_void,
+                hwnd,
                 attribute,
                 &value as *const u32 as *const c_void,
                 std::mem::size_of::<u32>() as u32,
             );
         }
     }
+    win32_top_gap::install_or_update(hwnd, bg_colorref);
     true
+}
+
+#[cfg(windows)]
+mod win32_top_gap {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    const SUBCLASS_ID: usize = 0x5253_484C;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const WM_NCPAINT: u32 = 0x0085;
+    const WM_NCACTIVATE: u32 = 0x0086;
+    const RDW_INVALIDATE: u32 = 0x0001;
+    const RDW_UPDATENOW: u32 = 0x0100;
+    const RDW_FRAME: u32 = 0x0400;
+    const BPBF_TOPDOWNDIB: i32 = 2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    type SubclassProc = unsafe extern "system" fn(
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        uid_subclass: usize,
+        dw_ref_data: usize,
+    ) -> isize;
+
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(
+            hwnd: *mut c_void,
+            pfn_subclass: SubclassProc,
+            uid_subclass: usize,
+            dw_ref_data: usize,
+        ) -> i32;
+        fn GetWindowSubclass(
+            hwnd: *mut c_void,
+            pfn_subclass: SubclassProc,
+            uid_subclass: usize,
+            pdw_ref_data: *mut usize,
+        ) -> i32;
+        fn RemoveWindowSubclass(
+            hwnd: *mut c_void,
+            pfn_subclass: SubclassProc,
+            uid_subclass: usize,
+        ) -> i32;
+        fn DefSubclassProc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+        fn ClientToScreen(hwnd: *mut c_void, point: *mut Point) -> i32;
+        fn FillRect(hdc: *mut c_void, rect: *const Rect, hbr: *mut c_void) -> i32;
+        fn RedrawWindow(
+            hwnd: *mut c_void,
+            rect: *const Rect,
+            rgn: *mut c_void,
+            flags: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateSolidBrush(color: u32) -> *mut c_void;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+    }
+
+    #[link(name = "uxtheme")]
+    unsafe extern "system" {
+        fn BufferedPaintInit() -> i32;
+        fn BufferedPaintUnInit() -> i32;
+        fn BeginBufferedPaint(
+            hdc_target: *mut c_void,
+            rc_target: *const Rect,
+            format: i32,
+            paint_params: *const c_void,
+            phdc: *mut *mut c_void,
+        ) -> *mut c_void;
+        fn BufferedPaintSetAlpha(
+            h_buffered_paint: *mut c_void,
+            prc: *const Rect,
+            alpha: u8,
+        ) -> i32;
+        fn EndBufferedPaint(h_buffered_paint: *mut c_void, f_update_target: i32) -> i32;
+    }
+
+    /// 遮盖 winit 无边框阴影在非最大化窗口顶部留出的 1px 非客户区缝隙。
+    pub fn install_or_update(hwnd: *mut c_void, bg_colorref: u32) {
+        unsafe {
+            let mut existing = 0usize;
+            let already_installed =
+                GetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, &mut existing) != 0;
+            if !already_installed {
+                let _ = BufferedPaintInit();
+            }
+            if SetWindowSubclass(hwnd, subclass_proc, SUBCLASS_ID, bg_colorref as usize) != 0 {
+                let _ = RedrawWindow(
+                    hwnd,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW,
+                );
+            } else if !already_installed {
+                let _ = BufferedPaintUnInit();
+            }
+        }
+    }
+
+    unsafe fn paint_top_nc_strip(hwnd: *mut c_void, bg_colorref: u32) {
+        let mut win_rect = Rect::default();
+        if unsafe { GetWindowRect(hwnd, &mut win_rect) } == 0 {
+            return;
+        }
+        let mut client_origin = Point::default();
+        if unsafe { ClientToScreen(hwnd, &mut client_origin) } == 0 {
+            return;
+        }
+        let top_nc = client_origin.y - win_rect.top;
+        let width = win_rect.right - win_rect.left;
+        if !should_paint_top_nc_strip(top_nc, width) {
+            return;
+        }
+        let hdc = unsafe { GetWindowDC(hwnd) };
+        if hdc.is_null() {
+            return;
+        }
+        let strip = Rect {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: top_nc,
+        };
+        let brush = unsafe { CreateSolidBrush(bg_colorref) };
+        if !brush.is_null() {
+            let mut mem_dc = ptr::null_mut();
+            let hbp = unsafe {
+                BeginBufferedPaint(hdc, &strip, BPBF_TOPDOWNDIB, ptr::null(), &mut mem_dc)
+            };
+            if !hbp.is_null() && !mem_dc.is_null() {
+                unsafe {
+                    FillRect(mem_dc, &strip, brush);
+                    BufferedPaintSetAlpha(hbp, &strip, 255);
+                    EndBufferedPaint(hbp, 1);
+                }
+            } else {
+                unsafe {
+                    FillRect(hdc, &strip, brush);
+                }
+            }
+            unsafe {
+                DeleteObject(brush);
+            }
+        }
+        unsafe {
+            ReleaseDC(hwnd, hdc);
+        }
+    }
+
+    /// 仅填充 winit undecorated_shadow 在顶边留出的极窄非客户区缝隙（通常为 1px）。
+    pub(super) fn should_paint_top_nc_strip(top_nc: i32, width: i32) -> bool {
+        (1..=4).contains(&top_nc) && width > 0
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        uid_subclass: usize,
+        dw_ref_data: usize,
+    ) -> isize {
+        match msg {
+            WM_NCPAINT | WM_NCACTIVATE => {
+                let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                unsafe { paint_top_nc_strip(hwnd, dw_ref_data as u32) };
+                res
+            }
+            WM_NCDESTROY => {
+                let _ = unsafe { RemoveWindowSubclass(hwnd, subclass_proc, uid_subclass) };
+                let _ = unsafe { BufferedPaintUnInit() };
+                unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+            }
+            _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+        }
+    }
 }
 
 pub fn apply_palette(ctx: &egui::Context, config: &Config) {
@@ -396,5 +601,34 @@ pub fn apply_palette(ctx: &egui::Context, config: &Config) {
             v.selection.bg_fill = color(mix(c.background, c.primary, 0.35));
             v.selection.stroke = egui::Stroke::new(1.0, fg);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn top_nc_strip_only_targets_narrow_borderless_gap() {
+        assert!(win32_top_gap::should_paint_top_nc_strip(1, 1180));
+        assert!(win32_top_gap::should_paint_top_nc_strip(2, 800));
+        assert!(!win32_top_gap::should_paint_top_nc_strip(0, 1920));
+        assert!(!win32_top_gap::should_paint_top_nc_strip(-1, 1920));
+        assert!(!win32_top_gap::should_paint_top_nc_strip(31, 1180));
+        assert!(!win32_top_gap::should_paint_top_nc_strip(1, 0));
+    }
+
+    #[test]
+    fn apply_palette_sets_opaque_panel_fill_for_clear_color() {
+        let ctx = egui::Context::default();
+        let config = Config::default();
+        apply_palette(&ctx, &config);
+        for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
+            let expected = color(colors(&config, dark).background);
+            let actual = ctx.style_of(theme).visuals.panel_fill;
+            assert_eq!(actual, expected);
+            assert_eq!(actual.a(), 255);
+        }
     }
 }

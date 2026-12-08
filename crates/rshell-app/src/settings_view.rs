@@ -687,6 +687,7 @@ pub(super) enum SettingsPage {
     Shortcuts,
     Session,
     Connection,
+    History,
     Ai,
     Mcp,
 }
@@ -738,6 +739,7 @@ impl App {
                             (SettingsPage::Session, tr("会话")),
                             (SettingsPage::Connection, tr("连接与保活")),
                             (SettingsPage::Shortcuts, tr("快捷键")),
+                            (SettingsPage::History, tr("命令历史")),
                             (SettingsPage::Ai, "AI"),
                             #[cfg(windows)]
                             (SettingsPage::Mcp, "MCP"),
@@ -1006,6 +1008,7 @@ impl App {
                             SettingsPage::Connection => self.draw_connection_settings(ui),
                             SettingsPage::Shortcuts => self.draw_shortcut_settings(ui),
                             SettingsPage::Session => self.draw_session_settings(ui),
+                            SettingsPage::History => self.draw_command_history_settings(ui),
                             SettingsPage::Ai => self.draw_ai_settings(ui),
                             SettingsPage::Mcp => {}
                         }
@@ -1047,11 +1050,18 @@ impl App {
                     .collect();
                 commands != self.config.ai.blocked_commands
             });
+            let history_patterns_dirty = self
+                .cmd_history
+                .patterns_draft
+                .as_ref()
+                .is_some_and(|draft| *draft != self.config.command_history.ignore_patterns);
             let dirty = scrollback_dirty
                 || keep_alive_dirty
                 || self.shortcut_capture.is_some()
                 || claude_dirty
                 || blocklist_dirty
+                || history_patterns_dirty
+                || self.cmd_history.confirm_clear
                 || self.ai_editor.is_some()
                 || self.ai_delete.is_some()
                 || !self.pending.is_empty();
@@ -1072,6 +1082,9 @@ impl App {
             self.keep_alive_draft = None;
             self.claude_draft = None;
             self.ai_blocklist_draft = None;
+            self.cmd_history.patterns_draft = None;
+            self.cmd_history.patterns_error.clear();
+            self.cmd_history.confirm_clear = false;
         }
     }
 
@@ -1091,6 +1104,7 @@ impl App {
             "复制终端选区",
             "查找终端内容",
             "会话搜索",
+            "本地命令历史",
         ];
         let shortcuts = self.config.shortcuts.clone();
         let bindings = shortcuts.bindings();

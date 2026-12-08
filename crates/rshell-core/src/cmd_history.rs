@@ -1,0 +1,1075 @@
+use crate::config::{Profile, Protocol};
+use anyhow::{Context, Result, bail, ensure};
+use regex::{Regex, RegexSet};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+pub const MAX_RECORDS: usize = 5000;
+pub const MAX_COMMAND_BYTES: usize = 4096;
+pub const MAX_OUTPUT_BYTES: usize = 4096;
+pub const MAX_IGNORE_PATTERNS_BYTES: usize = 8192;
+pub const OUTPUT_HEAD_LINES: usize = 15;
+pub const OUTPUT_TAIL_LINES: usize = 25;
+const MAX_RECORD_JSON_BYTES: usize = 24 * 1024;
+const MAX_COLLECTOR_LINE_BYTES: usize = 512;
+
+fn enabled_true() -> bool {
+    true
+}
+
+pub fn default_ignore_patterns() -> String {
+    "^(clear|cls|exit|logout)$\n^:(w|q|wq|wq!|q!|x|x!|e!|qall!?)$".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CommandHistorySettings {
+    #[serde(default = "enabled_true")]
+    pub enabled: bool,
+    #[serde(default = "enabled_true")]
+    pub capture_output: bool,
+    /// Suppress capture while TermMode::ALT_SCREEN is active (protects vim/less/htop from noise).
+    #[serde(default = "enabled_true")]
+    pub ignore_alt_screen: bool,
+    #[serde(default = "default_ignore_patterns")]
+    pub ignore_patterns: String,
+}
+
+impl Default for CommandHistorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            capture_output: true,
+            ignore_alt_screen: true,
+            ignore_patterns: default_ignore_patterns(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct CompiledIgnoreRules(Option<RegexSet>);
+
+impl CompiledIgnoreRules {
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.as_ref().is_some_and(|set| set.is_match(text))
+    }
+}
+
+impl CommandHistorySettings {
+    pub fn validate(&self) -> Result<()> {
+        if self.ignore_patterns.len() > MAX_IGNORE_PATTERNS_BYTES {
+            bail!("命令历史忽略规则长度不能超过 8192 字节");
+        }
+        let _ = self.compile_ignore_rules()?;
+        Ok(())
+    }
+
+    pub fn compile_ignore_rules(&self) -> Result<CompiledIgnoreRules> {
+        let patterns: Vec<&str> = self
+            .ignore_patterns
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        if patterns.is_empty() {
+            return Ok(CompiledIgnoreRules(None));
+        }
+        if patterns.len() > 128 {
+            bail!("命令历史忽略规则最多支持 128 条");
+        }
+        RegexSet::new(patterns)
+            .map(|set| CompiledIgnoreRules(Some(set)))
+            .context("命令历史忽略正则无效")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandSource {
+    #[default]
+    Manual,
+    Paste,
+    Cli,
+    Mcp,
+    Ai,
+}
+
+impl CommandSource {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Manual => "手动输入",
+            Self::Paste => "粘贴",
+            Self::Cli => "CLI",
+            Self::Mcp => "MCP",
+            Self::Ai => "AI",
+        }
+    }
+
+    pub fn label_en(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::Paste => "Paste",
+            Self::Cli => "CLI",
+            Self::Mcp => "MCP",
+            Self::Ai => "AI",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommandRecord {
+    pub id: Uuid,
+    pub timestamp_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub host_key: String,
+    pub host_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_hint: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub source: CommandSource,
+    #[serde(default)]
+    pub is_tui: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub has_error_hint: bool,
+    #[serde(default)]
+    pub output_excerpt: String,
+}
+
+pub fn now_timestamp_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+pub fn display_timestamp_ms(ts_ms: i64) -> String {
+    let secs = ts_ms.div_euclid(1000);
+    time::OffsetDateTime::from_unix_timestamp(secs)
+        .map(|utc| {
+            format!(
+                "{} {:02}:{:02}:{:02} UTC",
+                utc.date(),
+                utc.hour(),
+                utc.minute(),
+                utc.second()
+            )
+        })
+        .unwrap_or_default()
+}
+
+pub fn display_relative_age(ts_ms: i64, now_ms: i64, english: bool) -> String {
+    let delta_secs = now_ms.saturating_sub(ts_ms).max(0) / 1000;
+    if delta_secs < 5 {
+        if english {
+            "just now".into()
+        } else {
+            "刚刚".into()
+        }
+    } else if delta_secs < 60 {
+        if english {
+            format!("{delta_secs}s ago")
+        } else {
+            format!("{delta_secs} 秒前")
+        }
+    } else if delta_secs < 3600 {
+        let m = delta_secs / 60;
+        if english {
+            format!("{m}m ago")
+        } else {
+            format!("{m} 分钟前")
+        }
+    } else if delta_secs < 86400 {
+        let h = delta_secs / 3600;
+        if english {
+            format!("{h}h ago")
+        } else {
+            format!("{h} 小时前")
+        }
+    } else {
+        let d = delta_secs / 86400;
+        if english {
+            format!("{d}d ago")
+        } else {
+            format!("{d} 天前")
+        }
+    }
+}
+
+pub fn display_duration_ms(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        let mins = ms / 60_000;
+        let secs = (ms % 60_000) / 1000;
+        format!("{mins}m{secs:02}s")
+    }
+}
+
+/// Normalize `(host_key, host_label)` across GUI tabs, MCP, AI, and `rshell-cli`
+/// so commands targeting the same host aggregate cleanly.
+pub fn host_identity(
+    profile: &Profile,
+    is_local: bool,
+    jumpserver_asset_label: Option<&str>,
+) -> (String, String) {
+    if is_local {
+        let label = if profile.name.trim().is_empty() {
+            "Local Shell".to_string()
+        } else {
+            profile.name.trim().to_string()
+        };
+        let key = format!("local:{}", label.to_ascii_lowercase());
+        return (key, label);
+    }
+    if let Some(asset) = jumpserver_asset_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return (
+            format!("jumpserver:{}", asset.to_lowercase()),
+            asset.to_string(),
+        );
+    }
+    let endpoint = profile.endpoint();
+    let key = match profile.protocol {
+        Protocol::Ssh => format!("ssh:{}", endpoint.to_lowercase()),
+        Protocol::Telnet => endpoint.to_lowercase(),
+        Protocol::Serial => format!("serial:{}", profile.serial.port_name.to_ascii_uppercase()),
+    };
+    let label = if profile.name.trim().is_empty() || profile.name == "新会话" {
+        endpoint
+    } else {
+        profile.name.trim().to_string()
+    };
+    (key, label)
+}
+
+struct RedactRules {
+    url_creds: Regex,
+    sshpass: Regex,
+    curl_user_flag: Regex,
+    cli_secret_flag: Regex,
+    login_short_pass: Regex,
+    openssl_pass: Regex,
+    mysql_short_pass: Regex,
+    redis_auth_flag: Regex,
+    ps_secure: Regex,
+    kv_secret: Regex,
+    auth_header: Regex,
+    known_tokens: Regex,
+    builtin_vi_cmd: Regex,
+    fallback_prompt: Regex,
+}
+
+fn rules() -> &'static RedactRules {
+    static RULES: OnceLock<RedactRules> = OnceLock::new();
+    RULES.get_or_init(|| RedactRules {
+        url_creds: Regex::new(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@:]*:[^/\s@]+)@").unwrap(),
+        sshpass: Regex::new(r"(?i)\b(sshpass\s+-p\s*)(\x22[^\x22]*\x22|'[^']*'|[^\s;|&]+)")
+            .unwrap(),
+        curl_user_flag: Regex::new(
+            r"(?i)(\s(?:-u|--user)(?:\s+|=))(\x22[^\x22\r\n]*:[^\x22\r\n]*\x22|'[^'\r\n]*:[^'\r\n]*'|[^\s;|&:'\x22]*:[^\s;|&'\x22]+)",
+        )
+        .unwrap(),
+        cli_secret_flag: Regex::new(
+            r"(?i)(--(?:[a-z0-9-]+-)?(?:password|passwd|pass|pwd|secret|token|api-?key|access-?key|secret-?key|private-?key|client-?secret|auth-?token|passphrase)(?:\s+|=))(\x22[^\x22]*\x22|'[^']*'|[^\s;|&]+)",
+        )
+        .unwrap(),
+        login_short_pass: Regex::new(
+            r"(?i)\b((?:docker|podman|helm|nerdctl)\b[^\n;|]*?\blogin\b[^\n;|]*?\s-p\s*)(\x22[^\x22]*\x22|'[^']*'|[^\s;|&]+)",
+        )
+        .unwrap(),
+        openssl_pass: Regex::new(r"(?i)\b(pass:)(\x22[^\x22]*\x22|'[^']*'|[^\s;|&]+)").unwrap(),
+        mysql_short_pass: Regex::new(
+            r"(?i)\b((?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n;|]*?\s-p)([^\s;|&'\x22]+|\x22[^\x22]*\x22|'[^']*')",
+        )
+        .unwrap(),
+        redis_auth_flag: Regex::new(
+            r"(?i)\b(redis-cli\b[^\n;|]*?\s-a\s+)(\x22[^\x22]*\x22|'[^']*'|[^\s;|&]+)",
+        )
+        .unwrap(),
+        ps_secure: Regex::new(
+            r"(?i)\b(ConvertTo-SecureString\s+(?:-String\s+)?)(\x22[^\x22]*\x22|'[^']*'|[^\s|;]+)",
+        )
+        .unwrap(),
+        kv_secret: Regex::new(
+            r"(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token|passphrase))(\s*[:=]\s*)(\x22[^\x22]*\x22|'[^']*'|[^\s;|&,]+)",
+        )
+        .unwrap(),
+        auth_header: Regex::new(
+            r"(?i)\b(authorization\s*[:=]\s*(?:bearer|basic|token|digest)\s+)([^\s\x22'|;&]+)",
+        )
+        .unwrap(),
+        known_tokens: Regex::new(
+            r"\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})\b",
+        )
+        .unwrap(),
+        builtin_vi_cmd: Regex::new(r"^:(w|q|wq|wq!|q!|x|x!|e!|qall!?)$").unwrap(),
+        fallback_prompt: Regex::new(
+            r"^(?:\([^)\r\n]{1,48}\)\s+)?(?:PS\s+([A-Za-z]:\\[^>\r\n]*)>\s*|RShell\s+([^>\r\n]+)>\s*|([A-Za-z]:\\[^>\r\n]*)>\s*|\[?[\w.-]+@[\w.-]+(?:[:\s]([^\]$#>%\r\n]{1,120}))?\]?\s*[$#>%]\s+|[a-zA-Z0-9_.-]{1,24}-\d+\.\d+[$#]\s+|[❯➜]\s+)",
+        )
+        .unwrap(),
+    })
+}
+
+fn sanitize_controls(text: &str) -> String {
+    text.chars()
+        .filter_map(|c| match c {
+            '\t' => Some(' '),
+            '\n' => Some('\n'),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+fn truncate_utf8(mut s: String, max_bytes: usize) -> String {
+    if s.len() > max_bytes {
+        let end = s.floor_char_boundary(max_bytes);
+        s.truncate(end);
+    }
+    s
+}
+
+fn redact_common(text: &str, max_bytes: usize) -> String {
+    let cleaned = sanitize_controls(text);
+    let raw_lines: Vec<&str> = cleaned.split('\n').collect();
+    let mut redacted_lines: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut pem = false;
+    let mut last_omission_boundary = 0usize;
+
+    for line in raw_lines {
+        if line.starts_with("... [") && line.ends_with("] ...") {
+            // Head/tail omission boundary: reset forward PEM state, remember boundary for orphan `-----END`.
+            pem = false;
+            redacted_lines.push(line.to_string());
+            last_omission_boundary = redacted_lines.len();
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let begin_pos = lower.rfind("-----begin ");
+        let end_pos = lower.rfind("-----end ");
+        if begin_pos.is_some() {
+            pem = true;
+        }
+        if !pem && end_pos.is_some() {
+            // Orphan `-----END` (its `-----BEGIN` was truncated into the omitted middle section):
+            // retroactively scrub every line from `last_omission_boundary` through this line!
+            for prev in &mut redacted_lines[last_omission_boundary..] {
+                *prev = "[已遮盖密钥块]".to_string();
+            }
+            redacted_lines.push("[已遮盖密钥块]".to_string());
+            continue;
+        }
+        if pem {
+            redacted_lines.push("[已遮盖密钥块]".to_string());
+            if let Some(end) = end_pos
+                && begin_pos.is_none_or(|begin| end > begin)
+            {
+                pem = false;
+            }
+            continue;
+        }
+        redacted_lines.push(line.to_string());
+    }
+    let lines_out = redacted_lines.join("\n");
+
+    let r = rules();
+    let mut out = r
+        .url_creds
+        .replace_all(&lines_out, "${1}[已遮盖]@")
+        .into_owned();
+    out = r.sshpass.replace_all(&out, "${1}[已遮盖]").into_owned();
+    out = r
+        .curl_user_flag
+        .replace_all(&out, "${1}[已遮盖]")
+        .into_owned();
+    out = r
+        .cli_secret_flag
+        .replace_all(&out, "${1}[已遮盖]")
+        .into_owned();
+    out = r
+        .login_short_pass
+        .replace_all(&out, "${1}[已遮盖]")
+        .into_owned();
+    out = r
+        .openssl_pass
+        .replace_all(&out, "${1}[已遮盖]")
+        .into_owned();
+    out = r
+        .mysql_short_pass
+        .replace_all(&out, "${1}[已遮盖]")
+        .into_owned();
+    out = r
+        .redis_auth_flag
+        .replace_all(&out, "${1}[已遮盖]")
+        .into_owned();
+    out = r.ps_secure.replace_all(&out, "${1}[已遮盖]").into_owned();
+    out = r.auth_header.replace_all(&out, "${1}[已遮盖]").into_owned();
+    out = r
+        .kv_secret
+        .replace_all(&out, "${1}${2}[已遮盖]")
+        .into_owned();
+    out = r
+        .known_tokens
+        .replace_all(&out, "[已遮盖令牌]")
+        .into_owned();
+    truncate_utf8(out, max_bytes)
+}
+
+pub fn redact_command(command: &str) -> String {
+    redact_common(command.trim(), MAX_COMMAND_BYTES)
+}
+
+pub fn redact_output(output: &str) -> String {
+    redact_common(output.trim_end(), MAX_OUTPUT_BYTES)
+}
+
+pub fn is_secret_prompt(prompt_or_line: &str) -> bool {
+    let trimmed = prompt_or_line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    let ends_like_prompt = trimmed.ends_with(':')
+        || trimmed.ends_with('：')
+        || lower.ends_with(")?")
+        || lower.ends_with("]?");
+    if !ends_like_prompt {
+        return false;
+    }
+    [
+        "password",
+        "passphrase",
+        "secret",
+        "verification code",
+        "one-time",
+        "otp",
+        "mfa",
+        "2fa",
+        "pin",
+        "token",
+        "密码",
+        "口令",
+        "验证码",
+        "动态码",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+pub fn is_interactive_confirmation_prompt(prompt_or_line: &str) -> bool {
+    let lower = prompt_or_line.trim().to_ascii_lowercase();
+    [
+        "[y/n]",
+        "(y/n)",
+        "(yes/no",
+        "[yes/no",
+        "press enter to continue",
+        "hit enter to continue",
+        "--more--",
+        "(end)",
+    ]
+    .iter()
+    .any(|pat| lower.ends_with(pat) || lower.contains(pat))
+}
+
+pub fn should_ignore_command(
+    command: &str,
+    prompt_context: Option<&str>,
+    custom_ignore: &CompiledIgnoreRules,
+) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if rules().builtin_vi_cmd.is_match(trimmed) {
+        return true;
+    }
+    if let Some(prompt) = prompt_context
+        && is_interactive_confirmation_prompt(prompt)
+        && matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "y" | "n" | "yes" | "no" | "q"
+        )
+    {
+        return true;
+    }
+    if custom_ignore.is_match(trimmed) {
+        return true;
+    }
+    false
+}
+
+/// Extract `(command, cwd_hint)` from a terminal logical line using either the captured
+/// prompt baseline or common shell prompt patterns.
+pub fn extract_command_from_line(
+    full_line: &str,
+    prompt_baseline: Option<&str>,
+) -> (String, Option<String>) {
+    if let Some(baseline) = prompt_baseline.filter(|b| !b.is_empty()) {
+        let base_trimmed = baseline.trim_end_matches(' ');
+        if full_line == base_trimmed {
+            return (String::new(), extract_cwd_from_prompt(baseline));
+        }
+        if let Some(rest) = full_line.strip_prefix(baseline) {
+            return (rest.trim().to_string(), extract_cwd_from_prompt(baseline));
+        }
+        if !base_trimmed.is_empty()
+            && let Some(rest) = full_line.strip_prefix(base_trimmed)
+            && rest.starts_with(' ')
+        {
+            return (rest.trim().to_string(), extract_cwd_from_prompt(baseline));
+        }
+    }
+
+    if let Some(caps) = rules().fallback_prompt.captures(full_line) {
+        let m = caps.get(0).unwrap();
+        let rest = full_line[m.end()..].trim().to_string();
+        let cwd = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .or_else(|| caps.get(3))
+            .or_else(|| caps.get(4))
+            .map(|c| c.as_str().trim().to_string())
+            .filter(|s| !s.is_empty());
+        return (rest, cwd);
+    }
+
+    (full_line.trim().to_string(), None)
+}
+
+pub fn extract_cwd_from_prompt(prompt: &str) -> Option<String> {
+    let caps = rules().fallback_prompt.captures(prompt)?;
+    caps.get(1)
+        .or_else(|| caps.get(2))
+        .or_else(|| caps.get(3))
+        .or_else(|| caps.get(4))
+        .map(|c| c.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn looks_like_shell_prompt(line: &str) -> bool {
+    let trimmed = line.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(caps) = rules().fallback_prompt.captures(trimmed)
+        && caps.get(0).unwrap().end() == trimmed.len()
+    {
+        return true;
+    }
+    // Common bare prompts at end of output: `root@host:~#`, `sh-5.1$`, `>>>`
+    (trimmed.ends_with('#')
+        || trimmed.ends_with('$')
+        || trimmed.ends_with('%')
+        || trimmed.ends_with('>'))
+        && trimmed.len() <= 140
+        && !trimmed.contains("-->")
+        && !trimmed.starts_with('<')
+}
+
+pub fn detect_error_hint(output: &str, exit_code: Option<i32>) -> bool {
+    if let Some(code) = exit_code {
+        return code != 0;
+    }
+    if output.trim().is_empty() {
+        return false;
+    }
+    let lower = output.to_ascii_lowercase();
+    [
+        "command not found",
+        "not recognized as the name of a cmdlet",
+        "not recognized as an internal or external command",
+        "no such file or directory",
+        "permission denied",
+        "access is denied",
+        "operation not permitted",
+        "connection refused",
+        "connection timed out",
+        "no route to host",
+        "network is unreachable",
+        "address already in use",
+        "no space left on device",
+        "disk quota exceeded",
+        "segmentation fault",
+        "traceback (most recent call last)",
+        "fullyqualifiederrorid",
+        "parsererror",
+        "syntax error",
+        "unknown directive",
+        "test failed",
+        "[emerg]",
+        "[crit]",
+        "[alert]",
+        "fatal:",
+        "fatal ",
+        "panic:",
+        "error:",
+        "failed to ",
+        "authentication failed",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Assemble a bounded, redacted output excerpt from captured terminal logical lines.
+pub fn format_terminal_output_excerpt(
+    completed_lines: &[String],
+    active_cursor_line: Option<&str>,
+    omitted_lines: usize,
+) -> String {
+    let mut lines: Vec<&str> = completed_lines.iter().map(String::as_str).collect();
+    if let Some(cursor_line) = active_cursor_line
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        && !looks_like_shell_prompt(cursor_line)
+        && !is_secret_prompt(cursor_line)
+    {
+        lines.push(cursor_line);
+    }
+    // Trim leading/trailing blank lines.
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+
+    let mut raw = String::new();
+    if omitted_lines > 0 && lines.len() > OUTPUT_HEAD_LINES {
+        for line in &lines[..OUTPUT_HEAD_LINES] {
+            raw.push_str(line);
+            raw.push('\n');
+        }
+        raw.push_str(&format!("... [中间省略 {omitted_lines} 行] ...\n"));
+        for line in &lines[OUTPUT_HEAD_LINES..] {
+            raw.push_str(line);
+            raw.push('\n');
+        }
+    } else if omitted_lines > 0 {
+        raw.push_str("... [上方已省略超长输出] ...\n");
+        for line in &lines {
+            raw.push_str(line);
+            raw.push('\n');
+        }
+    } else {
+        for line in &lines {
+            raw.push_str(line);
+            raw.push('\n');
+        }
+    }
+    redact_output(&raw)
+}
+
+/// Constant-memory streaming collector for `rshell-cli exec` stdout/stderr.
+#[derive(Default)]
+pub struct BoundedLineCollector {
+    head: Vec<String>,
+    tail: VecDeque<String>,
+    current: Vec<u8>,
+    current_truncated: bool,
+    omitted_lines: usize,
+}
+
+impl BoundedLineCollector {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if b == b'\n' {
+                self.finish_line();
+            } else if b != b'\r' {
+                if self.current.len() < MAX_COLLECTOR_LINE_BYTES {
+                    self.current.push(b);
+                } else {
+                    self.current_truncated = true;
+                }
+            }
+        }
+    }
+
+    fn finish_line(&mut self) {
+        let mut line = String::from_utf8_lossy(&self.current).into_owned();
+        if self.current_truncated {
+            line.push_str(" ...");
+        }
+        self.current.clear();
+        self.current_truncated = false;
+
+        if self.head.len() < OUTPUT_HEAD_LINES {
+            self.head.push(line);
+        } else {
+            if self.tail.len() >= OUTPUT_TAIL_LINES {
+                self.tail.pop_front();
+                self.omitted_lines = self.omitted_lines.saturating_add(1);
+            }
+            self.tail.push_back(line);
+        }
+    }
+
+    pub fn finish_excerpt(&mut self) -> String {
+        if !self.current.is_empty() {
+            self.finish_line();
+        }
+        let mut combined = Vec::with_capacity(self.head.len() + self.tail.len());
+        combined.extend(self.head.iter().cloned());
+        combined.extend(self.tail.iter().cloned());
+        format_terminal_output_excerpt(&combined, None, self.omitted_lines)
+    }
+}
+
+pub type JournalStamp = Option<(Option<SystemTime>, u64)>;
+
+/// Cross-process locked rotating JSONL journal (`command-history.jsonl` + `.1` + `.2`).
+#[derive(Clone, Debug)]
+pub struct HistoryJournal(pub PathBuf);
+
+impl HistoryJournal {
+    fn path(&self, age: usize) -> PathBuf {
+        match age {
+            0 => self.0.join("command-history.jsonl"),
+            _ => self.0.join(format!("command-history.{age}.jsonl")),
+        }
+    }
+
+    fn lock_file(&self) -> Result<File> {
+        fs::create_dir_all(&self.0)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.0.join("command-history.lock"))?;
+        file.lock().context("锁定命令历史日志文件失败")?;
+        Ok(file)
+    }
+
+    /// Lightweight metadata stamp used by GUI to detect external `rshell-cli` appends.
+    pub fn stamp(&self) -> JournalStamp {
+        let meta = fs::metadata(self.path(0)).ok()?;
+        Some((meta.modified().ok(), meta.len()))
+    }
+
+    pub fn append(&self, record: &CommandRecord) -> Result<()> {
+        let _ = self.append_with_stamp_check(record, None)?;
+        Ok(())
+    }
+
+    /// Append under the cross-process lock while reporting whether another process
+    /// (e.g. `rshell-cli`) modified the journal since `expected_stamp`.
+    pub fn append_with_stamp_check(
+        &self,
+        record: &CommandRecord,
+        expected_stamp: JournalStamp,
+    ) -> Result<(JournalStamp, bool)> {
+        let _guard = self.lock_file()?;
+        let pre_stamp = self.stamp();
+        let external_changed = expected_stamp.is_some() && pre_stamp != expected_stamp;
+
+        let mut sanitized = record.clone();
+        sanitized.command = redact_command(&sanitized.command);
+        sanitized.output_excerpt = redact_output(&sanitized.output_excerpt);
+
+        let mut bytes = serde_json::to_vec(&sanitized)?;
+        bytes.push(b'\n');
+        ensure!(
+            bytes.len() <= MAX_RECORD_JSON_BYTES,
+            "单条命令历史记录超过容量上限"
+        );
+
+        let path = self.path(0);
+        if fs::metadata(&path).is_ok_and(|f| f.len() + bytes.len() as u64 > MAX_LOG_BYTES) {
+            remove_if_exists(&self.path(2))?;
+            if self.path(1).exists() {
+                fs::rename(self.path(1), self.path(2))?;
+            }
+            fs::rename(&path, self.path(1))?;
+        }
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
+        let length = file.metadata()?.len();
+        if length != 0 {
+            let tail_size = length.min(MAX_RECORD_JSON_BYTES as u64) as usize;
+            file.seek(SeekFrom::End(-(tail_size as i64)))?;
+            let mut tail = vec![0; tail_size];
+            file.read_exact(&mut tail)?;
+            if !tail.ends_with(b"\n") {
+                let previous = tail.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+                file.set_len(length - (tail_size - previous) as u64)?;
+            }
+        }
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        Ok((self.stamp(), external_changed))
+    }
+
+    pub fn load(&self) -> Result<Vec<CommandRecord>> {
+        if !self.0.exists() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock_file()?;
+        let mut records = HashMap::new();
+        for age in (0..=2).rev() {
+            let file = match File::open(self.path(age)) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let mut reader = BufReader::new(file.take(MAX_LOG_BYTES + 1));
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line)? != 0 {
+                if line.ends_with(b"\n")
+                    && let Ok(record) = serde_json::from_slice::<CommandRecord>(&line)
+                {
+                    records.insert(record.id, record);
+                }
+                line.clear();
+            }
+        }
+        let mut records: Vec<_> = records.into_values().collect();
+        records.sort_unstable_by_key(|r| (std::cmp::Reverse(r.timestamp_ms), r.id));
+        records.truncate(MAX_RECORDS);
+        Ok(records)
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        if !self.0.exists() {
+            return Ok(());
+        }
+        let _guard = self.lock_file()?;
+        for age in 0..=2 {
+            remove_if_exists(&self.path(age))?;
+        }
+        Ok(())
+    }
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_stripping_handles_tab_completed_baseline_and_common_prompts() {
+        let (cmd, cwd) = extract_command_from_line(
+            "root@prod-web-01:/etc/nginx# systemctl status nginx.service",
+            Some("root@prod-web-01:/etc/nginx# "),
+        );
+        assert_eq!(cmd, "systemctl status nginx.service");
+        assert_eq!(cwd.as_deref(), Some("/etc/nginx"));
+
+        let (ps_cmd, ps_cwd) =
+            extract_command_from_line(r"PS D:\work\rshell> cargo test -p rshell-core", None);
+        assert_eq!(ps_cmd, "cargo test -p rshell-core");
+        assert_eq!(ps_cwd.as_deref(), Some(r"D:\work\rshell"));
+
+        let (empty, _) = extract_command_from_line("root@web:~#", Some("root@web:~# "));
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn secret_prompts_vi_commands_and_confirmations_are_filtered() {
+        assert!(is_secret_prompt("[sudo] password for ops: "));
+        assert!(is_secret_prompt(
+            "Enter passphrase for key '/home/ops/.ssh/id_ed25519':"
+        ));
+        assert!(is_secret_prompt("请输入口令："));
+        assert!(!is_secret_prompt("root@prod-web-01:/etc/passwd# "));
+
+        let settings = CommandHistorySettings::default();
+        let compiled = settings.compile_ignore_rules().unwrap();
+        assert!(should_ignore_command(":wq", None, &compiled));
+        assert!(should_ignore_command(":q!", None, &compiled));
+        assert!(should_ignore_command("clear", None, &compiled));
+        assert!(should_ignore_command(
+            "y",
+            Some("Do you want to continue? [Y/n] "),
+            &compiled
+        ));
+        assert!(!should_ignore_command(
+            "vim /etc/nginx/nginx.conf",
+            Some("root@web:~# "),
+            &compiled
+        ));
+    }
+
+    #[test]
+    fn redaction_masks_credentials_without_destroying_normal_urls_or_paths() {
+        assert_eq!(
+            redact_command("curl -s http://127.0.0.1:8080/health"),
+            "curl -s http://127.0.0.1:8080/health"
+        );
+        assert_eq!(
+            redact_command("cat /etc/passwd | grep root"),
+            "cat /etc/passwd | grep root"
+        );
+        assert_eq!(
+            redact_command("curl -u admin:S3cr3t! https://user:pw123@api.example.com/v1"),
+            "curl -u [已遮盖] https://[已遮盖]@api.example.com/v1"
+        );
+        assert_eq!(
+            redact_command("sshpass -p MyPass123 ssh root@10.0.0.1"),
+            "sshpass -p [已遮盖] ssh root@10.0.0.1"
+        );
+        assert_eq!(
+            redact_command("mysql -uroot -pTopSecret99 -h 127.0.0.1"),
+            "mysql -uroot -p[已遮盖] -h 127.0.0.1"
+        );
+        assert_eq!(
+            redact_command(
+                "export OPENAI_API_KEY=sk-1234567890abcdefghijklmnop MY_DB_PASSWORD=plain123"
+            ),
+            "export OPENAI_API_KEY=[已遮盖] MY_DB_PASSWORD=[已遮盖]"
+        );
+        assert_eq!(
+            redact_command("echo ghp_1234567890abcdefghij123456"),
+            "echo [已遮盖令牌]"
+        );
+        assert_eq!(
+            redact_command("kubectl --token my-k8s-secret get pods"),
+            "kubectl --token [已遮盖] get pods"
+        );
+        assert_eq!(
+            redact_command("docker login -u ops -p DockerPass99 registry.local"),
+            "docker login -u ops -p [已遮盖] registry.local"
+        );
+        assert_eq!(
+            redact_command("journalctl -u nginx -n 20"),
+            "journalctl -u nginx -n 20"
+        );
+        let pem =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef12345\n-----END OPENSSH PRIVATE KEY-----";
+        assert!(!redact_output(pem).contains("abcdef12345"));
+
+        // Verify orphan `-----END` after head+tail truncation still scrubs trailing PEM body!
+        let mut collector = BoundedLineCollector::new();
+        for i in 1..=20 {
+            collector.push_bytes(format!("header-{i}\n").as_bytes());
+        }
+        collector.push_bytes(b"-----BEGIN RSA PRIVATE KEY-----\n");
+        for i in 1..=30 {
+            collector.push_bytes(format!("MIIEowIBAAKCAQEAsecretbody{i}\n").as_bytes());
+        }
+        collector.push_bytes(b"-----END RSA PRIVATE KEY-----\n");
+        let truncated_pem = collector.finish_excerpt();
+        assert!(!truncated_pem.contains("secretbody"));
+        assert!(truncated_pem.contains("header-1"));
+    }
+
+    #[test]
+    fn journal_persists_updates_by_id_recovers_torn_tail_and_preserves_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = HistoryJournal(dir.path().to_path_buf());
+        let id = Uuid::new_v4();
+        let mut rec = CommandRecord {
+            id,
+            timestamp_ms: 1_700_000_000_000,
+            duration_ms: None,
+            host_key: "ssh:root@10.0.1.12:22".into(),
+            host_label: "prod-web-01".into(),
+            profile_id: None,
+            cwd_hint: Some("/etc/nginx".into()),
+            command: "nginx -t".into(),
+            source: CommandSource::Mcp,
+            is_tui: false,
+            exit_code: None,
+            has_error_hint: false,
+            output_excerpt: String::new(),
+        };
+        journal.append(&rec).unwrap();
+
+        // Simulate crash-torn trailing bytes.
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("command-history.jsonl"))
+            .unwrap();
+        f.write_all(b"{\"id\":\"torn-json").unwrap();
+        drop(f);
+
+        // Append updated record with captured error output (same ID overwrites earlier state).
+        rec.duration_ms = Some(115);
+        rec.output_excerpt = "nginx: [emerg] unknown directive".into();
+        rec.has_error_hint = detect_error_hint(&rec.output_excerpt, rec.exit_code);
+        journal.append(&rec).unwrap();
+
+        // Append a CLI record with non-zero exit code.
+        let cli_rec = CommandRecord {
+            id: Uuid::new_v4(),
+            timestamp_ms: 1_700_000_005_000,
+            duration_ms: Some(240),
+            host_key: "ssh:root@10.0.2.20:22".into(),
+            host_label: "prod-db-01".into(),
+            profile_id: None,
+            cwd_hint: None,
+            command: "systemctl status postgresql".into(),
+            source: CommandSource::Cli,
+            is_tui: false,
+            exit_code: Some(3),
+            has_error_hint: detect_error_hint("Active: failed", Some(3)),
+            output_excerpt: "Active: failed".into(),
+        };
+        journal.append(&cli_rec).unwrap();
+
+        let loaded = journal.load().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].source, CommandSource::Cli);
+        assert_eq!(loaded[0].exit_code, Some(3));
+        assert!(loaded[0].has_error_hint);
+        assert_eq!(loaded[1].id, id);
+        assert_eq!(loaded[1].source, CommandSource::Mcp);
+        assert_eq!(loaded[1].duration_ms, Some(115));
+        assert!(loaded[1].has_error_hint);
+        assert!(loaded[1].output_excerpt.contains("[emerg]"));
+    }
+
+    #[test]
+    fn bounded_line_collector_caps_memory_and_keeps_head_and_tail() {
+        let mut collector = BoundedLineCollector::new();
+        for i in 1..=100 {
+            collector.push_bytes(format!("line-{i}\n").as_bytes());
+        }
+        let excerpt = collector.finish_excerpt();
+        assert!(excerpt.contains("line-1\n"));
+        assert!(excerpt.contains("line-15\n"));
+        assert!(excerpt.contains("中间省略 60 行"));
+        assert!(excerpt.contains("line-100"));
+        assert!(!excerpt.contains("line-40\n"));
+    }
+}

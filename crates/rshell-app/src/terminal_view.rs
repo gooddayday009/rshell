@@ -598,6 +598,7 @@ pub fn show(
                         if text.contains(['\n', '\r']) {
                             tab.pending_paste = Some(text);
                         } else if !text.is_empty() {
+                            tab.mark_paste_input();
                             tab.input(rshell_terminal::paste(&text, snapshot.mode));
                         }
                     }
@@ -711,6 +712,7 @@ pub fn show(
         if let Some(accepted) = decision {
             tab.pending_paste = None;
             if accepted {
+                tab.mark_paste_input();
                 tab.input(rshell_terminal::paste(&text, snapshot.mode));
             }
             tab.focus = true;
@@ -1025,7 +1027,8 @@ mod tests {
             align_ascii_run(&mut galley, width);
             for glyph in &galley.rows[0].row.glyphs {
                 if !glyph.uv_rect.is_nothing() {
-                    let left = galley.rows[0].row.visuals.mesh.vertices[glyph.first_vertex as usize]
+                    let left = galley.rows[0].row.visuals.mesh.vertices
+                        [glyph.first_vertex as usize]
                         .pos
                         .x;
                     assert!((left * ppp - (left * ppp).round()).abs() < 1e-3);
