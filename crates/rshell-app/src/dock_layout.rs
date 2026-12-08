@@ -1613,11 +1613,14 @@ pub fn draw_popout_hint(
     let safe = viewport.shrink(10.0);
     let half = pill_size * 0.5;
     let center = Pos2::new(
-        pointer
-            .x
-            .clamp(safe.left() + half.x, (safe.right() - half.x).max(safe.left() + half.x)),
-        (pointer.y + 22.0)
-            .clamp(safe.top() + half.y, (safe.bottom() - half.y).max(safe.top() + half.y)),
+        pointer.x.clamp(
+            safe.left() + half.x,
+            (safe.right() - half.x).max(safe.left() + half.x),
+        ),
+        (pointer.y + 22.0).clamp(
+            safe.top() + half.y,
+            (safe.bottom() - half.y).max(safe.top() + half.y),
+        ),
     );
     let pill_rect = Rect::from_center_size(center, pill_size);
     painter.rect_filled(pill_rect, CornerRadius::same(12), accent);

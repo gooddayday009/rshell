@@ -1689,7 +1689,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "弹出为独立窗口，可自由拖出主窗口并调节大小",
         "Open in a standalone window that can be dragged outside and resized freely",
     ),
-    ("收起详情，回到全宽列表", "Close details and return to full-width list"),
+    (
+        "收起详情，回到全宽列表",
+        "Close details and return to full-width list",
+    ),
     ("执行命令（已脱敏）", "Command (Redacted)"),
     (
         "关联输出快照 / 排查上下文（仅保存最后 1000 字）",

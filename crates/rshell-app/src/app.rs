@@ -5563,13 +5563,11 @@ impl App {
                 let next_pos = egui::pos2(
                     (default_pos.x + move_delta.x).clamp(
                         viewport_rect.left() + 8.0,
-                        (viewport_rect.right() - next_size.x - 8.0)
-                            .max(viewport_rect.left() + 8.0),
+                        (viewport_rect.right() - next_size.x - 8.0).max(viewport_rect.left() + 8.0),
                     ),
                     (default_pos.y + move_delta.y).clamp(
                         viewport_rect.top() + 8.0,
-                        (viewport_rect.bottom() - next_size.y - 8.0)
-                            .max(viewport_rect.top() + 8.0),
+                        (viewport_rect.bottom() - next_size.y - 8.0).max(viewport_rect.top() + 8.0),
                     ),
                 );
                 let _ = area_resp;
@@ -5658,10 +5656,8 @@ impl App {
                         if payload.item == DockItem::CommandHistory {
                             self.pop_out_command_history_window(ctx, Some(pointer));
                         } else {
-                            let float_size = egui::vec2(
-                                460.0_f32.min(max_float_w),
-                                420.0_f32.min(max_float_h),
-                            );
+                            let float_size =
+                                egui::vec2(460.0_f32.min(max_float_w), 420.0_f32.min(max_float_h));
                             let float_pos = egui::pos2(
                                 (pointer.x - float_size.x * 0.5).clamp(
                                     viewport_rect.left() + 8.0,
