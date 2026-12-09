@@ -23,6 +23,7 @@
 - [项目简介](#项目简介)
 - [核心功能](#核心功能)
 - [下载与安装](#下载与安装)
+- [AI 工具使用指南](#ai-工具使用指南)
 - [项目状态与平台说明](#项目状态与平台说明)
 - [本地构建与测试](#本地构建与测试)
 - [文档索引](#文档索引)
@@ -72,6 +73,88 @@ RShell 将本地 Shell、远程连接、文件传输和 AI 辅助操作集中在
 - **PATH 配置**：安装器默认勾选将安装目录加入当前用户 `PATH`（卸载时同步移除），便携包不修改 `PATH`。加入 `PATH` 不会自动启用 CLI。
 - **按需组件**：AI 助手需自行配置模型接口；Agent 组件按需下载，详见 [Agent 组件说明](docs/AGENT_COMPONENT.md)。
 
+## AI 工具使用指南
+
+RShell 提供 **本地命令行 CLI（`rshell-cli` + Skill）** 与 **本地外部 MCP** 两种接入方式，可在 **Codex**、**Claude Code**、**Qoder** 等主流 AI 编程工具中按需搭配使用：
+
+| 接入方式 | 适用场景 | 安全与权限边界 |
+| --- | --- | --- |
+| **`rshell-cli` + Agent Skill** | 无界面远程命令排查（`exec`）、SFTP 文件传输、按 SHA-256 同步目录、JumpServer 资产查询与操作 | 需在 RShell「设置 → 会话」显式启用 CLI；拒绝普通 IP/密码直连；主机密钥变更阻断；命令不弹 GUI 确认 |
+| **本地外部 MCP** | 复用 RShell 中**已打开**的交互终端标签读取视口、提交命令 | 需在「选项 → MCP 设置」启用并绑定标签；支持只读/读写授权、命令白名单/黑名单、逐条人工审批与审计记录 |
+
+### 方式一：通过 `rshell-cli` + Skill 接入（Codex / Claude Code / Qoder）
+
+1. **前置准备**：
+   - 安装 RShell（安装包默认将 `rshell-cli.exe` 加入当前用户 `PATH`），在终端运行 `rshell-cli --version` 验证可用。
+   - 在 RShell GUI 打开 **设置 → 会话**，勾选 **启用命令行（CLI）**（默认关闭）。
+2. **获取并安装内置的 `rshell-cli` Skill**：
+   仓库已内置完整的 `rshell-cli` Skill：[skills/rshell-cli/](skills/rshell-cli/)（含 [SKILL.md](skills/rshell-cli/SKILL.md)、[参数与排错参考](skills/rshell-cli/references/cli-reference.md) 与 [详细安装说明](skills/rshell-cli/README.md)）。
+
+   - **方式 A：在 RShell 界面一键应用到本机（最简便）**
+     打开 RShell GUI → **设置 → 会话**，在「AI 工具 Skill（rshell-cli）」区域勾选目标工具（默认勾选通用 `~/.agents`、Codex、Claude Code、Qoder，也可勾选 Antigravity），点击 **一键应用 Skill 到本机** 即可自动写入对应目录。
+
+   - **方式 B：通过 `npx skills` 一键安装（支持 Codex / Claude Code / Qoder）**
+
+     ```powershell
+     npx skills add gooddayday009/rshell
+     ```
+
+   - **方式 C：从本仓库直接复制或创建目录联接（无需 Node.js）**
+
+     各工具对应的全局与项目级 Skill 目录及触发方式：
+
+     | AI 工具 | 全局 Skill 目录 | 项目级 Skill 目录 | 触发方式 |
+     | --- | --- | --- | --- |
+     | **Codex** | `~/.agents/skills/` 或 `~/.codex/skills/` | `.agents/skills/` | 自然语言自动触发，或输入 `$rshell-cli` |
+     | **Claude Code** | `~/.claude/skills/` | `.claude/skills/` | 自然语言自动触发，或输入 `/rshell-cli` |
+     | **Qoder** | `~/.qoder/skills/` | `.qoder/skills/` | 自然语言自动触发，或输入 `/rshell-cli` |
+
+     克隆本仓库后，在仓库根目录运行以下 PowerShell 命令即可安装到全局目录：
+
+     ```powershell
+     $src = (Resolve-Path '.\skills\rshell-cli').Path
+
+     # 跨工具通用目录（Codex 等支持 ~/.agents/skills 的工具可直接识别）
+     New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
+     Copy-Item -Recurse -Force $src "$HOME\.agents\skills\rshell-cli"
+
+     # 按需挂载到各 AI 工具目录（目录联接自动与上方同步，无需管理员权限）
+     # Codex
+     New-Item -ItemType Directory -Force "$HOME\.codex\skills" | Out-Null
+     New-Item -ItemType Junction -Path "$HOME\.codex\skills\rshell-cli" -Target "$HOME\.agents\skills\rshell-cli"
+
+     # Claude Code
+     New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+     New-Item -ItemType Junction -Path "$HOME\.claude\skills\rshell-cli" -Target "$HOME\.agents\skills\rshell-cli"
+
+     # Qoder
+     New-Item -ItemType Directory -Force "$HOME\.qoder\skills" | Out-Null
+     New-Item -ItemType Junction -Path "$HOME\.qoder\skills\rshell-cli" -Target "$HOME\.agents\skills\rshell-cli"
+     ```
+
+3. **在对话中使用**：
+   - 直接描述运维需求（如“用 rshell-cli 搜索包含 prod 的会话，检查服务状态并下载日志”），AI 工具会按 Skill 规范先 `search --json` 定位目标、只读排查优先、变更前先说明影响，目录同步先执行 `--dry-run` 预览。
+   - 切勿在对话中发送明文密码或二次验证码；JumpServer 登录请使用 RShell GUI 或本机 PowerShell 掩码管道输入，详见 [CLI 使用说明](docs/CLI.md)。
+
+### 方式二：通过本地外部 MCP 接入（Codex / Claude Code / Qoder）
+
+1. 在 RShell GUI 打开 **选项 → MCP 设置**，启用本地服务、新建客户端连接，并在 **权限管理** 与 **命令规则** 中配置会话权限和白名单/黑名单。
+2. 切到已打开的目标终端标签，回到 **接入方式** 点击 **绑定当前标签** 和 **复制 MCP 配置**（复制内容包含 `rshell.exe` 与配置目录的绝对路径及连接 UUID）。
+3. 将配置添加到对应 AI 工具：
+   - **Claude Code**：执行命令添加 stdio 服务（将路径和连接 UUID 替换为 RShell 中复制的实际值）：
+     ```powershell
+     claude mcp add --transport stdio rshell -- "C:\Path\To\rshell.exe" --mcp-server --connection "<连接UUID>" --config-dir "C:\Path\To\Config"
+     ```
+   - **Codex**：在 `~/.codex/config.toml` 中添加对应 stdio 配置（或使用 `codex mcp add`）：
+     ```toml
+     [mcp_servers.rshell]
+     command = "C:\\Path\\To\\rshell.exe"
+     args = ["--mcp-server", "--connection", "<连接UUID>", "--config-dir", "C:\\Path\\To\\Config"]
+     ```
+   - **Qoder**：在 Qoder 的 MCP 配置中直接粘贴 RShell「复制 MCP 配置」生成的 `mcpServers` JSON 片段并重载连接。
+
+更多权限模型、审批流程、命令黑白名单与审计说明见 [外部 AI 的 MCP 配置](docs/MCP连接方案.md)。
+
 ## 项目状态与平台说明
 
 - **实现与验收状态**：各项能力的已实现、已验证与待验收清单分开记录于 [当前状态](docs/STATUS.md)。
@@ -105,6 +188,7 @@ RShell 将本地 Shell、远程连接、文件传输和 AI 辅助操作集中在
 - [会话树排序与移动](docs/SESSION_TREE.md) — 分组、拖拽与排序规则
 - [SSH 隧道](docs/TUNNELS.md) — 本地/远程转发与 SOCKS5 配置
 - [命令行 CLI](docs/CLI.md) — `rshell-cli.exe` 用法与权限开关
+- [RShell CLI Skill](skills/rshell-cli/README.md) — 面向 Codex / Claude Code / Qoder 的内置 Agent Skill（[SKILL.md](skills/rshell-cli/SKILL.md)）
 - [外部 AI 的 MCP 配置](docs/MCP连接方案.md) — MCP 接入、权限与审计历史
 - [JumpServer 集成方案](docs/JumpServer集成方案.md) — 资产同步与认证说明
 - [Agent 组件说明](docs/AGENT_COMPONENT.md) — Agent 下载与使用说明

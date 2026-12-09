@@ -1204,6 +1204,20 @@ const ENGLISH: &[(&str, &str)] = &[
         "启用后可使用已保存的会话凭据；不开放网络监听端口。",
         "Uses saved session credentials locally; opens no network listening port.",
     ),
+    ("AI 工具 Skill（rshell-cli）", "AI Tool Skill (rshell-cli)"),
+    (
+        "将内置的 rshell-cli Skill（SKILL.md、references/cli-reference.md、README.md）一键写入所选本机 AI 工具的 skills 目录。仅覆盖这 3 个文件，不影响目录中其他文件，也不会自动修改上方的 CLI 启用开关。",
+        "Write the built-in rshell-cli skill (SKILL.md, references/cli-reference.md, README.md) to the selected local AI tool skill directories. Only updates these 3 files without touching other files or changing the CLI toggle above.",
+    ),
+    ("通用 (~/.agents)", "Shared (~/.agents)"),
+    ("一键应用 Skill 到本机", "Apply Skill Locally"),
+    ("正在应用 Skill…", "Applying Skill…"),
+    (
+        "请至少选择一个目标 AI 工具目录",
+        "Select at least one target AI tool directory",
+    ),
+    ("无法定位当前用户主目录", "Unable to locate current user home directory"),
+    ("后台安装任务意外中断", "Background skill installation interrupted"),
     (
         "在单一 RShell 窗口中打开多个会话",
         "Open multiple sessions in a single RShell window",
