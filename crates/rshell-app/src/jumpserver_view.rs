@@ -924,10 +924,8 @@ impl App {
                         .show(ui, |ui| {
                             ui.add_enabled_ui(!busy, |ui| match state.tab {
                                 ConfigTab::Connection => {
-                                    let card_inner = (ui.available_width() - 26.0).max(320.0);
-                                    let half = ((card_inner - 12.0) / 2.0).max(140.0);
-                                    let port_width = 110.0;
-                                    let host_width = (card_inner - port_width - 12.0).max(160.0);
+                                    let col_gap = 12.0;
+                                    let field_h = 28.0;
 
                                     // Card 1: Service endpoints
                                     egui::Frame::group(ui.style())
@@ -935,6 +933,27 @@ impl App {
                                         .corner_radius(6.0)
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
+                                            let inner_w = ui.available_width().max(320.0);
+                                            let name_width =
+                                                ((inner_w - col_gap) * 0.34).clamp(130.0, 180.0);
+                                            let url_width =
+                                                (inner_w - name_width - col_gap).max(160.0);
+                                            let port_label = tr("KoKo SSH 端口");
+                                            let port_label_w = ui.fonts_mut(|fonts| {
+                                                fonts
+                                                    .layout_no_wrap(
+                                                        port_label.to_owned(),
+                                                        egui::TextStyle::Body.resolve(ui.style()),
+                                                        ui.visuals().weak_text_color(),
+                                                    )
+                                                    .size()
+                                                    .x
+                                            });
+                                            let port_width = (port_label_w + 18.0)
+                                                .clamp(124.0, (inner_w * 0.36).max(124.0));
+                                            let host_width =
+                                                (inner_w - port_width - col_gap).max(160.0);
+
                                             ui.horizontal(|ui| {
                                                 ui.strong(tr("服务地址"));
                                                 ui.with_layout(
@@ -950,48 +969,91 @@ impl App {
                                                     },
                                                 );
                                             });
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.weak(tr("实例名称"));
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut state.draft.name,
-                                                        )
-                                                        .desired_width(half),
-                                                    );
-                                                });
-                                                ui.add_space(4.0);
-                                                ui.vertical(|ui| {
-                                                    ui.weak(tr("Web / API 地址"));
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut state.draft.url,
-                                                        )
-                                                        .desired_width(half),
-                                                    );
-                                                });
+                                            ui.horizontal_top(|ui| {
+                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(name_width, 0.0),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(name_width);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(tr("实例名称"))
+                                                                    .weak(),
+                                                            )
+                                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                                        );
+                                                        ui.add_sized(
+                                                            [name_width, field_h],
+                                                            egui::TextEdit::singleline(
+                                                                &mut state.draft.name,
+                                                            ),
+                                                        );
+                                                    },
+                                                );
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(url_width, 0.0),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(url_width);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(tr("Web / API 地址"))
+                                                                    .weak(),
+                                                            )
+                                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                                        );
+                                                        ui.add_sized(
+                                                            [url_width, field_h],
+                                                            egui::TextEdit::singleline(
+                                                                &mut state.draft.url,
+                                                            ),
+                                                        );
+                                                    },
+                                                );
                                             });
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.weak(tr("KoKo SSH 主机"));
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut state.draft.ssh_host,
-                                                        )
-                                                        .desired_width(host_width),
-                                                    );
-                                                });
-                                                ui.add_space(4.0);
-                                                ui.vertical(|ui| {
-                                                    ui.weak(tr("KoKo SSH 端口"));
-                                                    ui.add_sized(
-                                                        [port_width, 28.0],
-                                                        egui::DragValue::new(
-                                                            &mut state.draft.ssh_port,
-                                                        )
-                                                        .range(1..=65535),
-                                                    );
-                                                });
+                                            ui.horizontal_top(|ui| {
+                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(host_width, 0.0),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(host_width);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(tr("KoKo SSH 主机"))
+                                                                    .weak(),
+                                                            )
+                                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                                        );
+                                                        ui.add_sized(
+                                                            [host_width, field_h],
+                                                            egui::TextEdit::singleline(
+                                                                &mut state.draft.ssh_host,
+                                                            ),
+                                                        );
+                                                    },
+                                                );
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(port_width, 0.0),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(port_width);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(port_label).weak(),
+                                                            )
+                                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                                        );
+                                                        ui.add_sized(
+                                                            [port_width, field_h],
+                                                            egui::DragValue::new(
+                                                                &mut state.draft.ssh_port,
+                                                            )
+                                                            .range(1..=65535),
+                                                        );
+                                                    },
+                                                );
                                             });
                                             if state.draft.allow_http {
                                                 ui.colored_label(
@@ -1007,6 +1069,8 @@ impl App {
                                         .corner_radius(6.0)
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
+                                            let inner_w = ui.available_width().max(320.0);
+                                            let half = ((inner_w - col_gap) / 2.0).max(140.0);
                                             ui.horizontal(|ui| {
                                                 ui.strong(tr("账号与会话保持"));
                                                 ui.with_layout(
@@ -1016,33 +1080,54 @@ impl App {
                                                     },
                                                 );
                                             });
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.weak(tr("用户名"));
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut state.draft.username,
-                                                        )
-                                                        .desired_width(half),
-                                                    );
-                                                });
-                                                ui.add_space(4.0);
-                                                ui.vertical(|ui| {
-                                                    ui.weak(tr("密码"));
-                                                    let hint = if state.draft.remember_password {
-                                                        tr("已保存密码，留空沿用")
-                                                    } else {
-                                                        tr("输入登录密码")
-                                                    };
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut *state.password,
-                                                        )
-                                                        .password(true)
-                                                        .hint_text(hint)
-                                                        .desired_width(half),
-                                                    );
-                                                });
+                                            ui.horizontal_top(|ui| {
+                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(half, 0.0),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(half);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(tr("用户名")).weak(),
+                                                            )
+                                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                                        );
+                                                        ui.add_sized(
+                                                            [half, field_h],
+                                                            egui::TextEdit::singleline(
+                                                                &mut state.draft.username,
+                                                            ),
+                                                        );
+                                                    },
+                                                );
+                                                ui.allocate_ui_with_layout(
+                                                    egui::vec2(half, 0.0),
+                                                    egui::Layout::top_down(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(half);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(tr("密码")).weak(),
+                                                            )
+                                                            .wrap_mode(egui::TextWrapMode::Extend),
+                                                        );
+                                                        let hint = if state.draft.remember_password
+                                                        {
+                                                            tr("已保存密码，留空沿用")
+                                                        } else {
+                                                            tr("输入登录密码")
+                                                        };
+                                                        ui.add_sized(
+                                                            [half, field_h],
+                                                            egui::TextEdit::singleline(
+                                                                &mut *state.password,
+                                                            )
+                                                            .password(true)
+                                                            .hint_text(hint),
+                                                        );
+                                                    },
+                                                );
                                             });
                                             ui.horizontal(|ui| {
                                                 ui.checkbox(
@@ -2303,5 +2388,69 @@ mod tests {
         app.tab_action(0, TabAction::Channel, &ctx);
         assert!(app.editor.is_none() && app.tabs.len() == 1);
         assert!(app.tabs[0].endpoint_label().contains("192.0.2.10"));
+    }
+
+    #[test]
+    fn connection_form_keeps_koko_port_label_single_line_and_aligned() {
+        let (_temp, ctx, mut app) = app();
+        app.jumpserver.open = true;
+        app.jumpserver.draft.name = "JumpServer".into();
+        app.jumpserver.draft.url = "http://yw-jumpserver.wanshifu.com".into();
+        app.jumpserver.draft.ssh_host = "yw-jumpserver.wanshifu.com".into();
+        app.jumpserver.draft.ssh_port = 2222;
+        app.jumpserver.draft.allow_http = true;
+        for _ in 0..4 {
+            frame(&mut app, &ctx);
+        }
+        let output = frame(&mut app, &ctx);
+        let find = |needle: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| crate::composer_icons::find_text(&s.shape, needle))
+                .unwrap_or_else(|| panic!("missing text shape: {needle}"))
+        };
+        let name_label = find("实例名称");
+        let url_label = find("Web / API 地址");
+        assert!(
+            (name_label.pos.y - url_label.pos.y).abs() <= 1.5,
+            "name label y={} and url label y={} misaligned",
+            name_label.pos.y,
+            url_label.pos.y
+        );
+        let host_label = find("KoKo SSH 主机");
+        let port_label = find("KoKo SSH 端口");
+        assert_eq!(
+            port_label.galley.rows.len(),
+            1,
+            "KoKo SSH 端口 label wrapped into {} lines",
+            port_label.galley.rows.len()
+        );
+        assert!(
+            (host_label.pos.y - port_label.pos.y).abs() <= 1.5,
+            "host label y={} and port label y={} misaligned",
+            host_label.pos.y,
+            port_label.pos.y
+        );
+        let user_label = find("用户名");
+        let pass_label = find("密码");
+        assert!(
+            (user_label.pos.y - pass_label.pos.y).abs() <= 1.5,
+            "user label y={} and pass label y={} misaligned",
+            user_label.pos.y,
+            pass_label.pos.y
+        );
+        let host_value = find("yw-jumpserver.wanshifu.com");
+        let port_value = find("2222");
+        assert!(
+            (host_value.pos.y - port_value.pos.y).abs() <= 4.0,
+            "host input y={} and port input y={} misaligned",
+            host_value.pos.y,
+            port_value.pos.y
+        );
+        assert!(
+            port_label.pos.x > host_label.pos.x + 120.0,
+            "port column should sit to the right of host column"
+        );
     }
 }

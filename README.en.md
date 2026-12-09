@@ -41,6 +41,88 @@ Download the Windows x64 installer or portable ZIP from [GitHub Releases](https:
 - **PATH**: the installer adds the install directory to the current user's `PATH` by default (removed on uninstall); the portable package does not modify `PATH`. Adding it to `PATH` does not enable the CLI.
 - **Optional components**: the AI assistant needs a model endpoint you configure; the Agent component is downloaded on demand, see [Agent component](docs/AGENT_COMPONENT.md).
 
+## Using with AI tools
+
+RShell provides two ways to integrate with AI coding and operations tools such as **Codex**, **Claude Code**, and **Qoder**: **command-line CLI (`rshell-cli` + Agent Skill)** and **local external MCP**.
+
+| Integration | Best for | Security & permission boundary |
+| --- | --- | --- |
+| **`rshell-cli` + Agent Skill** | Headless remote commands (`exec`), SFTP transfers, SHA-256 directory sync, and JumpServer asset lookup/operations | Must be enabled explicitly in "Settings → Session"; rejects direct IP/password connections; blocks changed host keys; no GUI confirmation dialog per command |
+| **Local external MCP** | Reading the viewport and submitting commands to **already-open** interactive terminal tabs in RShell | Must be enabled and bound to a tab in "Options → MCP settings"; supports read-only/read-write permissions, allow/deny command rules, per-command approval, and audit logs |
+
+### Option 1: Use `rshell-cli` with an Agent Skill (Codex / Claude Code / Qoder)
+
+1. **Prerequisites**:
+   - Install RShell (the installer adds `rshell-cli.exe` to the current user's `PATH` by default) and verify with `rshell-cli --version`.
+   - Open RShell GUI → **Settings → Session** and enable **Enable command-line (CLI)** (disabled by default).
+2. **Get and install the built-in `rshell-cli` Skill**:
+   This repository ships the ready-to-use skill at [skills/rshell-cli/](skills/rshell-cli/) ([SKILL.md](skills/rshell-cli/SKILL.md), [CLI reference](skills/rshell-cli/references/cli-reference.md), and [setup guide](skills/rshell-cli/README.md)).
+
+   - **Method A: One-click apply inside RShell GUI (easiest)**
+     Open RShell GUI → **Settings → Session**, select the target AI tools under **AI Tool Skill (rshell-cli)** (Shared `~/.agents`, Codex, Claude Code, and Qoder are selected by default; Antigravity is also available), and click **Apply Skill Locally**.
+
+   - **Method B: Install with `npx skills` (supports Codex, Claude Code, and Qoder)**
+
+     ```powershell
+     npx skills add gooddayday009/rshell
+     ```
+
+   - **Method C: Copy or link directly from this repository (no Node.js required)**
+
+     Skill directories and triggers by AI tool:
+
+     | AI Tool | Global Skills Directory | Project Skills Directory | Trigger |
+     | --- | --- | --- | --- |
+     | **Codex** | `~/.agents/skills/` or `~/.codex/skills/` | `.agents/skills/` | Auto-matched from prompt, or `$rshell-cli` |
+     | **Claude Code** | `~/.claude/skills/` | `.claude/skills/` | Auto-matched from prompt, or `/rshell-cli` |
+     | **Qoder** | `~/.qoder/skills/` | `.qoder/skills/` | Auto-matched from prompt, or `/rshell-cli` |
+
+     After cloning this repository, run the following PowerShell commands from the repository root:
+
+     ```powershell
+     $src = (Resolve-Path '.\skills\rshell-cli').Path
+
+     # Shared cross-tool directory (recognized directly by tools that scan ~/.agents/skills)
+     New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
+     Copy-Item -Recurse -Force $src "$HOME\.agents\skills\rshell-cli"
+
+     # Link into individual AI tool directories as needed (directory junctions stay in sync without Administrator privileges)
+     # Codex
+     New-Item -ItemType Directory -Force "$HOME\.codex\skills" | Out-Null
+     New-Item -ItemType Junction -Path "$HOME\.codex\skills\rshell-cli" -Target "$HOME\.agents\skills\rshell-cli"
+
+     # Claude Code
+     New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+     New-Item -ItemType Junction -Path "$HOME\.claude\skills\rshell-cli" -Target "$HOME\.agents\skills\rshell-cli"
+
+     # Qoder
+     New-Item -ItemType Directory -Force "$HOME\.qoder\skills" | Out-Null
+     New-Item -ItemType Junction -Path "$HOME\.qoder\skills\rshell-cli" -Target "$HOME\.agents\skills\rshell-cli"
+     ```
+
+3. **Run in chat**:
+   - Ask the AI to inspect servers or transfer files in plain language (e.g., search matching sessions via `search --json`, run read-only diagnostics first, explain impact before modifying state, and preview directory sync with `--dry-run`).
+   - Never paste plaintext passwords or MFA codes into chat. Sign in to JumpServer via the RShell GUI or a masked local PowerShell stdin pipe; see the [CLI guide](docs/CLI.md).
+
+### Option 2: Connect via local external MCP (Codex / Claude Code / Qoder)
+
+1. In RShell GUI, open **Options → MCP settings**, enable the local service, create a client connection, and configure session permissions and command allow/deny rules.
+2. Switch to the target open terminal tab, return to **Access**, and click **Bind current tab** and **Copy MCP config** (the copied snippet contains absolute paths to `rshell.exe` and the config directory plus the connection UUID).
+3. Add the configuration to your AI tool:
+   - **Claude Code**: add the stdio server via CLI (replace the paths and connection UUID with the values copied from RShell):
+     ```powershell
+     claude mcp add --transport stdio rshell -- "C:\Path\To\rshell.exe" --mcp-server --connection "<CONNECTION-UUID>" --config-dir "C:\Path\To\Config"
+     ```
+   - **Codex**: add the stdio server to `~/.codex/config.toml` (or use `codex mcp add`):
+     ```toml
+     [mcp_servers.rshell]
+     command = "C:\\Path\\To\\rshell.exe"
+     args = ["--mcp-server", "--connection", "<CONNECTION-UUID>", "--config-dir", "C:\\Path\\To\\Config"]
+     ```
+   - **Qoder**: paste the `mcpServers` JSON snippet copied from RShell directly into Qoder's MCP configuration and reload.
+
+See [MCP for external AI](docs/MCP连接方案.md) for the permission model, approval flow, allow/deny rules, and audit history.
+
 ## Status and platform notes
 
 - **Implementation and verification**: implemented, verified and pending items are tracked separately in [Current status](docs/STATUS.md).
@@ -71,6 +153,7 @@ See the [local testing guide](docs/LOCAL_TESTING.md) for more tests, smoke tests
 - [Session tree sorting and moving](docs/SESSION_TREE.md) — grouping, drag and sorting rules
 - [SSH tunnels](docs/TUNNELS.md) — local/remote forwarding and SOCKS5
 - [CLI](docs/CLI.md) — `rshell-cli.exe` usage and permission switch
+- [RShell CLI Skill](skills/rshell-cli/README.md) — built-in Agent Skill for Codex, Claude Code, and Qoder ([SKILL.md](skills/rshell-cli/SKILL.md))
 - [MCP for external AI](docs/MCP连接方案.md) — MCP access, permissions and audit history
 - [JumpServer integration](docs/JumpServer集成方案.md) — asset sync and authentication
 - [Agent component](docs/AGENT_COMPONENT.md) — download and usage

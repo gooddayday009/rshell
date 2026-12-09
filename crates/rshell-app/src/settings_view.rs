@@ -679,6 +679,81 @@ mod shortcut_tests {
             );
         }
     }
+
+    #[test]
+    fn session_settings_applies_cli_skill_locally_in_background() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let fake_home = temp.path().join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        app.cli_skill.home_override = Some(fake_home.clone());
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(520.0, 640.0),
+                    )),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| app.draw_session_settings(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| crate::composer_icons::find_text(&s.shape, "一键应用 Skill 到本机"))
+            .expect("missing apply skill button")
+            .visual_bounding_rect()
+            .center();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.cli_skill.busy() || app.cli_skill.status.is_empty() {
+            app.poll_cli_skill_install();
+            assert!(Instant::now() < deadline, "{}", app.cli_skill.error);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.cli_skill.error.is_empty(), "{}", app.cli_skill.error);
+        assert!(app.cli_skill.status.contains("4 个目录"));
+        for target in rshell_core::cli_skill::SkillTarget::DEFAULT_SELECTED {
+            assert!(target.install_dir(&fake_home).join("SKILL.md").is_file());
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -690,6 +765,110 @@ pub(super) enum SettingsPage {
     History,
     Ai,
     Mcp,
+}
+
+pub(super) struct CliSkillState {
+    pub selected: [bool; rshell_core::cli_skill::SkillTarget::ALL.len()],
+    pub home_override: Option<PathBuf>,
+    job: Option<std::sync::mpsc::Receiver<Result<rshell_core::cli_skill::InstallReport, String>>>,
+    pub status: String,
+    pub status_detail: String,
+    pub error: String,
+}
+
+impl Default for CliSkillState {
+    fn default() -> Self {
+        use rshell_core::cli_skill::SkillTarget;
+        let selected = SkillTarget::ALL
+            .map(|target| SkillTarget::DEFAULT_SELECTED.contains(&target));
+        Self {
+            selected,
+            home_override: None,
+            job: None,
+            status: String::new(),
+            status_detail: String::new(),
+            error: String::new(),
+        }
+    }
+}
+
+impl CliSkillState {
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub(super) fn selected_targets(&self) -> Vec<rshell_core::cli_skill::SkillTarget> {
+        rshell_core::cli_skill::SkillTarget::ALL
+            .into_iter()
+            .zip(self.selected)
+            .filter_map(|(target, enabled)| enabled.then_some(target))
+            .collect()
+    }
+
+    pub(super) fn poll(&mut self) {
+        let result = match self.job.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(result)) => Some(result),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                Some(Err(tr("后台安装任务意外中断").to_owned()))
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => None,
+        };
+        let Some(result) = result else {
+            return;
+        };
+        self.job = None;
+        self.status.clear();
+        self.status_detail.clear();
+        self.error.clear();
+        match result {
+            Ok(report) => {
+                if !report.installed.is_empty() {
+                    let labels: Vec<&str> = report
+                        .installed
+                        .iter()
+                        .map(|(target, _)| tr(target.label()))
+                        .collect();
+                    self.status = if crate::i18n::is_en() {
+                        format!(
+                            "Applied to {} {}: {}",
+                            report.installed.len(),
+                            if report.installed.len() == 1 {
+                                "directory"
+                            } else {
+                                "directories"
+                            },
+                            labels.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "已应用到 {} 个目录：{}",
+                            report.installed.len(),
+                            labels.join("、")
+                        )
+                    };
+                    self.status_detail = report
+                        .installed
+                        .iter()
+                        .map(|(target, path)| format!("{}: {}", tr(target.label()), path.display()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+                if !report.failed.is_empty() {
+                    self.error = report
+                        .failed
+                        .iter()
+                        .map(|(target, path, err)| {
+                            format!("{} ({}): {err}", tr(target.label()), path.display())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("；");
+                }
+            }
+            Err(error) => {
+                self.error = error;
+            }
+        }
+    }
 }
 
 pub(super) fn dialog_style(ui: &mut egui::Ui, font_size: f32) {
@@ -1190,6 +1369,69 @@ impl App {
                 .on_hover_text(tr("默认关闭，旧配置也保持关闭。开启后可从 rshell-cli 执行远端命令和 SFTP 同步，并读取已保存的会话凭据。关闭仅阻止新调用，不中止已运行的任务。此开关不是同一系统用户下的安全隔离边界。"));
         });
         ui.weak(tr("启用后可使用已保存的会话凭据；不开放网络监听端口。"));
+        ui.add_space(4.0);
+        egui::Frame::group(ui.style())
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .corner_radius(6.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.strong(tr("AI 工具 Skill（rshell-cli）"));
+                    ui.add(crate::composer_icons::image(
+                        crate::composer_icons::Icon::Help,
+                        ui.visuals().weak_text_color(),
+                    ))
+                    .on_hover_text(tr(
+                        "将内置的 rshell-cli Skill（SKILL.md、references/cli-reference.md、README.md）一键写入所选本机 AI 工具的 skills 目录。仅覆盖这 3 个文件，不影响目录中其他文件，也不会自动修改上方的 CLI 启用开关。",
+                    ));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (index, target) in rshell_core::cli_skill::SkillTarget::ALL
+                        .into_iter()
+                        .enumerate()
+                    {
+                        ui.checkbox(&mut self.cli_skill.selected[index], tr(target.label()));
+                    }
+                });
+                let busy = self.cli_skill.busy();
+                let targets = self.cli_skill.selected_targets();
+                let mut trigger_install = false;
+                ui.horizontal_wrapped(|ui| {
+                    let button = ui
+                        .add_enabled(
+                            !busy && !targets.is_empty(),
+                            egui::Button::new(tr("一键应用 Skill 到本机")),
+                        )
+                        .on_disabled_hover_text(if busy {
+                            tr("正在应用 Skill…")
+                        } else {
+                            tr("请至少选择一个目标 AI 工具目录")
+                        });
+                    if button.clicked() {
+                        trigger_install = true;
+                    }
+                    if busy {
+                        ui.spinner();
+                        ui.weak(tr("正在应用 Skill…"));
+                    } else if !self.cli_skill.status.is_empty() {
+                        let ok_color = if ui.visuals().dark_mode {
+                            Color32::from_rgb(74, 222, 128)
+                        } else {
+                            Color32::from_rgb(22, 163, 74)
+                        };
+                        let label = ui.colored_label(ok_color, &self.cli_skill.status);
+                        if !self.cli_skill.status_detail.is_empty() {
+                            label.on_hover_text(&self.cli_skill.status_detail);
+                        }
+                    }
+                });
+                if !self.cli_skill.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.cli_skill.error);
+                }
+                if trigger_install {
+                    self.start_cli_skill_install(ui.ctx(), targets);
+                }
+            });
         ui.separator();
         ui.add_enabled_ui(false, |ui| {
             let mut enabled = true;
@@ -1312,6 +1554,41 @@ impl App {
                 self.submit(Action::SessionOption(field, after), Pending::Update);
             }
         }
+    }
+
+    pub(super) fn start_cli_skill_install(
+        &mut self,
+        ctx: &egui::Context,
+        targets: Vec<rshell_core::cli_skill::SkillTarget>,
+    ) {
+        if self.cli_skill.busy() {
+            return;
+        }
+        let home_dir = self.cli_skill.home_override.clone().or_else(|| {
+            directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+        });
+        let Some(home_dir) = home_dir else {
+            self.cli_skill.status.clear();
+            self.cli_skill.status_detail.clear();
+            self.cli_skill.error = tr("无法定位当前用户主目录").into();
+            return;
+        };
+        self.cli_skill.status.clear();
+        self.cli_skill.status_detail.clear();
+        self.cli_skill.error.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cli_skill.job = Some(rx);
+        let ctx = ctx.clone();
+        self.runtime.spawn_blocking(move || {
+            let result = rshell_core::cli_skill::install_to_home(&home_dir, &targets)
+                .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn poll_cli_skill_install(&mut self) {
+        self.cli_skill.poll();
     }
 
     fn draw_connection_settings(&mut self, ui: &mut egui::Ui) {

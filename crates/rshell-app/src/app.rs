@@ -1382,6 +1382,7 @@ pub struct App {
     pending_disconnect: Option<Uuid>,
     terminal_focus_blocked: bool,
     updates: update_view::UpdateState,
+    cli_skill: settings_view::CliSkillState,
 }
 
 struct HostEditor {
@@ -2001,6 +2002,7 @@ impl App {
             pending_disconnect: None,
             terminal_focus_blocked: false,
             updates: update_view::UpdateState::default(),
+            cli_skill: settings_view::CliSkillState::default(),
         };
         if demo {
             let tab = app.configured_tab(Profile {
@@ -6592,6 +6594,7 @@ impl eframe::App for App {
         self.poll_session_file_picker();
         self.poll_store(ctx);
         self.poll_ai_request();
+        self.poll_cli_skill_install();
         self.updates.poll();
         if self.updates.exit_for_install {
             self.exit_approved = true;
