@@ -1,5 +1,7 @@
 # Lucide icons
 
+Terminal status (2026-12-10): connected.svg, disconnected.svg and connecting.svg use locally drawn outlines with the same 24×24 canvas, 2px white stroke and theme tinting as the Lucide controls.
+
 Source: https://github.com/lucide-icons/lucide/tree/main/icons (retrieved 2026-10-29).
 dbx uses the same Lucide family through `@lucide/vue`.
 

@@ -536,6 +536,30 @@ fn receive_ssh_auth_challenge(
 }
 
 impl Tab {
+    fn connection_icon(&self, dark: bool) -> egui::Image<'static> {
+        use crate::composer_icons::{Icon, image};
+        let (icon, light_color, dark_color) = if self.connected {
+            (
+                Icon::Connected,
+                Color32::from_rgb(0, 125, 64),
+                Color32::from_rgb(74, 222, 128),
+            )
+        } else if self.finished {
+            (
+                Icon::Disconnected,
+                Color32::from_rgb(196, 35, 48),
+                Color32::from_rgb(255, 110, 115),
+            )
+        } else {
+            (
+                Icon::Connecting,
+                Color32::from_gray(105),
+                Color32::from_gray(170),
+            )
+        };
+        image(icon, if dark { dark_color } else { light_color })
+    }
+
     #[cfg(test)]
     fn receive_ssh_auth_challenge(
         &mut self,
@@ -4461,19 +4485,19 @@ impl App {
                 .copied()
                 .unwrap_or(false);
             let mut tab_offset = self.dock_tab_scroll.get(leaf_id).copied().unwrap_or(0.0);
-            let tab_labels: Vec<(DockItem, String)> = items
+            let tab_labels: Vec<_> = items
                 .iter()
                 .map(|&item| {
-                    let label = match item {
+                    let (label, icon) = match item {
                         DockItem::Terminal(tid) => self
                             .tabs
                             .iter()
                             .find(|t| t.id == tid)
-                            .map(|t| tr(&t.title).to_owned())
-                            .unwrap_or_else(|| tr("终端").into()),
-                        other => other.title().into(),
+                            .map(|t| (tr(&t.title).to_owned(), Some(t.connection_icon(dark))))
+                            .unwrap_or_else(|| (tr("终端").into(), None)),
+                        other => (other.title().into(), None),
                     };
-                    (item, label)
+                    (item, label, icon)
                 })
                 .collect();
 
@@ -4504,7 +4528,7 @@ impl App {
                                 ui.horizontal_centered(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     ui.set_height(28.0);
-                                    for (item, label) in &tab_labels {
+                                    for (item, label, icon) in &tab_labels {
                                         let item = *item;
                                         let selected = item == active;
                                         let fill = if selected {
@@ -4523,8 +4547,9 @@ impl App {
                                                 .size()
                                                 .x
                                         });
-                                        let label_w =
-                                            (natural_w + 2.0).clamp(16.0, TAB_LABEL_MAX_WIDTH);
+                                        let icon_w = if icon.is_some() { 14.0 + 5.0 } else { 0.0 };
+                                        let label_w = (natural_w + 2.0 + icon_w)
+                                            .clamp(16.0, TAB_LABEL_MAX_WIDTH);
                                         let pill_frame = egui::Frame::NONE
                                             .fill(fill)
                                             .corner_radius(6)
@@ -4537,10 +4562,14 @@ impl App {
                                                     let resp = ui
                                                         .add_sized(
                                                             [label_w, 24.0],
-                                                            egui::Button::new(
-                                                                RichText::new(label)
-                                                                    .size(14.0)
-                                                                    .color(text_color),
+                                                            egui::Button::opt_image_and_text(
+                                                                icon.clone(),
+                                                                Some(
+                                                                    RichText::new(label)
+                                                                        .size(14.0)
+                                                                        .color(text_color)
+                                                                        .into(),
+                                                                ),
                                                             )
                                                             .frame(false)
                                                             .truncate()
@@ -4947,15 +4976,20 @@ impl App {
                                 egui::ScrollArea::vertical()
                                     .max_height(320.0)
                                     .show(ui, |ui| {
-                                        for (item, label) in &tab_labels {
+                                        for (item, label, icon) in &tab_labels {
                                             let selected = *item == active;
-                                            let btn = egui::Button::new(
-                                                RichText::new(label).size(14.0).color(
-                                                    if selected {
-                                                        ui.visuals().strong_text_color()
-                                                    } else {
-                                                        ui.visuals().text_color()
-                                                    },
+                                            let color = if selected {
+                                                ui.visuals().strong_text_color()
+                                            } else {
+                                                ui.visuals().text_color()
+                                            };
+                                            let btn = egui::Button::opt_image_and_text(
+                                                icon.clone(),
+                                                Some(
+                                                    RichText::new(label)
+                                                        .size(14.0)
+                                                        .color(color)
+                                                        .into(),
                                                 ),
                                             )
                                             .fill(if selected {
@@ -8944,6 +8978,30 @@ mod tab_tests {
         assert!(tabs.iter().any(|tab| tab.id == selected));
         assert!(tabs.iter().any(|tab| tab.connected));
         assert!(tabs.iter().any(|tab| tab.local));
+    }
+
+    #[test]
+    fn dock_tab_connection_icon_tracks_state_in_both_themes() {
+        for dark in [false, true] {
+            let mut tab = App::make_tab(Profile::default());
+            let pending = tab.connection_icon(dark);
+            assert!(pending.uri().unwrap().ends_with("/connecting.svg"));
+            let gray = pending.image_options().tint;
+            assert_eq!(gray.r(), gray.g());
+
+            tab.connected = true;
+            let live = tab.connection_icon(dark);
+            assert!(live.uri().unwrap().ends_with("/connected.svg"));
+            let green = live.image_options().tint;
+            assert!(green.g() > green.r() && green.g() > green.b());
+
+            tab.connected = false;
+            tab.finished = true;
+            let closed = tab.connection_icon(dark);
+            assert!(closed.uri().unwrap().ends_with("/disconnected.svg"));
+            let red = closed.image_options().tint;
+            assert!(red.r() > red.g() && red.r() > red.b());
+        }
     }
 
     #[test]
