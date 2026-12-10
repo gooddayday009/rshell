@@ -2,6 +2,9 @@
 use eframe::egui;
 
 pub enum Icon {
+    Connected,
+    Disconnected,
+    Connecting,
     Folder,
     FolderOpen,
     ChevronRight,
@@ -30,6 +33,9 @@ pub fn find_text<'a>(shape: &'a egui::Shape, text: &str) -> Option<&'a egui::epa
 
 pub fn image(icon: Icon, color: egui::Color32) -> egui::Image<'static> {
     let source = match icon {
+        Icon::Connected => egui::include_image!("../assets/lucide/connected.svg"),
+        Icon::Disconnected => egui::include_image!("../assets/lucide/disconnected.svg"),
+        Icon::Connecting => egui::include_image!("../assets/lucide/connecting.svg"),
         Icon::Folder => egui::include_image!("../assets/lucide/folder.svg"),
         Icon::FolderOpen => egui::include_image!("../assets/lucide/folder-open.svg"),
         Icon::ChevronRight => egui::include_image!("../assets/lucide/chevron-right.svg"),
