@@ -1216,8 +1216,14 @@ const ENGLISH: &[(&str, &str)] = &[
         "请至少选择一个目标 AI 工具目录",
         "Select at least one target AI tool directory",
     ),
-    ("无法定位当前用户主目录", "Unable to locate current user home directory"),
-    ("后台安装任务意外中断", "Background skill installation interrupted"),
+    (
+        "无法定位当前用户主目录",
+        "Unable to locate current user home directory",
+    ),
+    (
+        "后台安装任务意外中断",
+        "Background skill installation interrupted",
+    ),
     (
         "在单一 RShell 窗口中打开多个会话",
         "Open multiple sessions in a single RShell window",
