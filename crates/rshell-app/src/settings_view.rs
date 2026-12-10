@@ -779,8 +779,8 @@ pub(super) struct CliSkillState {
 impl Default for CliSkillState {
     fn default() -> Self {
         use rshell_core::cli_skill::SkillTarget;
-        let selected = SkillTarget::ALL
-            .map(|target| SkillTarget::DEFAULT_SELECTED.contains(&target));
+        let selected =
+            SkillTarget::ALL.map(|target| SkillTarget::DEFAULT_SELECTED.contains(&target));
         Self {
             selected,
             home_override: None,
@@ -1564,9 +1564,11 @@ impl App {
         if self.cli_skill.busy() {
             return;
         }
-        let home_dir = self.cli_skill.home_override.clone().or_else(|| {
-            directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
-        });
+        let home_dir = self
+            .cli_skill
+            .home_override
+            .clone()
+            .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()));
         let Some(home_dir) = home_dir else {
             self.cli_skill.status.clear();
             self.cli_skill.status_detail.clear();

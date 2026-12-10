@@ -155,19 +155,27 @@ mod tests {
         for (target, dir) in &report.installed {
             assert_eq!(dir, &target.install_dir(temp.path()));
             let skill = std::fs::read_to_string(dir.join("SKILL.md")).unwrap();
-            assert!(skill.starts_with("---\nname: rshell-cli\n") || skill.starts_with("---\r\nname: rshell-cli\r\n"));
+            assert!(
+                skill.starts_with("---\nname: rshell-cli\n")
+                    || skill.starts_with("---\r\nname: rshell-cli\r\n")
+            );
             let reference =
                 std::fs::read_to_string(dir.join("references").join("cli-reference.md")).unwrap();
             assert!(reference.contains("rshell-cli"));
             let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
-            assert!(readme.contains("Codex") && readme.contains("Claude Code") && readme.contains("Qoder"));
+            assert!(
+                readme.contains("Codex")
+                    && readme.contains("Claude Code")
+                    && readme.contains("Qoder")
+            );
         }
 
         // Preserve unrelated user files on re-apply.
         let codex_dir = SkillTarget::Codex.install_dir(temp.path());
         let custom_note = codex_dir.join("user-note.txt");
         std::fs::write(&custom_note, "keep me").unwrap();
-        let second = install_to_home(temp.path(), &[SkillTarget::Codex, SkillTarget::Codex]).unwrap();
+        let second =
+            install_to_home(temp.path(), &[SkillTarget::Codex, SkillTarget::Codex]).unwrap();
         assert_eq!(second.installed.len(), 1);
         assert!(second.failed.is_empty());
         assert_eq!(std::fs::read_to_string(&custom_note).unwrap(), "keep me");
