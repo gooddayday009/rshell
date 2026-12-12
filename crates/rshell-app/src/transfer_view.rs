@@ -260,7 +260,7 @@ fn split_handle(
         }
     }
     let color = if response.hovered() || response.dragged() {
-        ui.visuals().selection.bg_fill
+        ui.visuals().widgets.active.bg_stroke.color
     } else {
         ui.visuals().widgets.noninteractive.bg_stroke.color
     };
@@ -335,18 +335,26 @@ impl Browser {
                 ));
                 true
             };
-            ui.horizontal(|ui| {
-                cancel = ui.button(tr("取消")).clicked();
-                confirm = ui
-                    .add_enabled(
-                        valid && (!action.remote || connection.is_some()),
-                        egui::Button::new(if action.new_name.is_some() {
-                            tr("保存名称")
-                        } else {
-                            tr("确认删除")
-                        }),
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let is_rename = action.new_name.is_some();
+                let btn = if is_rename {
+                    let accent = ui.visuals().widgets.active.bg_stroke.color;
+                    let fg = crate::ui_appearance::text_on([accent.r(), accent.g(), accent.b()]);
+                    egui::Button::new(egui::RichText::new(tr("保存名称")).strong().color(fg))
+                        .fill(accent)
+                        .stroke(egui::Stroke::new(1.0, accent))
+                } else {
+                    egui::Button::new(
+                        egui::RichText::new(tr("确认删除"))
+                            .strong()
+                            .color(ui.visuals().error_fg_color),
                     )
+                };
+                confirm = ui
+                    .add_enabled(valid && (!action.remote || connection.is_some()), btn)
                     .clicked();
+                cancel = ui.button(tr("取消")).clicked();
             });
         });
         if response.should_close() || cancel {
@@ -907,7 +915,11 @@ impl Browser {
                             &mut self.local_selected
                         };
                         let browser_height = (pane.bottom() - ui.cursor().top() - 38.0).max(70.0);
-                        let panel = egui::Frame::group(ui.style())
+                        let panel = egui::Frame::NONE
+                            .fill(ui.visuals().extreme_bg_color)
+                            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                            .corner_radius(ui.visuals().widgets.noninteractive.corner_radius)
+                            .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
                                 ui.set_min_height(browser_height);
                                 ui.set_min_width((ui.available_width() - 2.0).max(0.0));

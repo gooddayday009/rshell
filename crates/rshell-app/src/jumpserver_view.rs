@@ -752,19 +752,15 @@ impl App {
 
     pub(super) fn jumpserver_dialog(&mut self, ctx: &egui::Context) {
         let mut action = 0;
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
+        let surface = crate::ui_appearance::modern_surface(&config_snapshot, dark);
         if self.jumpserver.open {
             let mut open = true;
             egui::Window::new(tr("JumpServer 堡垒机配置"))
                 .id(egui::Id::unique("jumpserver_settings"))
                 .open(&mut open)
-                .frame(
-                    egui::Frame::window(&ctx.style_of(if self.config.light_theme {
-                        egui::Theme::Light
-                    } else {
-                        egui::Theme::Dark
-                    }))
-                    .inner_margin(16.0),
-                )
+                .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
                 .default_width(640.0)
                 .min_width(500.0)
                 .max_width((ctx.content_rect().width() - 40.0).clamp(500.0, 760.0))
@@ -772,7 +768,7 @@ impl App {
                 .collapsible(false)
                 .resizable(true)
                 .show(ctx, |ui| {
-                    settings_view::dialog_style(ui, self.config.ui_font_size);
+                    settings_view::dialog_style(ui, config_snapshot.ui_font_size);
                     let state = &mut self.jumpserver;
                     let busy = state.busy();
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
@@ -803,108 +799,102 @@ impl App {
                         }
                     });
 
-                    egui::Frame::group(ui.style())
-                        .inner_margin(egui::Margin::symmetric(12, 10))
-                        .corner_radius(6.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.strong(instance_title);
-                                        if let Some(client) = &state.client
-                                            && client.logged_in()
-                                        {
-                                            let minutes = client.remaining_seconds().div_ceil(60);
-                                            let ok_color = if ui.visuals().dark_mode {
-                                                Color32::from_rgb(74, 222, 128)
-                                            } else {
-                                                Color32::from_rgb(22, 163, 74)
-                                            };
-                                            ui.colored_label(
-                                                ok_color,
-                                                if crate::i18n::is_en() {
-                                                    format!(
-                                                        "Signed in · {} · {} min left",
-                                                        client.username, minutes
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "已登录 · {} · 剩余 {} 分钟",
-                                                        client.username, minutes
-                                                    )
-                                                },
-                                            );
+                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.strong(instance_title);
+                                    if let Some(client) = &state.client
+                                        && client.logged_in()
+                                    {
+                                        let minutes = client.remaining_seconds().div_ceil(60);
+                                        let ok_color = if ui.visuals().dark_mode {
+                                            Color32::from_rgb(74, 222, 128)
                                         } else {
-                                            ui.weak(tr(&state.status));
-                                        }
-                                    });
-                                    let mut sub_parts = Vec::new();
-                                    if let Some(org) = &org_name {
-                                        sub_parts.push(format!("{}{org}", tr("组织：")));
-                                    }
-                                    if let Some(summary) = &sync_summary {
-                                        sub_parts.push(summary.clone());
+                                            Color32::from_rgb(22, 163, 74)
+                                        };
+                                        ui.colored_label(
+                                            ok_color,
+                                            if crate::i18n::is_en() {
+                                                format!(
+                                                    "Signed in · {} · {} min left",
+                                                    client.username, minutes
+                                                )
+                                            } else {
+                                                format!(
+                                                    "已登录 · {} · 剩余 {} 分钟",
+                                                    client.username, minutes
+                                                )
+                                            },
+                                        );
                                     } else {
-                                        sub_parts.push(tr("尚未同步授权资产").into());
+                                        ui.weak(tr(&state.status));
                                     }
-                                    ui.weak(sub_parts.join(" · "));
                                 });
+                                let mut sub_parts = Vec::new();
+                                if let Some(org) = &org_name {
+                                    sub_parts.push(format!("{}{org}", tr("组织：")));
+                                }
+                                if let Some(summary) = &sync_summary {
+                                    sub_parts.push(summary.clone());
+                                } else {
+                                    sub_parts.push(tr("尚未同步授权资产").into());
+                                }
+                                ui.weak(sub_parts.join(" · "));
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if busy {
+                                        if ui.button(tr("取消请求")).clicked() {
+                                            state.cancel();
+                                            state.status = tr("请求已取消").into();
+                                        }
+                                        ui.spinner();
+                                    } else if ui
+                                        .add_enabled(
+                                            state.authenticated(),
+                                            egui::Button::new(tr("立即同步")),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = 3;
+                                    }
+                                },
+                            );
+                        });
+                    });
+
+                    if state.approval {
+                        settings_view::settings_card(ui, &config_snapshot, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(
+                                    ui.visuals().warn_fg_color,
+                                    tr("等待登录审批，审批完成后请点击检查审批。"),
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if busy {
-                                            if ui.button(tr("取消请求")).clicked() {
-                                                state.cancel();
-                                                state.status = tr("请求已取消").into();
-                                            }
-                                            ui.spinner();
-                                        } else if ui
-                                            .add_enabled(
-                                                state.authenticated(),
-                                                egui::Button::new(tr("立即同步")),
-                                            )
+                                        if ui
+                                            .add_enabled(!busy, egui::Button::new(tr("检查审批")))
                                             .clicked()
                                         {
-                                            action = 3;
+                                            action = 8;
                                         }
                                     },
                                 );
                             });
                         });
-
-                    if state.approval {
-                        egui::Frame::group(ui.style())
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .corner_radius(6.0)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(
-                                        ui.visuals().warn_fg_color,
-                                        tr("等待登录审批，审批完成后请点击检查审批。"),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .add_enabled(!busy, egui::Button::new(tr("检查审批")))
-                                                .clicked()
-                                            {
-                                                action = 8;
-                                            }
-                                        },
-                                    );
-                                });
-                            });
                     }
                     if !state.error.is_empty() {
-                        egui::Frame::new()
+                        egui::Frame::NONE
                             .fill(ui.visuals().error_fg_color.gamma_multiply(0.12))
                             .stroke(egui::Stroke::new(
                                 1.0,
                                 ui.visuals().error_fg_color.gamma_multiply(0.35),
                             ))
                             .inner_margin(egui::Margin::symmetric(12, 8))
-                            .corner_radius(6.0)
+                            .corner_radius(surface.corners.control)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.colored_label(ui.visuals().error_fg_color, tr(&state.error));
@@ -912,11 +902,19 @@ impl App {
                     }
 
                     // Segmented tabs
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut state.tab, ConfigTab::Connection, tr("连接与认证"));
-                        ui.selectable_value(&mut state.tab, ConfigTab::Sync, tr("组织与同步"));
-                        ui.selectable_value(&mut state.tab, ConfigTab::DefaultAccounts, tr("默认账号"));
-                    });
+                    if let Some(next_tab) = settings_view::segmented_pills(
+                        ui,
+                        &config_snapshot,
+                        "jumpserver_config_tabs",
+                        state.tab,
+                        &[
+                            (ConfigTab::Connection, tr("连接与认证")),
+                            (ConfigTab::Sync, tr("组织与同步")),
+                            (ConfigTab::DefaultAccounts, tr("默认账号")),
+                        ],
+                    ) {
+                        state.tab = next_tab;
+                    }
 
                     egui::ScrollArea::vertical()
                         .id_salt("jumpserver_form")
@@ -928,12 +926,8 @@ impl App {
                                     let field_h = 28.0;
 
                                     // Card 1: Service endpoints
-                                    egui::Frame::group(ui.style())
-                                        .inner_margin(egui::Margin::symmetric(12, 10))
-                                        .corner_radius(6.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            let inner_w = ui.available_width().max(320.0);
+                                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                                        let inner_w = ui.available_width().max(320.0);
                                             let name_width =
                                                 ((inner_w - col_gap) * 0.34).clamp(130.0, 180.0);
                                             let url_width =
@@ -1064,12 +1058,8 @@ impl App {
                                         });
 
                                     // Card 2: Account & session retention
-                                    egui::Frame::group(ui.style())
-                                        .inner_margin(egui::Margin::symmetric(12, 10))
-                                        .corner_radius(6.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            let inner_w = ui.available_width().max(320.0);
+                                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                                        let inner_w = ui.available_width().max(320.0);
                                             let half = ((inner_w - col_gap) / 2.0).max(140.0);
                                             ui.horizontal(|ui| {
                                                 ui.strong(tr("账号与会话保持"));
@@ -1165,192 +1155,177 @@ impl App {
                                 }
                                 ConfigTab::Sync => {
                                     // Card 1: Organization
-                                    egui::Frame::group(ui.style())
-                                        .inner_margin(egui::Margin::symmetric(12, 10))
-                                        .corner_radius(6.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                ui.strong(tr("当前组织"));
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        ui.weak(tr("切换组织后立即重新同步资产"));
-                                                    },
-                                                );
-                                            });
-                                            if let Some(client) = &state.client
-                                                && client.logged_in()
-                                            {
-                                                let before = state.draft.org_id.clone();
-                                                egui::ComboBox::from_id_salt("jumpserver_org")
-                                                    .width(ui.available_width().min(360.0))
-                                                    .selected_text(
-                                                        client
-                                                            .organizations
-                                                            .iter()
-                                                            .find(|o| o.id == state.draft.org_id)
-                                                            .map(|o| o.name.as_str())
-                                                            .unwrap_or(tr("请选择组织")),
-                                                    )
-                                                    .show_ui(ui, |ui| {
-                                                        for org in &client.organizations {
-                                                            ui.selectable_value(
-                                                                &mut state.draft.org_id,
-                                                                org.id.clone(),
-                                                                &org.name,
-                                                            );
-                                                        }
-                                                    });
-                                                if before != state.draft.org_id {
-                                                    action = 5;
-                                                }
-                                            } else {
-                                                ui.weak(tr("请先登录后选择要同步的组织。"));
-                                            }
+                                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.strong(tr("当前组织"));
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.weak(tr("切换组织后立即重新同步资产"));
+                                                },
+                                            );
                                         });
+                                        if let Some(client) = &state.client
+                                            && client.logged_in()
+                                        {
+                                            let before = state.draft.org_id.clone();
+                                            egui::ComboBox::from_id_salt("jumpserver_org")
+                                                .width(ui.available_width().min(360.0))
+                                                .selected_text(
+                                                    client
+                                                        .organizations
+                                                        .iter()
+                                                        .find(|o| o.id == state.draft.org_id)
+                                                        .map(|o| o.name.as_str())
+                                                        .unwrap_or(tr("请选择组织")),
+                                                )
+                                                .show_ui(ui, |ui| {
+                                                    for org in &client.organizations {
+                                                        ui.selectable_value(
+                                                            &mut state.draft.org_id,
+                                                            org.id.clone(),
+                                                            &org.name,
+                                                        );
+                                                    }
+                                                });
+                                            if before != state.draft.org_id {
+                                                action = 5;
+                                            }
+                                        } else {
+                                            ui.weak(tr("请先登录后选择要同步的组织。"));
+                                        }
+                                    });
 
                                     // Card 2: Asset sync policy
-                                    egui::Frame::group(ui.style())
-                                        .inner_margin(egui::Margin::symmetric(12, 10))
-                                        .corner_radius(6.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                ui.strong(tr("资产同步策略"));
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        ui.weak(tr("同步失败时保留上次成功列表"));
-                                                    },
-                                                );
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.checkbox(
-                                                    &mut state.draft.auto_sync,
-                                                    tr("自动刷新授权资产"),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        ui.add_enabled(
-                                                            state.draft.auto_sync,
-                                                            egui::DragValue::new(
-                                                                &mut state
-                                                                    .draft
-                                                                    .sync_interval_minutes,
-                                                            )
-                                                            .range(1..=43200)
-                                                            .suffix(tr(" 分钟")),
-                                                        );
-                                                        ui.weak(tr("刷新间隔"));
-                                                    },
-                                                );
-                                            });
-                                            if let Some(summary) = &sync_summary {
-                                                ui.weak(summary);
-                                            } else {
-                                                ui.weak(tr("尚未同步授权资产"));
-                                            }
+                                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.strong(tr("资产同步策略"));
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.weak(tr("同步失败时保留上次成功列表"));
+                                                },
+                                            );
                                         });
+                                        ui.horizontal(|ui| {
+                                            ui.checkbox(
+                                                &mut state.draft.auto_sync,
+                                                tr("自动刷新授权资产"),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add_enabled(
+                                                        state.draft.auto_sync,
+                                                        egui::DragValue::new(
+                                                            &mut state.draft.sync_interval_minutes,
+                                                        )
+                                                        .range(1..=43200)
+                                                        .suffix(tr(" 分钟")),
+                                                    );
+                                                    ui.weak(tr("刷新间隔"));
+                                                },
+                                            );
+                                        });
+                                        if let Some(summary) = &sync_summary {
+                                            ui.weak(summary);
+                                        } else {
+                                            ui.weak(tr("尚未同步授权资产"));
+                                        }
+                                    });
                                 }
                                 ConfigTab::DefaultAccounts => {
                                     if !state.settings.same_identity(&state.draft) {
                                         state.preference_accounts.clear();
                                     }
-                                    egui::Frame::group(ui.style())
-                                        .inner_margin(egui::Margin::symmetric(12, 10))
-                                        .corner_radius(6.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.strong(tr("默认连接账号（可选）"));
-                                                    ui.weak(if crate::i18n::is_en() {
-                                                        format!(
-                                                            "{} candidates loaded; matched against latest asset authorizations.",
-                                                            state.preference_accounts.len()
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "已加载 {} 个候选；连接时按目标资产最新授权匹配。",
-                                                            state.preference_accounts.len()
-                                                        )
-                                                    });
+                                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.strong(tr("默认连接账号（可选）"));
+                                                ui.weak(if crate::i18n::is_en() {
+                                                    format!(
+                                                        "{} candidates loaded; matched against latest asset authorizations.",
+                                                        state.preference_accounts.len()
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "已加载 {} 个候选；连接时按目标资产最新授权匹配。",
+                                                        state.preference_accounts.len()
+                                                    )
                                                 });
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        if ui
-                                                            .add_enabled(
-                                                                !busy
-                                                                    && state.authenticated()
-                                                                    && state
-                                                                        .settings
-                                                                        .same_identity(&state.draft),
-                                                                egui::Button::new(tr(
-                                                                    "加载 / 刷新授权账号",
-                                                                )),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            action = 10;
-                                                        }
-                                                    },
-                                                );
                                             });
-                                            ui.add_space(4.0);
-                                            egui::Grid::new("jumpserver_default_accounts")
-                                                .num_columns(2)
-                                                .spacing([16.0, 8.0])
-                                                .show(ui, |ui| {
-                                                    for (i, account) in state
-                                                        .draft
-                                                        .default_accounts
-                                                        .iter_mut()
-                                                        .enumerate()
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add_enabled(
+                                                            !busy
+                                                                && state.authenticated()
+                                                                && state
+                                                                    .settings
+                                                                    .same_identity(&state.draft),
+                                                            egui::Button::new(tr(
+                                                                "加载 / 刷新授权账号",
+                                                            )),
+                                                        )
+                                                        .clicked()
                                                     {
-                                                        ui.label(tr(
-                                                            [
-                                                                "一级默认账号",
-                                                                "二级默认账号",
-                                                                "三级默认账号",
-                                                            ][i],
-                                                        ));
-                                                        egui::ComboBox::from_id_salt((
-                                                            "jumpserver_preference",
-                                                            i,
-                                                        ))
-                                                        .width(260.0)
-                                                        .selected_text(if account.is_empty() {
-                                                            tr("不指定")
-                                                        } else {
-                                                            account.as_str()
-                                                        })
-                                                        .show_ui(ui, |ui| {
+                                                        action = 10;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        egui::Grid::new("jumpserver_default_accounts")
+                                            .num_columns(2)
+                                            .spacing([16.0, 8.0])
+                                            .show(ui, |ui| {
+                                                for (i, account) in state
+                                                    .draft
+                                                    .default_accounts
+                                                    .iter_mut()
+                                                    .enumerate()
+                                                {
+                                                    ui.label(tr(
+                                                        [
+                                                            "一级默认账号",
+                                                            "二级默认账号",
+                                                            "三级默认账号",
+                                                        ][i],
+                                                    ));
+                                                    egui::ComboBox::from_id_salt((
+                                                        "jumpserver_preference",
+                                                        i,
+                                                    ))
+                                                    .width(260.0)
+                                                    .selected_text(if account.is_empty() {
+                                                        tr("不指定")
+                                                    } else {
+                                                        account.as_str()
+                                                    })
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            account,
+                                                            String::new(),
+                                                            tr("不指定"),
+                                                        );
+                                                        for candidate in &state.preference_accounts
+                                                        {
                                                             ui.selectable_value(
                                                                 account,
-                                                                String::new(),
-                                                                tr("不指定"),
+                                                                candidate.clone(),
+                                                                candidate,
                                                             );
-                                                            for candidate in
-                                                                &state.preference_accounts
-                                                            {
-                                                                ui.selectable_value(
-                                                                    account,
-                                                                    candidate.clone(),
-                                                                    candidate,
-                                                                );
-                                                            }
-                                                        });
-                                                        ui.end_row();
-                                                    }
-                                                });
-                                            ui.add_space(2.0);
-                                            ui.weak(tr(
-                                                "按一级 → 二级 → 三级匹配授权账号；无匹配或有歧义时手动选择。修改后请点击保存配置。",
-                                            ));
-                                        });
+                                                        }
+                                                    });
+                                                    ui.end_row();
+                                                }
+                                            });
+                                        ui.add_space(2.0);
+                                        ui.weak(tr(
+                                            "按一级 → 二级 → 三级匹配授权账号；无匹配或有歧义时手动选择。修改后请点击保存配置。",
+                                        ));
+                                    });
                                 }
                             });
                         });
@@ -1364,12 +1339,11 @@ impl App {
                             state.logout_confirmation = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let primary = egui::Button::new(
-                                RichText::new(tr("登录并同步"))
-                                    .strong()
-                                    .color(ui.visuals().selection.stroke.color),
-                            )
-                            .fill(ui.visuals().selection.bg_fill);
+                            let primary = settings_view::primary_button(
+                                &config_snapshot,
+                                ui.visuals().dark_mode,
+                                tr("登录并同步"),
+                            );
                             if ui.add_enabled(!busy, primary).clicked() {
                                 action = 2;
                             }
@@ -1391,9 +1365,10 @@ impl App {
             self.jumpserver.logout_confirmation = false;
         }
         if self.jumpserver.logout_confirmation {
-            let response =
-                egui::Modal::new(egui::Id::unique("jumpserver_logout")).show(ctx, |ui| {
-                    settings_view::dialog_style(ui, self.config.ui_font_size);
+            let response = egui::Modal::new(egui::Id::unique("jumpserver_logout"))
+                .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+                .show(ctx, |ui| {
+                    settings_view::dialog_style(ui, config_snapshot.ui_font_size);
                     ui.set_width(400.0);
                     ui.heading(tr("退出 JumpServer 登录？"));
                     ui.label(tr(
@@ -1418,62 +1393,73 @@ impl App {
             }
         }
         if !self.jumpserver.mfa.is_empty() {
-            let response = egui::Modal::new(egui::Id::unique("jumpserver_mfa")).show(ctx, |ui| {
-                settings_view::dialog_style(ui, self.config.ui_font_size);
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
-                let state = &mut self.jumpserver;
-                ui.set_width(420.0);
+            let response = egui::Modal::new(egui::Id::unique("jumpserver_mfa"))
+                .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+                .show(ctx, |ui| {
+                    settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                    let state = &mut self.jumpserver;
+                    ui.set_width(420.0);
 
-                // Header with identity context
-                ui.heading(tr("JumpServer 二次验证"));
-                ui.horizontal_wrapped(|ui| {
-                    let instance_name = if state.settings.name.trim().is_empty() {
-                        "JumpServer"
-                    } else {
-                        state.settings.name.trim()
-                    };
-                    egui::Frame::new()
-                        .fill(ui.visuals().widgets.inactive.bg_fill)
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .corner_radius(10.0)
-                        .show(ui, |ui| {
-                            ui.small(instance_name);
-                        });
-                    if !state.settings.username.is_empty() {
-                        ui.weak(format!("{} {}", tr("账号"), state.settings.username));
-                    }
-                });
-                ui.separator();
-
-                let busy = state.busy();
-                let mut enter = false;
-                ui.add_enabled_ui(!busy, |ui| {
-                    let previous = state.mfa_kind.clone();
-                    if state.mfa.len() > 1 {
-                        ui.horizontal(|ui| {
-                            ui.weak(tr("认证方式"));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.weak(tr("支持切换多种 MFA"));
-                                },
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for kind in &state.mfa {
-                                ui.selectable_value(
-                                    &mut state.mfa_kind,
-                                    kind.clone(),
-                                    mfa_label(kind),
-                                );
-                            }
-                        });
-                    } else {
-                        egui::Frame::group(ui.style())
-                            .inner_margin(egui::Margin::symmetric(10, 7))
-                            .corner_radius(6.0)
+                    // Header with identity context
+                    ui.heading(tr("JumpServer 二次验证"));
+                    ui.horizontal_wrapped(|ui| {
+                        let instance_name = if state.settings.name.trim().is_empty() {
+                            "JumpServer"
+                        } else {
+                            state.settings.name.trim()
+                        };
+                        egui::Frame::NONE
+                            .fill(surface.pill_bg)
+                            .stroke(surface.subtle_stroke)
+                            .inner_margin(egui::Margin::symmetric(8, 2))
+                            .corner_radius(surface.corners.badge)
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
+                                ui.small(instance_name);
+                            });
+                        if !state.settings.username.is_empty() {
+                            ui.weak(format!("{} {}", tr("账号"), state.settings.username));
+                        }
+                    });
+                    ui.separator();
+
+                    let busy = state.busy();
+                    let mut enter = false;
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let previous = state.mfa_kind.clone();
+                        if state.mfa.len() > 1 {
+                            ui.horizontal(|ui| {
+                                ui.weak(tr("认证方式"));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.weak(tr("支持切换多种 MFA"));
+                                    },
+                                );
+                            });
+                            let current_idx = state
+                                .mfa
+                                .iter()
+                                .position(|k| k == &state.mfa_kind)
+                                .unwrap_or(0);
+                            let options: Vec<(usize, &str)> = state
+                                .mfa
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, kind)| (idx, mfa_label(kind)))
+                                .collect();
+                            if let Some(next_idx) = settings_view::segmented_pills(
+                                ui,
+                                &config_snapshot,
+                                "jumpserver_mfa_kinds",
+                                current_idx,
+                                &options,
+                            ) && let Some(next_kind) = state.mfa.get(next_idx)
+                            {
+                                state.mfa_kind = next_kind.clone();
+                            }
+                        } else {
+                            settings_view::settings_card(ui, &config_snapshot, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.strong(mfa_label(&state.mfa_kind));
                                     ui.with_layout(
@@ -1484,68 +1470,65 @@ impl App {
                                     );
                                 });
                             });
-                    }
-                    if previous != state.mfa_kind {
-                        state.code.zeroize();
-                        state.mfa_focus = true;
-                        state.mfa_reveal = false;
-                    }
+                        }
+                        if previous != state.mfa_kind {
+                            state.code.zeroize();
+                            state.mfa_focus = true;
+                            state.mfa_reveal = false;
+                        }
 
-                    ui.horizontal(|ui| {
-                        ui.weak(tr("验证码"));
-                        if state.mfa.len() > 1 {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.weak(mfa_hint(&state.mfa_kind));
-                                },
+                        ui.horizontal(|ui| {
+                            ui.weak(tr("验证码"));
+                            if state.mfa.len() > 1 {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.weak(mfa_hint(&state.mfa_kind));
+                                    },
+                                );
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            let send_code = matches!(state.mfa_kind.as_str(), "sms" | "email");
+                            let reserved = if send_code { 164.0 } else { 64.0 };
+                            let width = (ui.available_width() - reserved).max(140.0);
+                            let input = ui.add_sized(
+                                [width, 32.0],
+                                egui::TextEdit::singleline(&mut *state.code)
+                                    .id(egui::Id::unique("jumpserver_mfa_code"))
+                                    .password(!state.mfa_reveal)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text(tr("输入二次验证码")),
                             );
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        let send_code = matches!(state.mfa_kind.as_str(), "sms" | "email");
-                        let reserved = if send_code { 164.0 } else { 64.0 };
-                        let width = (ui.available_width() - reserved).max(140.0);
-                        let input = ui.add_sized(
-                            [width, 32.0],
-                            egui::TextEdit::singleline(&mut *state.code)
-                                .id(egui::Id::unique("jumpserver_mfa_code"))
-                                .password(!state.mfa_reveal)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text(tr("输入二次验证码")),
-                        );
-                        if state.mfa_focus {
-                            input.request_focus();
-                            state.mfa_focus = false;
-                        }
-                        enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let reveal_label = if state.mfa_reveal {
-                            tr("隐藏")
-                        } else {
-                            tr("显示")
-                        };
-                        if ui
-                            .add_sized([52.0, 32.0], egui::Button::new(reveal_label))
-                            .clicked()
-                        {
-                            state.mfa_reveal = !state.mfa_reveal;
-                        }
-                        if send_code
-                            && ui
-                                .add_sized([92.0, 32.0], egui::Button::new(tr("发送验证码")))
+                            if state.mfa_focus {
+                                input.request_focus();
+                                state.mfa_focus = false;
+                            }
+                            enter =
+                                input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let reveal_label = if state.mfa_reveal {
+                                tr("隐藏")
+                            } else {
+                                tr("显示")
+                            };
+                            if ui
+                                .add_sized([52.0, 32.0], egui::Button::new(reveal_label))
                                 .clicked()
-                        {
-                            action = 7;
-                        }
+                            {
+                                state.mfa_reveal = !state.mfa_reveal;
+                            }
+                            if send_code
+                                && ui
+                                    .add_sized([92.0, 32.0], egui::Button::new(tr("发送验证码")))
+                                    .clicked()
+                            {
+                                action = 7;
+                            }
+                        });
                     });
-                });
 
-                if busy || state.status == "验证码已发送" {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(egui::Margin::symmetric(10, 7))
-                        .corner_radius(6.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                    if busy || state.status == "验证码已发送" {
+                        settings_view::settings_card(ui, &config_snapshot, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 if busy {
                                     ui.spinner();
@@ -1553,42 +1536,43 @@ impl App {
                                 ui.weak(tr(&state.status));
                             });
                         });
-                }
-                if !state.error.is_empty() {
-                    egui::Frame::new()
-                        .fill(ui.visuals().error_fg_color.gamma_multiply(0.12))
-                        .stroke(egui::Stroke::new(
-                            1.0,
-                            ui.visuals().error_fg_color.gamma_multiply(0.35),
-                        ))
-                        .inner_margin(egui::Margin::symmetric(10, 7))
-                        .corner_radius(6.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.colored_label(ui.visuals().error_fg_color, tr(&state.error));
-                        });
-                }
+                    }
+                    if !state.error.is_empty() {
+                        egui::Frame::NONE
+                            .fill(ui.visuals().error_fg_color.gamma_multiply(0.12))
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                ui.visuals().error_fg_color.gamma_multiply(0.35),
+                            ))
+                            .inner_margin(egui::Margin::symmetric(10, 7))
+                            .corner_radius(surface.corners.control)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.colored_label(ui.visuals().error_fg_color, tr(&state.error));
+                            });
+                    }
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.weak(tr("Enter 提交 · Esc 取消"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let can_submit = !busy && !state.code.trim().is_empty();
-                        let primary = egui::Button::new(
-                            RichText::new(tr("验证并继续"))
-                                .strong()
-                                .color(ui.visuals().selection.stroke.color),
-                        )
-                        .fill(ui.visuals().selection.bg_fill);
-                        if ui.add_enabled(can_submit, primary).clicked() || (enter && can_submit) {
-                            action = 6;
-                        }
-                        if ui.button(tr("取消验证")).clicked() {
-                            action = 9;
-                        }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.weak(tr("Enter 提交 · Esc 取消"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_submit = !busy && !state.code.trim().is_empty();
+                            let primary = settings_view::primary_button(
+                                &config_snapshot,
+                                ui.visuals().dark_mode,
+                                tr("验证并继续"),
+                            );
+                            if ui.add_enabled(can_submit, primary).clicked()
+                                || (enter && can_submit)
+                            {
+                                action = 6;
+                            }
+                            if ui.button(tr("取消验证")).clicked() {
+                                action = 9;
+                            }
+                        });
                     });
                 });
-            });
             if response.is_top_modal
                 && !response.any_popup_open
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -1765,45 +1749,54 @@ impl App {
         let mut cancel = false;
         if let Some((asset, accounts, selected)) = &mut self.jumpserver.choice {
             egui::Window::new(tr("选择 JumpServer 授权账号"))
+                .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
                 .collapsible(false)
+                .default_width(420.0)
                 .vscroll(true)
                 .max_height((ctx.content_rect().height() - 80.0).max(240.0))
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.label(format!("{} · {}", asset.name, asset.address));
-                    for (i, account) in accounts.iter().enumerate() {
-                        if ui
-                            .radio_value(
-                                selected,
-                                Some(i),
-                                format!("{} ({})", account.name, account.username),
-                            )
-                            .changed()
-                        {
-                            self.jumpserver.input_secret.zeroize();
-                            self.jumpserver.input_username.clear();
+                    settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                    ui.strong(format!("{} · {}", asset.name, asset.address));
+                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                        for (i, account) in accounts.iter().enumerate() {
+                            if ui
+                                .radio_value(
+                                    selected,
+                                    Some(i),
+                                    format!("{} ({})", account.name, account.username),
+                                )
+                                .changed()
+                            {
+                                self.jumpserver.input_secret.zeroize();
+                                self.jumpserver.input_username.clear();
+                            }
                         }
-                    }
-                    if let Some(index) = *selected {
-                        let account = &accounts[index];
-                        if !account.has_username {
-                            ui.label(tr("本次连接用户名"));
-                            ui.text_edit_singleline(&mut self.jumpserver.input_username);
+                        if let Some(index) = *selected {
+                            let account = &accounts[index];
+                            if !account.has_username {
+                                ui.add_space(4.0);
+                                ui.label(tr("本次连接用户名"));
+                                ui.text_edit_singleline(&mut self.jumpserver.input_username);
+                            }
+                            if !account.has_secret {
+                                ui.add_space(4.0);
+                                ui.label(tr("本次连接密码（不保存）"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut *self.jumpserver.input_secret)
+                                        .password(true),
+                                );
+                            }
                         }
-                        if !account.has_secret {
-                            ui.label(tr("本次连接密码（不保存）"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut *self.jumpserver.input_secret)
-                                    .password(true),
-                            );
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        connect = ui
-                            .add_enabled(
-                                selected.is_some(),
-                                egui::Button::new(tr("通过 JumpServer 连接")),
-                            )
-                            .clicked();
+                    });
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = settings_view::primary_button(
+                            &config_snapshot,
+                            ui.visuals().dark_mode,
+                            tr("通过 JumpServer 连接"),
+                        );
+                        connect = ui.add_enabled(selected.is_some(), primary).clicked();
                         cancel = ui.button(tr("取消")).clicked();
                     });
                 });

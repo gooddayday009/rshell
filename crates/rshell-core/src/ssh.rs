@@ -23,6 +23,7 @@ pub(crate) struct SharedSession(
     KeepAlive,
     Arc<Mutex<tokio::time::Instant>>,
     tokio::runtime::Handle,
+    Option<String>, // Login line for each interactive shell on this transport.
 );
 
 // Track actual encrypted transport traffic, including other channels and SSH keepalives.
@@ -374,6 +375,9 @@ pub(crate) async fn authenticate(
         keep_alive,
         activity,
         tokio::runtime::Handle::current(),
+        profile
+            .login_command_enabled
+            .then(|| format!("{}\r", profile.login_command)),
     ));
     Ok((session, incoming))
 }
@@ -491,6 +495,12 @@ async fn run_channel(
     await_success(&mut reader)
         .await
         .context("SSH 认证已通过，但交互 Shell 请求未获确认")?;
+    if let Some(line) = &session.4 {
+        writer
+            .data_bytes(line.as_bytes().to_vec())
+            .await
+            .context("发送登录命令失败")?;
+    }
     events.send(Event::Connected).await?;
     let (write_tx, mut write_rx) = mpsc::channel::<Command>(64);
     let writing = async {

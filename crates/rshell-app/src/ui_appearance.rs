@@ -1,7 +1,118 @@
 use eframe::egui::{self, Color32};
-use rshell_core::config::{Config, UiPalette};
+use rshell_core::config::{Config, UiAccent, UiCornerStyle, UiDensity, UiPalette};
+
+#[derive(Clone, Copy)]
+pub struct ThemePreset {
+    pub palette: UiPalette,
+    pub light_theme: bool,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub preview_sidebar: [u8; 3],
+    pub preview_canvas: [u8; 3],
+    pub preview_card: [u8; 3],
+    pub preview_border: [u8; 3],
+    pub preview_bar: [u8; 3],
+}
+
+pub const THEME_PRESETS: &[ThemePreset] = &[
+    ThemePreset {
+        palette: UiPalette::Minimal,
+        light_theme: true,
+        title: "清朗极简",
+        subtitle: "T3 / Linear 浅色工作台",
+        preview_sidebar: [232, 235, 240],
+        preview_canvas: [246, 247, 249],
+        preview_card: [255, 255, 255],
+        preview_border: [223, 227, 234],
+        preview_bar: [55, 65, 81],
+    },
+    ThemePreset {
+        palette: UiPalette::Midnight,
+        light_theme: false,
+        title: "午夜深空",
+        subtitle: "低疲劳暗色工程界面",
+        preview_sidebar: [16, 20, 29],
+        preview_canvas: [12, 15, 22],
+        preview_card: [22, 28, 40],
+        preview_border: [40, 50, 68],
+        preview_bar: [107, 118, 138],
+    },
+    ThemePreset {
+        palette: UiPalette::WarmPaper,
+        light_theme: true,
+        title: "暖纸护眼",
+        subtitle: "温润米白羊皮纸调",
+        preview_sidebar: [235, 227, 211],
+        preview_canvas: [246, 241, 231],
+        preview_card: [252, 250, 244],
+        preview_border: [221, 210, 191],
+        preview_bar: [87, 75, 60],
+    },
+    ThemePreset {
+        palette: UiPalette::CoolSlate,
+        light_theme: true,
+        title: "石墨冷灰",
+        subtitle: "冷静专业蓝灰质感",
+        preview_sidebar: [222, 230, 240],
+        preview_canvas: [239, 244, 249],
+        preview_card: [250, 252, 255],
+        preview_border: [203, 213, 225],
+        preview_bar: [62, 78, 99],
+    },
+];
+
+pub type AccentSpec = (UiAccent, &'static str, [u8; 3], [u8; 3], [u8; 3]);
+
+pub const ACCENTS: &[AccentSpec] = &[
+    (
+        UiAccent::Ink,
+        "墨黑默认",
+        [24, 24, 27],
+        [24, 24, 27],
+        [226, 232, 240],
+    ),
+    (
+        UiAccent::Cobalt,
+        "钴蓝",
+        [37, 99, 235],
+        [37, 99, 235],
+        [59, 130, 246],
+    ),
+    (
+        UiAccent::Indigo,
+        "靛紫",
+        [79, 70, 229],
+        [79, 70, 229],
+        [129, 140, 248],
+    ),
+    (
+        UiAccent::Emerald,
+        "翡翠绿",
+        [5, 150, 105],
+        [5, 150, 105],
+        [52, 211, 153],
+    ),
+    (
+        UiAccent::Amber,
+        "琥珀橙",
+        [217, 119, 6],
+        [217, 119, 6],
+        [245, 158, 11],
+    ),
+    (
+        UiAccent::Rose,
+        "玫瑰红",
+        [225, 29, 72],
+        [225, 29, 72],
+        [251, 113, 133],
+    ),
+];
 
 pub const PALETTES: &[(UiPalette, &str, [u8; 3])] = &[
+    (UiPalette::Minimal, "清朗极简", [246, 247, 249]),
+    (UiPalette::Midnight, "午夜深空", [20, 25, 35]),
+    (UiPalette::WarmPaper, "暖纸护眼", [246, 241, 231]),
+    (UiPalette::CoolSlate, "石墨冷灰", [228, 234, 242]),
     (UiPalette::Rshell, "RShell 默认", [44, 99, 183]),
     (UiPalette::Pearl, "洁白", [255, 255, 255]),
     (UiPalette::Mist, "雾灰", [228, 234, 242]),
@@ -30,20 +141,76 @@ pub struct Colors {
 
 pub fn colors(config: &Config, dark: bool) -> Colors {
     use UiPalette::*;
-    let (background, foreground, primary, border, sidebar) = match (config.ui_palette, dark) {
+    let (background, foreground, base_primary, border, sidebar) = match (config.ui_palette, dark) {
+        (Minimal, false) => (
+            [255, 255, 255],
+            [17, 24, 39],
+            [24, 24, 27],
+            [225, 229, 235],
+            [243, 244, 246],
+        ),
+        (Minimal, true) => (
+            [20, 22, 26],
+            [229, 231, 235],
+            [228, 231, 236],
+            [52, 56, 65],
+            [15, 17, 21],
+        ),
+        (Midnight, false) => (
+            [247, 249, 252],
+            [24, 33, 47],
+            [24, 24, 27],
+            [208, 216, 227],
+            [237, 241, 247],
+        ),
+        (Midnight, true) => (
+            [20, 25, 35],
+            [226, 232, 240],
+            [226, 232, 240],
+            [42, 52, 68],
+            [15, 19, 28],
+        ),
+        (WarmPaper, false) => (
+            [251, 248, 241],
+            [46, 39, 31],
+            [46, 39, 31],
+            [221, 210, 191],
+            [239, 232, 218],
+        ),
+        (WarmPaper, true) => (
+            [33, 30, 26],
+            [225, 217, 203],
+            [225, 217, 203],
+            [74, 67, 57],
+            [27, 24, 21],
+        ),
+        (CoolSlate, false) => (
+            [248, 250, 252],
+            [30, 41, 59],
+            [30, 41, 59],
+            [203, 213, 225],
+            [228, 234, 242],
+        ),
+        (CoolSlate, true) => (
+            [23, 29, 39],
+            [216, 224, 235],
+            [216, 224, 235],
+            [56, 68, 84],
+            [18, 23, 32],
+        ),
         (Rshell, false) => (
-            [245, 247, 250],
-            [43, 60, 79],
-            [44, 99, 183],
-            [193, 210, 229],
-            [234, 239, 246],
+            [247, 249, 252],
+            [30, 41, 59],
+            [37, 99, 235],
+            [203, 213, 225],
+            [238, 242, 248],
         ),
         (Rshell, true) => (
-            [27, 32, 41],
-            [214, 220, 230],
-            [55, 164, 232],
-            [54, 70, 90],
-            [21, 25, 33],
+            [17, 21, 30],
+            [220, 226, 236],
+            [59, 130, 246],
+            [42, 52, 68],
+            [13, 16, 23],
         ),
         (Pearl, false) => (
             [255, 255, 255],
@@ -232,6 +399,19 @@ pub fn colors(config: &Config, dark: bool) -> Colors {
             (c.background, c.foreground, c.primary, c.border, c.sidebar)
         }
     };
+    let is_modern_preset = matches!(
+        config.ui_palette,
+        Minimal | Midnight | WarmPaper | CoolSlate
+    );
+    let primary = if config.ui_accent == UiAccent::Ink && !is_modern_preset {
+        base_primary
+    } else {
+        ACCENTS
+            .iter()
+            .find(|(a, _, _, _, _)| *a == config.ui_accent)
+            .map(|(_, _, _, light_rgb, dark_rgb)| if dark { *dark_rgb } else { *light_rgb })
+            .unwrap_or(base_primary)
+    };
     Colors {
         background,
         foreground,
@@ -263,34 +443,117 @@ pub fn divider(rgb: [u8; 3]) -> egui::Stroke {
 }
 
 #[derive(Clone, Copy)]
+pub struct CornerTokens {
+    pub window: u8,
+    pub card: u8,
+    pub menu: u8,
+    pub control: u8,
+    pub badge: u8,
+}
+
+pub fn corner_tokens(style: UiCornerStyle) -> CornerTokens {
+    match style {
+        UiCornerStyle::Sharp => CornerTokens {
+            window: 4,
+            card: 4,
+            menu: 3,
+            control: 3,
+            badge: 2,
+        },
+        UiCornerStyle::Standard => CornerTokens {
+            window: 10,
+            card: 10,
+            menu: 7,
+            control: 6,
+            badge: 4,
+        },
+        UiCornerStyle::Soft => CornerTokens {
+            window: 16,
+            card: 14,
+            menu: 11,
+            control: 10,
+            badge: 7,
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DensityTokens {
+    pub scale: f32,
+    pub dock_gap: f32,
+    pub card_padding: i8,
+    pub row_spacing: f32,
+    pub session_row_height: f32,
+    pub folder_row_height: f32,
+}
+
+pub fn density_tokens(density: UiDensity) -> DensityTokens {
+    match density {
+        UiDensity::Compact => DensityTokens {
+            scale: 0.88,
+            dock_gap: 4.0,
+            card_padding: 10,
+            row_spacing: 6.0,
+            session_row_height: 24.0,
+            folder_row_height: 25.0,
+        },
+        UiDensity::Standard => DensityTokens {
+            scale: 1.0,
+            dock_gap: 6.0,
+            card_padding: 14,
+            row_spacing: 8.0,
+            session_row_height: 28.0,
+            folder_row_height: 29.0,
+        },
+        UiDensity::Relaxed => DensityTokens {
+            scale: 1.14,
+            dock_gap: 9.0,
+            card_padding: 18,
+            row_spacing: 11.0,
+            session_row_height: 32.0,
+            folder_row_height: 33.0,
+        },
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct ModernSurface {
     pub canvas_bg: Color32,
     pub card_bg: Color32,
     pub card_header_bg: Color32,
     pub pill_bg: Color32,
     pub pill_active_bg: Color32,
+    pub subtle_stroke: egui::Stroke,
     pub border: egui::Stroke,
     pub accent: Color32,
+    pub corners: CornerTokens,
+    pub density: DensityTokens,
 }
 
 pub fn modern_surface(config: &Config, dark: bool) -> ModernSurface {
     let c = colors(config, dark);
+    let corners = corner_tokens(config.ui_corner);
+    let density = density_tokens(config.ui_density);
     let canvas_bg = color(if dark {
-        mix(c.background, [0, 0, 0], 0.18)
+        mix(c.sidebar, [0, 0, 0], 0.22)
     } else {
-        mix(c.sidebar, c.border, 0.22)
+        mix(c.sidebar, c.border, 0.16)
     });
     let card_bg = color(c.background);
-    let card_header_bg = color(mix(c.background, c.sidebar, 0.65));
+    let card_header_bg = color(mix(c.background, c.sidebar, if dark { 0.58 } else { 0.62 }));
     let pill_bg = color(mix(
         c.background,
         c.foreground,
-        if dark { 0.08 } else { 0.06 },
+        if dark { 0.06 } else { 0.045 },
     ));
-    let pill_active_bg = color(mix(c.background, c.primary, if dark { 0.24 } else { 0.16 }));
+    let pill_active_bg = color(mix(c.background, c.primary, if dark { 0.22 } else { 0.14 }));
+    let subtle_stroke = egui::Stroke::new(
+        1.0,
+        color(c.border).gamma_multiply(if dark { 0.36 } else { 0.45 }),
+    );
     let border = egui::Stroke::new(
         1.0,
-        color(c.border).gamma_multiply(if dark { 0.55 } else { 0.65 }),
+        color(c.border).gamma_multiply(if dark { 0.62 } else { 0.72 }),
     );
     let accent = color(c.primary);
     ModernSurface {
@@ -299,8 +562,11 @@ pub fn modern_surface(config: &Config, dark: bool) -> ModernSurface {
         card_header_bg,
         pill_bg,
         pill_active_bg,
+        subtle_stroke,
         border,
         accent,
+        corners,
+        density,
     }
 }
 
@@ -545,19 +811,56 @@ mod win32_top_gap {
 }
 
 pub fn apply_palette(ctx: &egui::Context, config: &Config) {
+    let corners = corner_tokens(config.ui_corner);
+    let density = density_tokens(config.ui_density);
     for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
         let c = colors(config, dark);
         ctx.style_mut_of(theme, |style| {
-            style.spacing.window_margin = egui::Margin::same(16);
-            style.spacing.menu_margin = egui::Margin::same(8);
+            style.spacing.window_margin = egui::Margin::same(density.card_padding);
+            style.spacing.menu_margin = egui::Margin::symmetric(6, 5);
+            style.spacing.item_spacing =
+                egui::vec2(density.row_spacing, (density.row_spacing * 0.85).round());
+            style.spacing.button_padding = egui::vec2(
+                (10.0 * density.scale).round(),
+                (5.0 * density.scale).round(),
+            );
+            style.spacing.scroll.bar_width = 5.0;
+            style.spacing.scroll.bar_inner_margin = 2.0;
+            style.spacing.scroll.bar_outer_margin = 2.0;
             let v = &mut style.visuals;
             let bg = color(c.background);
             let fg = color(c.foreground);
+            let canvas_bg = color(if dark {
+                mix(c.sidebar, [0, 0, 0], 0.22)
+            } else {
+                mix(c.sidebar, c.border, 0.16)
+            });
             let border = divider(c.border);
-            let subtle = color(mix(c.background, c.foreground, 0.07));
-            let hover = color(mix(c.background, c.primary, 0.15));
+            let control_border = egui::Stroke::new(
+                1.0,
+                if dark {
+                    color(c.border).gamma_multiply(0.68)
+                } else {
+                    color(mix(c.border, c.foreground, 0.14))
+                },
+            );
+            let hover_border = egui::Stroke::new(
+                1.0,
+                color(mix(c.border, c.primary, if dark { 0.55 } else { 0.45 })),
+            );
+            let input_bg = color(if dark {
+                mix(c.sidebar, [0, 0, 0], 0.26)
+            } else {
+                c.background
+            });
+            let button_bg = color(if dark {
+                mix(c.background, c.foreground, 0.065)
+            } else {
+                mix(c.background, c.sidebar, 0.36)
+            });
+            let hover = color(mix(c.background, c.primary, if dark { 0.16 } else { 0.09 }));
             v.panel_fill = bg;
-            v.window_fill = bg;
+            v.window_fill = canvas_bg;
             v.text_options.font_hinting = true;
             v.text_options.subpixel_binning = false;
             v.text_options.color_transfer_function = if dark {
@@ -565,33 +868,48 @@ pub fn apply_palette(ctx: &egui::Context, config: &Config) {
             } else {
                 egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
             };
-            v.extreme_bg_color = color(mix(c.background, c.foreground, 0.025));
+            v.extreme_bg_color = input_bg;
+            v.text_edit_bg_color = Some(input_bg);
             v.faint_bg_color = color(c.sidebar);
             v.override_text_color = None;
-            v.window_stroke = egui::Stroke::new(1.0, color(c.border));
-            v.window_corner_radius = egui::CornerRadius::same(12);
-            v.menu_corner_radius = egui::CornerRadius::same(8);
+            v.window_stroke = egui::Stroke::new(1.0, color(c.border).gamma_multiply(0.78));
+            v.window_corner_radius = egui::CornerRadius::same(corners.window);
+            v.menu_corner_radius = egui::CornerRadius::same(corners.menu);
+            v.popup_shadow = egui::epaint::Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: Color32::from_black_alpha(if dark { 104 } else { 32 }),
+            };
+            v.widgets.noninteractive.bg_fill = canvas_bg;
+            v.widgets.noninteractive.weak_bg_fill = canvas_bg;
             v.widgets.noninteractive.bg_stroke = border;
             v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, fg);
-            v.widgets.inactive.bg_fill = subtle;
-            v.widgets.inactive.weak_bg_fill = subtle;
-            v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+            v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(corners.control);
+            v.widgets.inactive.bg_fill = button_bg;
+            v.widgets.inactive.weak_bg_fill = button_bg;
+            v.widgets.inactive.bg_stroke = control_border;
             v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, fg);
             v.widgets.hovered.bg_fill = hover;
             v.widgets.hovered.weak_bg_fill = hover;
-            v.widgets.hovered.bg_stroke = border;
+            v.widgets.hovered.bg_stroke = hover_border;
             v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, fg);
-            v.widgets.active.bg_fill = color(mix(c.background, c.primary, 0.25));
+            v.widgets.active.bg_fill =
+                color(mix(c.background, c.primary, if dark { 0.24 } else { 0.16 }));
             v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
-            v.widgets.active.bg_stroke = egui::Stroke::new(1.0, color(c.primary));
+            v.widgets.active.bg_stroke = egui::Stroke::new(1.5, color(c.primary));
             v.widgets.active.fg_stroke = egui::Stroke::new(1.0, fg);
-            v.widgets.open.bg_stroke = border;
-            v.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-            v.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
-            v.widgets.active.corner_radius = egui::CornerRadius::same(6);
-            v.widgets.open.corner_radius = egui::CornerRadius::same(6);
-            v.selection.bg_fill = color(mix(c.background, c.primary, 0.35));
-            v.selection.stroke = egui::Stroke::new(1.0, fg);
+            v.widgets.open.bg_fill = hover;
+            v.widgets.open.weak_bg_fill = hover;
+            v.widgets.open.bg_stroke = egui::Stroke::new(1.0, color(c.primary));
+            v.widgets.open.fg_stroke = egui::Stroke::new(1.0, fg);
+            v.widgets.inactive.corner_radius = egui::CornerRadius::same(corners.control);
+            v.widgets.hovered.corner_radius = egui::CornerRadius::same(corners.control);
+            v.widgets.active.corner_radius = egui::CornerRadius::same(corners.control);
+            v.widgets.open.corner_radius = egui::CornerRadius::same(corners.control);
+            v.selection.bg_fill =
+                color(mix(c.background, c.primary, if dark { 0.24 } else { 0.13 }));
+            v.selection.stroke = egui::Stroke::new(1.2, if dark { fg } else { color(c.primary) });
         });
     }
 }
@@ -621,6 +939,43 @@ mod tests {
             let actual = ctx.style_of(theme).visuals.panel_fill;
             assert_eq!(actual, expected);
             assert_eq!(actual.a(), 255);
+        }
+    }
+
+    #[test]
+    fn presets_accents_corners_and_density_apply_to_style() {
+        let ctx = egui::Context::default();
+        for preset in THEME_PRESETS {
+            for &(accent, _, _, light_rgb, dark_rgb) in ACCENTS {
+                let config = Config {
+                    ui_palette: preset.palette,
+                    light_theme: preset.light_theme,
+                    ui_accent: accent,
+                    ui_corner: UiCornerStyle::Soft,
+                    ui_density: UiDensity::Compact,
+                    ..Default::default()
+                };
+                apply_palette(&ctx, &config);
+                let dark = !config.light_theme;
+                let c = colors(&config, dark);
+                let expected_primary = if dark { dark_rgb } else { light_rgb };
+                assert_eq!(c.primary, expected_primary);
+                let theme = if dark {
+                    egui::Theme::Dark
+                } else {
+                    egui::Theme::Light
+                };
+                let style = ctx.style_of(theme);
+                assert_eq!(
+                    style.visuals.window_corner_radius,
+                    egui::CornerRadius::same(16)
+                );
+                assert_eq!(
+                    style.visuals.widgets.inactive.corner_radius,
+                    egui::CornerRadius::same(10)
+                );
+                assert_eq!(style.spacing.window_margin, egui::Margin::same(10));
+            }
         }
     }
 }

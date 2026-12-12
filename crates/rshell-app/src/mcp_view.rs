@@ -19,7 +19,7 @@ type Job<T> = oneshot::Receiver<anyhow::Result<T>>;
 type LoadedSettings = (Settings, CompiledCommandRules, Vec<Record>);
 type SavedSettings = (Settings, CompiledCommandRules);
 
-#[derive(Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Page {
     Access,
     Tools,
@@ -38,12 +38,21 @@ fn access_label(access: Access) -> &'static str {
 }
 
 fn mcp_section(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
-    let width = ui.available_width();
-    egui::Frame::group(ui.style())
-        .corner_radius(8.0)
-        .inner_margin(12.0)
+    let dark = ui.visuals().dark_mode;
+    let fill = if dark {
+        egui::Color32::from_rgb(19, 24, 36)
+    } else {
+        ui.visuals().panel_fill
+    };
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    let radius = ui.visuals().window_corner_radius;
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(radius)
+        .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width((width - 26.0).max(0.0));
+            ui.set_width(ui.available_width());
             content(ui);
         });
 }
@@ -746,10 +755,15 @@ impl App {
             }
             Stage::Confirm => {}
         }
-        let itself = egui::Modal::new(egui::Id::unique(("mcp-confirm", pending.record.id))).show(
-            ctx,
-            |ui| {
-                super::settings_view::dialog_style(ui, self.config.ui_font_size);
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
+        let itself = egui::Modal::new(egui::Id::unique(("mcp-confirm", pending.record.id)))
+            .frame(super::settings_view::modern_window_frame(
+                ctx,
+                &config_snapshot,
+            ))
+            .show(ctx, |ui| {
+                super::settings_view::dialog_style(ui, config_snapshot.ui_font_size);
                 ui.set_width((ctx.content_rect().width() - 64.0).clamp(280.0, 560.0));
                 ui.heading(tr("确认 MCP 命令"));
                 let valid = egui::ScrollArea::vertical()
@@ -790,7 +804,7 @@ impl App {
                         ] {
                             ui.label(egui::RichText::new(format!("{title}  {value}")).weak());
                         }
-                        validate_command(&pending.command, &self.config.ai.blocked_commands)
+                        validate_command(&pending.command, &config_snapshot.ai.blocked_commands)
                             .and_then(|()| {
                                 self.mcp_command_allowed(&pending.command)
                                     .map_err(str::to_owned)
@@ -806,16 +820,17 @@ impl App {
                 );
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = super::settings_view::primary_button(
+                        &config_snapshot,
+                        dark,
+                        tr("发送本次命令"),
+                    );
                     approve = ui
-                        .add_enabled(
-                            pending.checked && valid.is_ok(),
-                            egui::Button::new(tr("发送本次命令")).selected(true),
-                        )
+                        .add_enabled(pending.checked && valid.is_ok(), primary)
                         .clicked();
                     decline = ui.button(tr("拒绝")).clicked();
                 });
-            },
-        );
+            });
         decline |= itself.should_close();
         if decline {
             self.mcp
@@ -841,21 +856,21 @@ impl App {
     }
 
     pub(super) fn draw_mcp_settings(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.y = 8.0;
+        let dark = ui.visuals().dark_mode;
+        let surface = crate::ui_appearance::modern_surface(&self.config, dark);
+        ui.spacing_mut().item_spacing.y = 8.0 * surface.density.scale;
         let status = self.mcp.service_status.borrow().clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(tr("MCP 服务"));
-            ui.add(crate::composer_icons::image(
-                crate::composer_icons::Icon::Help,
-                ui.visuals().weak_text_color(),
-            ))
-            .on_hover_text(tr(
-                "外部 AI 客户端通过本机 stdio 接入，由 RShell 管理终端授权。",
-            ));
-            if !status.is_empty() {
-                ui.weak(tr(&status));
-            }
-        });
+        let _ = super::settings_view::settings_page_header(
+            ui,
+            &self.config,
+            crate::composer_icons::Icon::Model,
+            tr("MCP 服务"),
+            tr("外部 AI 客户端通过本机 stdio 接入，由 RShell 管理终端授权与命令规则。"),
+            None,
+        );
+        if !status.is_empty() {
+            ui.weak(tr(&status));
+        }
         if !self.mcp.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, tr(&self.mcp.error));
         }
@@ -863,25 +878,22 @@ impl App {
             ui.label(tr("正在读取配置与历史"));
             return;
         }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (page, title) in [
+        if let Some(next_page) = super::settings_view::segmented_pills(
+            ui,
+            &self.config,
+            "mcp_sub_tabs",
+            self.mcp.page,
+            &[
                 (Page::Access, tr("接入方式")),
                 (Page::Tools, tr("能力")),
                 (Page::Permissions, tr("权限管理")),
                 (Page::CommandRules, tr("命令规则")),
                 (Page::History, tr("历史命令")),
-            ] {
-                let tab = egui::Button::new(title)
-                    .selected(self.mcp.page == page)
-                    .corner_radius(6.0);
-                if ui.add_sized([86.0, 28.0], tab).clicked() {
-                    self.mcp.page = page;
-                }
-            }
-        });
-        ui.separator();
-        ui.add_space(4.0);
+            ],
+        ) {
+            self.mcp.page = next_page;
+        }
+        ui.add_space(2.0);
 
         let current = self.mcp.policy.borrow().settings.clone();
         if matches!(
@@ -894,15 +906,9 @@ impl App {
                     ui.spinner();
                     ui.weak(tr("正在保存"));
                 } else {
-                    let primary =
-                        crate::ui_appearance::colors(&self.config, !self.config.light_theme)
-                            .primary;
-                    let save = egui::Button::new(
-                        egui::RichText::new(tr("保存配置"))
-                            .color(crate::ui_appearance::text_on(primary)),
-                    )
-                    .fill(crate::ui_appearance::color(primary));
-                    if ui.add_sized([88.0, 28.0], save).clicked() {
+                    let save =
+                        super::settings_view::primary_button(&self.config, dark, tr("保存配置"));
+                    if ui.add_sized([92.0, 28.0], save).clicked() {
                         self.mcp.save_settings(self.mcp.draft.clone());
                     }
                     ui.weak(tr("保存后生效，客户端需重新连接"));
@@ -1416,21 +1422,35 @@ impl App {
         if let Some((id, mut text)) = self.mcp.review.take() {
             let mut save = false;
             let mut cancel = false;
-            let modal = egui::Modal::new(egui::Id::unique("mcp-review")).show(ui.ctx(), |ui| {
-                ui.set_max_width(560.0);
-                ui.heading(tr("审阅输出摘要"));
-                ui.label(tr("视口可能含有旧输出。确认后将脱敏摘要保存到本地历史。"));
-                ui.add(
-                    egui::TextEdit::multiline(&mut text)
-                        .desired_rows(8)
-                        .desired_width(f32::INFINITY)
-                        .char_limit(2048),
-                );
-                ui.horizontal(|ui| {
-                    cancel = ui.button(tr("取消")).clicked();
-                    save = ui.button(tr("保存摘要")).clicked();
+            let config_snapshot = self.config.clone();
+            let dark = !config_snapshot.light_theme;
+            let modal = egui::Modal::new(egui::Id::unique("mcp-review"))
+                .frame(super::settings_view::modern_window_frame(
+                    ui.ctx(),
+                    &config_snapshot,
+                ))
+                .show(ui.ctx(), |ui| {
+                    super::settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                    ui.set_max_width(560.0);
+                    ui.heading(tr("审阅输出摘要"));
+                    ui.weak(tr("视口可能含有旧输出。确认后将脱敏摘要保存到本地历史。"));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .desired_rows(8)
+                            .desired_width(f32::INFINITY)
+                            .char_limit(2048),
+                    );
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = super::settings_view::primary_button(
+                            &config_snapshot,
+                            dark,
+                            tr("保存摘要"),
+                        );
+                        save = ui.add(primary).clicked();
+                        cancel = ui.button(tr("取消")).clicked();
+                    });
                 });
-            });
             if save && let Some(mut record) = self.mcp.records.iter().find(|r| r.id == id).cloned()
             {
                 record.output = mcp::redact(&text, 2048);
@@ -1443,16 +1463,30 @@ impl App {
         }
         if self.mcp.clearing {
             let mut clear = false;
-            let modal = egui::Modal::new(egui::Id::unique("mcp-clear")).show(ui.ctx(), |ui| {
-                ui.heading(tr("清空本地 MCP 历史？"));
-                ui.label(tr("所有连接的本地命令和读屏记录将删除。"));
-                ui.horizontal(|ui| {
-                    if ui.button(tr("取消")).clicked() {
-                        self.mcp.clearing = false;
-                    }
-                    clear = ui.button(tr("清空")).clicked();
+            let config_snapshot = self.config.clone();
+            let modal = egui::Modal::new(egui::Id::unique("mcp-clear"))
+                .frame(super::settings_view::modern_window_frame(
+                    ui.ctx(),
+                    &config_snapshot,
+                ))
+                .show(ui.ctx(), |ui| {
+                    super::settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                    ui.set_width(380.0);
+                    ui.heading(tr("清空本地 MCP 历史？"));
+                    ui.weak(tr("所有连接的本地命令和读屏记录将删除。"));
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let danger = egui::Button::new(
+                            egui::RichText::new(tr("清空"))
+                                .strong()
+                                .color(ui.visuals().error_fg_color),
+                        );
+                        clear = ui.add(danger).clicked();
+                        if ui.button(tr("取消")).clicked() {
+                            self.mcp.clearing = false;
+                        }
+                    });
                 });
-            });
             if modal.should_close() {
                 self.mcp.clearing = false;
             }

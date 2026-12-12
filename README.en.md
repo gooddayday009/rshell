@@ -4,7 +4,7 @@
 
 RShell is a native terminal and SSH client for Windows x64, built with Rust. It centers on **post-quantum credential encryption** and **local terminal / command-line capabilities**, and integrates multi-protocol remote connections, SFTP file transfer, an AI assistant and external MCP — suited to everyday local development and server operations.
 
-<img width="1398" height="806" alt="RShell main window" src="https://github.com/user-attachments/assets/d17b3745-6815-43b0-b389-041f2d7017b8" />
+<img width="1920" height="1080" alt="RShell main window" src="docs/assets/rshell-main-en.png" />
 
 ## Highlights
 
@@ -26,8 +26,9 @@ RShell is a native terminal and SSH client for Windows x64, built with Rust. It 
 
 ## Other features
 
-- **Modern top bar and free docking workspace**: combines menus, shortcut sessions and one-click layout presets (Three panels / Left-right / Right dock / Focus under "View → Panel layout"). Session manager, SFTP files, command history, AI chat and multiple terminals support flexible splits, tab merging, resizing, edge collapsing and floating windows, remembering the last layout.
-- **Interface language**: Simplified Chinese and English, configurable in "Settings → Appearance and terminal → Interface language" and applied immediately. Text without an English translation falls back to Simplified Chinese.
+- **Modern top bar and free docking workspace**: combines menus, shortcut sessions and one-click view modes (Default / Quick / Focus under "View → Panel layout"). Session manager, SFTP files, command history, AI chat and multiple terminals support flexible splits, tab merging, resizing, edge collapsing and floating windows, remembering the last layout.
+- **Appearance & interface language**: customize 4 theme presets, 6 accent colors, global font size (11–18 px), UI density, corner radius, sidebar icon style, and Simplified Chinese / English in "Settings → Appearance", applied immediately across all panels.
+- **SSH login command** — Open Edit session → Login and enable “Run a command after connecting”. Review the suggested `unset TMOUT` or enter another single line, then save. Off by default per session. Each new interactive shell receives the command once, including reconnects. Duplicated channels use the original connection's settings. Only use this where permitted and when login opens a shell directly. The command is stored locally in plain text (1024 UTF-8 bytes maximum). Never enter secrets. CLI, SFTP, tunnel-only connections and portable `.rsh` files exclude this feature.
 - **Multi-protocol remote access**: SSH, Telnet, serial and JumpServer bastion asset sync and connection. SSH supports passwords, managed/file private keys, multi-round keyboard-interactive authentication (including second-factor codes), a 60-second default keep-alive (global or per session), and local/remote port forwarding and SOCKS5 tunnels. See [SSH tunnels](docs/TUNNELS.md).
 - **Sessions and terminal experience**: folder groups, session-tree drag sorting and quick search; the shortcut bar supports right-click info and a "Manage" window; light and dark themes, smooth scrolling and scrollback. In the terminal `Ctrl+V` is passed through to remote applications; paste with `Ctrl+Shift+V` or `Shift+Insert`. See [session tree](docs/SESSION_TREE.md) and [shortcuts](docs/SHORTCUTS.md).
 - **Connection settings**: host-key and user-key managers show records in tables; JumpServer settings are field-aligned, with second-factor and sign-out actions confirmed in dedicated dialogs.

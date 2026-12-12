@@ -1000,6 +1000,34 @@ async fn refused_duplicate_shell_does_not_disconnect_original() {
 }
 
 #[tokio::test]
+async fn login_command_precedes_input_once_per_shell_and_respects_switch() {
+    let (mut profile, config, state, server) = server().await;
+    profile.login_command = "unset TMOUT".into();
+    for enabled in [true, true, false] {
+        profile.login_command_enabled = enabled;
+        state.received.lock().unwrap().clear();
+        let mut connection = ssh::connect(
+            &tokio::runtime::Handle::current(),
+            profile.clone(),
+            "test-only-secret".into(),
+            config.clone(),
+            Sink(Arc::new(Mutex::new(vec![]))),
+        );
+        connected(&mut connection).await;
+        connection
+            .commands
+            .send(Command::Input(b"next".to_vec()))
+            .await
+            .unwrap();
+        eventually(|| state.received.lock().unwrap().ends_with(b"next")).await;
+        let expected = if enabled { "unset TMOUT\rnext" } else { "next" };
+        assert_eq!(*state.received.lock().unwrap(), expected.as_bytes());
+        connection.disconnect();
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn idle_text_waits_for_network_silence_and_stops_on_disconnect() {
     let (profile, mut config, state, server) = server().await;
     config.default_keep_alive.ssh_enabled = false;

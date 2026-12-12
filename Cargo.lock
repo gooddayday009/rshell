@@ -3823,7 +3823,7 @@ dependencies = [
 
 [[package]]
 name = "rshell"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3851,7 +3851,7 @@ dependencies = [
 
 [[package]]
 name = "rshell-core"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "rshell-terminal"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "alacritty_terminal",
 ]
