@@ -6,6 +6,20 @@ use std::{path::PathBuf, sync::mpsc, thread};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[derive(Clone, Debug, Default)]
+pub struct UiAppearancePatch {
+    pub font: Option<crate::config::UiFont>,
+    pub font_size: Option<f32>,
+    pub zoom: Option<f32>,
+    pub palette: Option<crate::config::UiPalette>,
+    pub light_theme: Option<bool>,
+    pub accent: Option<crate::config::UiAccent>,
+    pub density: Option<crate::config::UiDensity>,
+    pub corner: Option<crate::config::UiCornerStyle>,
+    pub sidebar_icon_style: Option<crate::config::SidebarIconStyle>,
+    pub custom_colors: Option<crate::config::CustomUiColors>,
+}
+
 pub enum Action {
     CliEnabled(bool),
     DefaultShell(crate::config::DefaultShell),
@@ -19,6 +33,10 @@ pub enum Action {
     ScrollbackLines(usize),
     ChromeVisibility(crate::config::ChromeVisibility),
     WorkspaceLayout(Option<crate::config::WorkspaceLayoutConfig>),
+    ViewMode {
+        chrome: crate::config::ChromeVisibility,
+        workspace_layout: Option<crate::config::WorkspaceLayoutConfig>,
+    },
     Language(crate::config::Language),
     SaveJumpServer(crate::jumpserver::Saved),
     ReadJumpServerToken(Uuid),
@@ -81,13 +99,8 @@ pub enum Action {
     ReadAiHistory,
     SaveAiHistory(crate::ai::ChatHistory),
     SidebarZoom(f32),
-    UiAppearance {
-        font: Option<crate::config::UiFont>,
-        font_size: Option<f32>,
-        zoom: Option<f32>,
-        palette: Option<crate::config::UiPalette>,
-        custom_colors: Option<crate::config::CustomUiColors>,
-    },
+    UiAppearance(UiAppearancePatch),
+    ResetUiAppearance,
     Shortcuts(crate::config::Shortcuts),
     CommandHistory(crate::cmd_history::CommandHistorySettings),
     SessionOption(SessionOption, bool),
@@ -542,6 +555,13 @@ impl<C: Credentials> State<C> {
             Action::WorkspaceLayout(layout) => {
                 candidate.workspace_layout = layout.map(|layout| layout.sanitized());
             }
+            Action::ViewMode {
+                chrome,
+                workspace_layout,
+            } => {
+                candidate.chrome = chrome;
+                candidate.workspace_layout = workspace_layout.map(|layout| layout.sanitized());
+            }
             Action::CliEnabled(enabled) => candidate.cli_enabled = enabled,
             Action::Preferences {
                 font_size,
@@ -583,34 +603,56 @@ impl<C: Credentials> State<C> {
                 }
                 candidate.sidebar_zoom = zoom;
             }
-            Action::UiAppearance {
-                font,
-                font_size,
-                zoom,
-                palette,
-                custom_colors,
-            } => {
-                if let Some(font) = font {
+            Action::UiAppearance(patch) => {
+                if let Some(font) = patch.font {
                     candidate.ui_font = font;
                 }
-                if let Some(font_size) = font_size {
+                if let Some(font_size) = patch.font_size {
                     if !font_size.is_finite() || !(10.0..=22.0).contains(&font_size) {
                         bail!("界面字号必须在 10–22 之间");
                     }
                     candidate.ui_font_size = font_size;
                 }
-                if let Some(zoom) = zoom {
+                if let Some(zoom) = patch.zoom {
                     if !zoom.is_finite() || !(0.75..=1.5).contains(&zoom) {
                         bail!("界面缩放比例必须在 75%–150% 之间");
                     }
                     candidate.ui_zoom = zoom;
                 }
-                if let Some(palette) = palette {
+                if let Some(palette) = patch.palette {
                     candidate.ui_palette = palette;
                 }
-                if let Some(colors) = custom_colors {
+                if let Some(light) = patch.light_theme {
+                    candidate.light_theme = light;
+                }
+                if let Some(accent) = patch.accent {
+                    candidate.ui_accent = accent;
+                }
+                if let Some(density) = patch.density {
+                    candidate.ui_density = density;
+                }
+                if let Some(corner) = patch.corner {
+                    candidate.ui_corner = corner;
+                }
+                if let Some(icon_style) = patch.sidebar_icon_style {
+                    candidate.sidebar_icon_style = icon_style;
+                }
+                if let Some(colors) = patch.custom_colors {
                     candidate.custom_ui_colors = colors;
                 }
+            }
+            Action::ResetUiAppearance => {
+                let defaults = Config::default();
+                candidate.ui_font = defaults.ui_font;
+                candidate.ui_font_size = defaults.ui_font_size;
+                candidate.ui_zoom = defaults.ui_zoom;
+                candidate.ui_palette = defaults.ui_palette;
+                candidate.light_theme = defaults.light_theme;
+                candidate.ui_accent = defaults.ui_accent;
+                candidate.ui_density = defaults.ui_density;
+                candidate.ui_corner = defaults.ui_corner;
+                candidate.sidebar_icon_style = defaults.sidebar_icon_style;
+                candidate.sidebar_zoom = defaults.sidebar_zoom;
             }
             Action::Shortcuts(shortcuts) => {
                 if !shortcuts.valid() {

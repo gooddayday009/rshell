@@ -1,5 +1,5 @@
 use crate::composer_icons::{self, Icon};
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use rshell_core::{
     config::Config,
     session_tree::{Item, Placement},
@@ -82,15 +82,30 @@ impl Search {
     }
 }
 
-pub(super) fn folder_row(ui: &mut egui::Ui, name: &str, open: bool, zoom: f32) -> egui::Response {
+pub(super) fn folder_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    open: bool,
+    zoom: f32,
+    config: &Config,
+) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let surface = crate::ui_appearance::modern_surface(config, dark);
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 32.0 * zoom),
+        egui::vec2(
+            ui.available_width(),
+            surface.density.folder_row_height * zoom,
+        ),
         egui::Sense::click_and_drag(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     let painter = ui.painter_at(rect);
     if response.hovered() || response.dragged() {
-        painter.rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        painter.rect_filled(
+            rect.shrink2(egui::vec2(1.0, 0.5)),
+            egui::CornerRadius::same(surface.corners.control),
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
     }
     let icon_rect = |x: f32, size: f32| {
         egui::Rect::from_center_size(
@@ -98,41 +113,58 @@ pub(super) fn folder_row(ui: &mut egui::Ui, name: &str, open: bool, zoom: f32) -
             egui::vec2(size * zoom, size * zoom),
         )
     };
-    composer_icons::image(
+    composer_icons::image_sized(
         if open {
             Icon::ChevronDown
         } else {
             Icon::ChevronRight
         },
+        12.0 * zoom,
         ui.visuals().weak_text_color(),
     )
-    .paint_at(ui, icon_rect(2.0, 12.0));
-    let folder_color = if ui.visuals().dark_mode {
-        Color32::from_rgb(224, 183, 98)
+    .paint_at(ui, icon_rect(3.0, 12.0));
+    if config.sidebar_icon_style == rshell_core::config::SidebarIconStyle::ColorBadge {
+        composer_icons::paint_color_badge(
+            ui,
+            icon_rect(18.5, 15.0),
+            name,
+            surface.corners.badge,
+            'F',
+        );
     } else {
-        Color32::from_rgb(153, 109, 30)
-    };
-    composer_icons::image(
-        if open { Icon::FolderOpen } else { Icon::Folder },
-        folder_color,
-    )
-    .paint_at(ui, icon_rect(20.0, 14.0));
-    let text_start = rect.left() + 42.0 * zoom;
+        let folder_color = if open {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        composer_icons::image_sized(
+            if open { Icon::FolderOpen } else { Icon::Folder },
+            14.0 * zoom,
+            folder_color,
+        )
+        .paint_at(ui, icon_rect(19.0, 14.0));
+    }
+    let text_start = rect.left() + 39.0 * zoom;
     let mut job = egui::text::LayoutJob::simple_singleline(
         name.into(),
-        egui::FontId::proportional(15.0 * zoom),
-        ui.visuals().text_color(),
+        egui::FontId::proportional((config.ui_font_size + 0.5) * zoom),
+        ui.visuals().strong_text_color(),
     );
-    job.wrap.max_width = (rect.right() - 22.0 * zoom - text_start).max(0.0);
+    job.wrap.max_width = (rect.right() - 20.0 * zoom - text_start).max(0.0);
     job.wrap.max_rows = 1;
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     painter.galley(
         egui::pos2(text_start, rect.center().y - galley.size().y / 2.0),
         galley,
-        ui.visuals().text_color(),
+        ui.visuals().strong_text_color(),
     );
     if response.hovered() || response.dragged() {
-        composer_icons::image(Icon::GripVertical, ui.visuals().weak_text_color()).paint_at(
+        composer_icons::image_sized(
+            Icon::GripVertical,
+            12.0 * zoom,
+            ui.visuals().weak_text_color(),
+        )
+        .paint_at(
             ui,
             egui::Rect::from_center_size(
                 egui::pos2(rect.right() - 10.0 * zoom, rect.center().y),

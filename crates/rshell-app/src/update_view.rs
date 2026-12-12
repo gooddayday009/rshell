@@ -130,24 +130,19 @@ impl App {
         let mut download = None;
         let mut folder = None;
         let mut install = None;
-        let frame = egui::Frame::popup(&ctx.global_style())
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(12.0)
-            .inner_margin(20.0);
+        let config_snapshot = self.config.clone();
         egui::Modal::new(egui::Id::unique("software_update"))
-            .frame(frame)
+            .frame(super::settings_view::modern_window_frame(
+                ctx,
+                &config_snapshot,
+            ))
             .show(ctx, |ui| {
-            super::settings_view::dialog_style(ui, self.config.ui_font_size);
-            ui.set_width((ctx.content_rect().width() - 72.0).clamp(160.0, 480.0));
-            ui.heading("RShell");
-            ui.label(egui::RichText::new(tr("原生 Rust 终端与 SSH 客户端")).weak());
-            ui.add_space(4.0);
-            egui::Frame::new()
-                .fill(ui.visuals().faint_bg_color)
-                .corner_radius(8.0)
-                .inner_margin(12.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                super::settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                ui.set_width((ctx.content_rect().width() - 72.0).clamp(160.0, 480.0));
+                ui.heading("RShell");
+                ui.label(egui::RichText::new(tr("原生 Rust 终端与 SSH 客户端")).weak());
+                ui.add_space(4.0);
+                super::settings_view::settings_card(ui, &config_snapshot, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.weak(tr("当前版本"));
                         ui.monospace(concat!("v", env!("CARGO_PKG_VERSION")));

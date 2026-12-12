@@ -7,6 +7,7 @@ use rshell_core::config::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
 pub const DOCK_GAP: f32 = 6.0;
 pub const ROOT_EDGE_MARGIN: f32 = 16.0;
 pub const LEAF_EDGE_FRACTION: f32 = 0.28;
@@ -176,24 +177,6 @@ pub enum LayoutPreset {
     Classic,
     RightSide,
     Focus,
-}
-
-impl LayoutPreset {
-    pub const ALL: [Self; 4] = [
-        Self::ThreePanels,
-        Self::Classic,
-        Self::RightSide,
-        Self::Focus,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::ThreePanels => tr("三组件"),
-            Self::Classic => tr("左右"),
-            Self::RightSide => tr("靠右"),
-            Self::Focus => tr("专注"),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1444,11 +1427,20 @@ impl DockWorkspace {
         Some(next_id)
     }
 
+    #[cfg(test)]
     pub fn compute_rects(&self, bounds: Rect) -> (Vec<(Uuid, Rect)>, Vec<SplitHandle>) {
+        self.compute_rects_with_gap(bounds, DOCK_GAP)
+    }
+
+    pub fn compute_rects_with_gap(
+        &self,
+        bounds: Rect,
+        gap: f32,
+    ) -> (Vec<(Uuid, Rect)>, Vec<SplitHandle>) {
         let mut leaves = Vec::new();
         let mut handles = Vec::new();
         if let Some(root) = self.root.as_ref() {
-            root.compute_layout(bounds, DOCK_GAP, &mut leaves, &mut handles);
+            root.compute_layout(bounds, gap, &mut leaves, &mut handles);
         }
         (leaves, handles)
     }

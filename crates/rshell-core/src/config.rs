@@ -156,6 +156,10 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<KeepAlive>,
     #[serde(default)]
+    pub login_command_enabled: bool,
+    #[serde(default)]
+    pub login_command: String,
+    #[serde(default)]
     pub tunnels: Vec<crate::tunnel::Rule>,
     #[serde(default)]
     pub tunnel_only: bool,
@@ -177,6 +181,8 @@ impl Default for Profile {
             key_path: String::new(),
             remember_secret: false,
             keep_alive: None,
+            login_command_enabled: false,
+            login_command: String::new(),
             tunnels: Vec::new(),
             tunnel_only: false,
         }
@@ -206,8 +212,23 @@ impl Profile {
         Ok(())
     }
 
+    fn validate_login_command(&self) -> Result<()> {
+        let command = &self.login_command;
+        if command.len() > 1024
+            || command.chars().any(char::is_control)
+            || (self.login_command_enabled && command.trim().is_empty())
+        {
+            bail!("登录命令必须为非空单行，最多 1024 UTF-8 字节，不能包含控制字符");
+        }
+        if !command.is_empty() && crate::cmd_history::redact_command(command) != command.trim() {
+            bail!("登录命令可能包含敏感信息，请移除凭据或令牌");
+        }
+        Ok(())
+    }
+
     /// Portable sessions may omit login details that must be supplied before connecting.
     pub(crate) fn validate_portable(&self) -> Result<()> {
+        self.validate_login_command()?;
         crate::tunnel::validate(&self.tunnels, self.tunnel_only)?;
         if self.protocol != Protocol::Ssh
             && (self.tunnel_only || self.tunnels.iter().any(|r| r.enabled))
@@ -330,6 +351,14 @@ pub struct Config {
     pub ui_font: UiFont,
     #[serde(default)]
     pub ui_palette: UiPalette,
+    #[serde(default)]
+    pub ui_accent: UiAccent,
+    #[serde(default)]
+    pub ui_density: UiDensity,
+    #[serde(default)]
+    pub ui_corner: UiCornerStyle,
+    #[serde(default)]
+    pub sidebar_icon_style: SidebarIconStyle,
     #[serde(default)]
     pub custom_ui_colors: CustomUiColors,
     #[serde(default)]
@@ -680,6 +709,11 @@ pub enum UiFont {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum UiPalette {
+    Minimal,
+    #[default]
+    Midnight,
+    WarmPaper,
+    CoolSlate,
     Rshell,
     Pearl,
     Mist,
@@ -688,7 +722,6 @@ pub enum UiPalette {
     Sage,
     Amber,
     Blush,
-    #[default]
     VsCode,
     Idea,
     Xcode,
@@ -696,6 +729,44 @@ pub enum UiPalette {
     Cursor,
     Claude,
     Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiAccent {
+    #[default]
+    Ink,
+    Cobalt,
+    Indigo,
+    Emerald,
+    Amber,
+    Rose,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Standard,
+    Relaxed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiCornerStyle {
+    Sharp,
+    #[default]
+    Standard,
+    Soft,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarIconStyle {
+    #[default]
+    Linear,
+    ColorBadge,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -998,6 +1069,10 @@ impl Default for Config {
             ui_zoom: default_ui_zoom(),
             ui_font: UiFont::default(),
             ui_palette: UiPalette::default(),
+            ui_accent: UiAccent::default(),
+            ui_density: UiDensity::default(),
+            ui_corner: UiCornerStyle::default(),
+            sidebar_icon_style: SidebarIconStyle::default(),
             custom_ui_colors: CustomUiColors::default(),
             terminal_font: TerminalFont::default(),
             terminal_theme: TerminalTheme::default(),
@@ -1141,6 +1216,7 @@ impl Config {
                     if profile.protocol != Protocol::Ssh {
                         profile.validate()?;
                     } else {
+                        profile.validate_login_command()?;
                         config.effective_keep_alive(profile).validate()?;
                         crate::tunnel::validate(&profile.tunnels, profile.tunnel_only)?;
                     }
@@ -1178,6 +1254,7 @@ impl Config {
             if profile.protocol != Protocol::Ssh {
                 profile.validate()?;
             } else {
+                profile.validate_login_command()?;
                 self.effective_keep_alive(profile).validate()?;
                 crate::tunnel::validate(&profile.tunnels, profile.tunnel_only)?;
             }
@@ -1211,6 +1288,41 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn login_command_is_per_profile_and_validated() {
+        let mut profile = super::Profile {
+            host: "localhost".into(),
+            ..Default::default()
+        };
+        let mut legacy = serde_json::to_value(&profile).unwrap();
+        legacy.as_object_mut().unwrap().remove("login_command");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("login_command_enabled");
+        let old: super::Profile = serde_json::from_value(legacy).unwrap();
+        assert!(!old.login_command_enabled);
+        profile.login_command_enabled = true;
+        for invalid in [
+            " ",
+            "a\rb",
+            "a\nb",
+            "\x1b",
+            "password=example",
+            &"x".repeat(1025),
+        ] {
+            profile.login_command = invalid.into();
+            assert!(profile.validate().is_err());
+        }
+        profile.login_command = "unset TMOUT".into();
+        profile.validate().unwrap();
+        let json = serde_json::to_string(&[profile, old]).unwrap();
+        let saved: Vec<super::Profile> = serde_json::from_str(&json).unwrap();
+        assert!(saved[0].login_command_enabled);
+        assert_eq!(saved[0].login_command, "unset TMOUT");
+        assert!(!saved[1].login_command_enabled);
+    }
+
     #[test]
     fn cli_is_opt_in_for_new_and_legacy_configs() {
         assert!(!super::Config::default().cli_enabled);
@@ -1473,7 +1585,11 @@ mod tests {
         assert_eq!(config.ui_font, UiFont::Geist);
         assert_eq!(config.ui_font_size, 13.0);
         assert_eq!(config.ui_zoom, 1.0);
-        assert_eq!(config.ui_palette, UiPalette::VsCode);
+        assert_eq!(config.ui_palette, UiPalette::Midnight);
+        assert_eq!(config.ui_accent, super::UiAccent::Ink);
+        assert_eq!(config.ui_density, super::UiDensity::Standard);
+        assert_eq!(config.ui_corner, super::UiCornerStyle::Standard);
+        assert_eq!(config.sidebar_icon_style, super::SidebarIconStyle::Linear);
         config.terminal_font = TerminalFont::CascadiaCode;
         config.terminal_theme = TerminalTheme::Nord;
         config.terminal_antialiasing = false;
@@ -1481,6 +1597,10 @@ mod tests {
         config.ui_font_size = 16.0;
         config.ui_zoom = 1.25;
         config.ui_palette = UiPalette::Custom;
+        config.ui_accent = super::UiAccent::Emerald;
+        config.ui_density = super::UiDensity::Relaxed;
+        config.ui_corner = super::UiCornerStyle::Soft;
+        config.sidebar_icon_style = super::SidebarIconStyle::ColorBadge;
         config.custom_ui_colors.background = [24, 32, 40];
         config.save(&path).unwrap();
         let restored = Config::load(&path).unwrap();
@@ -1491,6 +1611,13 @@ mod tests {
         assert_eq!(restored.ui_font_size, 16.0);
         assert_eq!(restored.ui_zoom, 1.25);
         assert_eq!(restored.ui_palette, UiPalette::Custom);
+        assert_eq!(restored.ui_accent, super::UiAccent::Emerald);
+        assert_eq!(restored.ui_density, super::UiDensity::Relaxed);
+        assert_eq!(restored.ui_corner, super::UiCornerStyle::Soft);
+        assert_eq!(
+            restored.sidebar_icon_style,
+            super::SidebarIconStyle::ColorBadge
+        );
         assert_eq!(restored.custom_ui_colors.background, [24, 32, 40]);
     }
 

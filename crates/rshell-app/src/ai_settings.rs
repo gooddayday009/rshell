@@ -893,41 +893,51 @@ impl App {
             return;
         }
         let mut decision = None;
-        egui::Modal::new(egui::Id::unique("ai_command_confirmation")).show(ctx, |ui| {
-            ui.set_max_width(600.0);
-            ui.heading(tr("检查并执行 AI 命令"));
-            ui.label(if crate::i18n::is_en() {
-                format!("Target: {}", pending.target)
-            } else {
-                format!("目标：{}", pending.target)
-            });
-            ui.label(tr(
-                "可先修改命令。确认后将向此终端输入命令并按回车，请先检查提示符为空且目标正确。",
-            ));
-            ui.add(
-                egui::TextEdit::multiline(&mut pending.command)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(580.0)
-                    .desired_rows(3)
-                    .char_limit(1024),
-            );
-            let validation =
-                check_ai_command_with_list(&pending.command, &self.config.ai.blocked_commands);
-            if let Err(error) = validation {
-                ui.colored_label(Color32::RED, tr(error));
-            }
-            ui.horizontal(|ui| {
-                if ui.button(tr("取消")).clicked() {
-                    decision = Some(false);
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
+        egui::Modal::new(egui::Id::unique("ai_command_confirmation"))
+            .frame(super::settings_view::modern_window_frame(ctx, &config_snapshot))
+            .show(ctx, |ui| {
+                super::settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                ui.set_max_width(600.0);
+                ui.heading(tr("检查并执行 AI 命令"));
+                super::settings_view::settings_card(ui, &config_snapshot, |ui| {
+                    ui.strong(if crate::i18n::is_en() {
+                        format!("Target: {}", pending.target)
+                    } else {
+                        format!("目标：{}", pending.target)
+                    });
+                    ui.weak(tr(
+                        "可先修改命令。确认后将向此终端输入命令并按回车，请先检查提示符为空且目标正确。",
+                    ));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut pending.command)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .char_limit(1024),
+                    );
+                });
+                let validation =
+                    check_ai_command_with_list(&pending.command, &config_snapshot.ai.blocked_commands);
+                if let Err(error) = validation {
+                    ui.colored_label(ui.visuals().error_fg_color, tr(error));
                 }
-                if ui
-                    .add_enabled(validation.is_ok(), egui::Button::new(tr("确认执行")))
-                    .clicked()
-                {
-                    decision = Some(true);
-                }
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = super::settings_view::primary_button(
+                        &config_snapshot,
+                        dark,
+                        tr("确认执行"),
+                    );
+                    if ui.add_enabled(validation.is_ok(), primary).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(tr("取消")).clicked() {
+                        decision = Some(false);
+                    }
+                });
             });
-        });
         match decision {
             Some(true)
                 if check_ai_command_with_list(
@@ -959,11 +969,11 @@ impl App {
         let mut delete_thread = None;
         let dark = ui.visuals().dark_mode;
         let colors = crate::ui_appearance::colors(&self.config, dark);
-        let panel_bg = crate::ui_appearance::color(colors.background);
-        let surface = crate::ui_appearance::color(colors.sidebar);
-        let border = crate::ui_appearance::divider(colors.border);
-        let code_bg = panel_bg;
-        let accent = crate::ui_appearance::color(colors.primary);
+        let mod_surface = crate::ui_appearance::modern_surface(&self.config, dark);
+        let border = mod_surface.border;
+        let code_bg = mod_surface.pill_bg;
+        let accent = mod_surface.accent;
+        let accent_fg = crate::ui_appearance::text_on(colors.primary);
         let chat_font = egui::FontId::new(
             self.config.ai.chat_font_size,
             if self.config.ai.chat_monospace {
@@ -980,7 +990,6 @@ impl App {
                 egui::FontId::monospace(self.config.ai.chat_font_size),
             );
             ui.visuals_mut().widgets.noninteractive.bg_stroke = border;
-            ui.visuals_mut().extreme_bg_color = surface;
             let current_title = self
                 .ai_thread_id
                 .and_then(|id| {
@@ -1132,18 +1141,19 @@ impl App {
                                         ui.add_space(ui.available_width() * 0.14);
                                         egui::Frame::NONE
                                             .fill(accent)
-                                            .corner_radius(9)
+                                            .corner_radius(mod_surface.corners.card)
                                             .inner_margin(10.0)
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
-                                                ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+                                                ui.visuals_mut().override_text_color = Some(accent_fg);
                                                 ui.add(egui::Label::new(RichText::new(&message.content).font(chat_font.clone())).wrap().selectable(true));
                                             });
                                     });
                                 } else {
                                     egui::Frame::NONE
-                                        .fill(if dark { surface } else { Color32::from_rgb(234, 242, 252) })
-                                        .corner_radius(9)
+                                        .fill(mod_surface.card_bg)
+                                        .stroke(border)
+                                        .corner_radius(mod_surface.corners.card)
                                         .inner_margin(12.0)
                                         .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -1156,7 +1166,12 @@ impl App {
                                                     });
                                                 }
                                                 ReplyPart::Code { language, code } => {
-                                                    egui::Frame::group(ui.style()).fill(code_bg).corner_radius(6).inner_margin(8.0).show(ui, |ui| {
+                                                    egui::Frame::NONE
+                                                        .fill(code_bg)
+                                                        .stroke(mod_surface.subtle_stroke)
+                                                        .corner_radius(mod_surface.corners.control)
+                                                        .inner_margin(8.0)
+                                                        .show(ui, |ui| {
                                                         ui.horizontal(|ui| {
                                                             let executable = self.ai_selected_connection
                                                                 .and_then(|id| self.tabs.iter().find(|t| t.id == id && t.connected))
@@ -1180,7 +1195,7 @@ impl App {
                                                                     _ => self.ai_error = disabled_reason.to_owned(),
                                                                 }
                                                             }
-                                                            if toolbar_icon(ui, 4, 0.9).on_hover_text(tr("复制代码")).clicked() { ui.ctx().copy_text(code.to_owned()); }
+                                                            if crate::composer_icons::icon_button(ui, crate::composer_icons::Icon::Copy, 0.9).on_hover_text(tr("复制代码")).clicked() { ui.ctx().copy_text(code.to_owned()); }
                                                         });
                                                         ui.separator();
                                                         ui.add(egui::Label::new(highlighted_code(ui, code)).wrap().selectable(true));
@@ -1191,7 +1206,7 @@ impl App {
                                     });
                                     ui.horizontal(|ui| {
                                         ui.add_space((ui.available_width() - 25.0).max(0.0));
-                                        if toolbar_icon(ui, 4, 0.9).on_hover_text(tr("复制回复")).clicked() { ui.ctx().copy_text(message.content.clone()); }
+                                        if crate::composer_icons::icon_button(ui, crate::composer_icons::Icon::Copy, 0.9).on_hover_text(tr("复制回复")).clicked() { ui.ctx().copy_text(message.content.clone()); }
                                     });
                                 }
                             } }
@@ -1216,10 +1231,10 @@ impl App {
                     }
                     if !self.ai_show_history {
                     ui.add_space(6.0);
-                    egui::Frame::group(ui.style())
-                        .fill(surface)
+                    egui::Frame::NONE
+                        .fill(mod_surface.card_bg)
                         .stroke(border)
-                        .corner_radius(10)
+                        .corner_radius(mod_surface.corners.card)
                         .inner_margin(10.0)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
@@ -1304,23 +1319,28 @@ impl App {
     }
 
     pub(super) fn draw_ai_settings(&mut self, ui: &mut egui::Ui) {
-        let accent = Color32::from_rgb(44, 99, 183);
-        let border = if ui.visuals().dark_mode {
-            Color32::from_rgb(65, 77, 93)
-        } else {
-            Color32::from_rgb(204, 216, 233)
-        };
-        let fill = if ui.visuals().dark_mode {
-            Color32::from_rgb(31, 38, 48)
-        } else {
-            Color32::from_rgb(246, 249, 253)
-        };
+        let dark = ui.visuals().dark_mode;
+        let surface = crate::ui_appearance::modern_surface(&self.config, dark);
+        let primary_rgb = crate::ui_appearance::colors(&self.config, dark).primary;
+        let accent = surface.accent;
+        let accent_fg = crate::ui_appearance::text_on(primary_rgb);
+        let border = surface.border.color;
+        let fill = surface.card_bg;
+        let card_r = surface.corners.card;
+        let _ = super::settings_view::settings_page_header(
+            ui,
+            &self.config,
+            crate::composer_icons::Icon::Agent,
+            "AI",
+            tr("配置 OpenAI / Anthropic 兼容模型接口、Agent 执行参数、命令安全黑名单与对话排版。"),
+            None,
+        );
         ui.add_sized(
-            [ui.available_width(), 40.0],
+            [ui.available_width(), 34.0],
             egui::TextEdit::singleline(&mut self.ai_settings_filter)
                 .hint_text(tr("搜索 AI 设置或模型配置…")),
         );
-        ui.add_space(12.0);
+        ui.add_space(6.0);
         let filter = self.ai_settings_filter.trim().to_lowercase();
         let show_models = filter.is_empty()
             || "ai 配置 模型 model api profiles".contains(&filter)
@@ -1341,9 +1361,10 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(tr("＋ 新增配置")).color(Color32::WHITE),
+                                    RichText::new(tr("＋ 新增配置")).color(accent_fg),
                                 )
-                                .fill(accent),
+                                .fill(accent)
+                                .corner_radius(surface.corners.control),
                             )
                             .clicked()
                         {
@@ -1363,11 +1384,11 @@ impl App {
                     egui::Frame::NONE
                         .fill(fill)
                         .stroke(egui::Stroke::new(
-                            1.0,
+                            if is_default { 1.5 } else { 1.0 },
                             if is_default { accent } else { border },
                         ))
-                        .corner_radius(6)
-                        .inner_margin(12.0)
+                        .corner_radius(card_r)
+                        .inner_margin(surface.density.card_padding)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -1376,7 +1397,7 @@ impl App {
                                     ui.label(
                                         RichText::new(tr(" 默认 "))
                                             .small()
-                                            .color(Color32::WHITE)
+                                            .color(accent_fg)
                                             .background_color(accent),
                                     );
                                 }
@@ -1414,13 +1435,11 @@ impl App {
                 ui.add_space(8.0);
             }
             if show_blocklist {
-                ui.separator();
-                ui.add_space(8.0);
                 egui::Frame::NONE
                     .fill(fill)
                     .stroke(egui::Stroke::new(1.0, border))
-                    .corner_radius(6)
-                    .inner_margin(12.0)
+                    .corner_radius(card_r)
+                    .inner_margin(surface.density.card_padding)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.strong(tr("AI 命令黑名单"));
@@ -1439,13 +1458,11 @@ impl App {
                     });
             }
             if show_fonts {
-                ui.separator();
-                ui.add_space(8.0);
                 egui::Frame::NONE
                     .fill(fill)
                     .stroke(egui::Stroke::new(1.0, border))
-                    .corner_radius(6)
-                    .inner_margin(12.0)
+                    .corner_radius(card_r)
+                    .inner_margin(surface.density.card_padding)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let mut size = self.config.ai.chat_font_size;
@@ -1515,64 +1532,104 @@ impl App {
         }
     }
     pub(super) fn draw_ai_editor(&mut self, ctx: &egui::Context) {
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
         if let Some(mut editor) = self.ai_editor.take() {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
             egui::Window::new(tr("编辑 AI 配置"))
+                .frame(super::settings_view::modern_window_frame(ctx, &config_snapshot))
                 .open(&mut open)
                 .collapsible(false)
-                .default_width(500.0)
+                .default_width(520.0)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(tr("接口类型"));
-                        egui::ComboBox::from_id_salt("ai_api_format")
-                            .selected_text(match editor.profile.api_format { rshell_core::ai::ApiFormat::OpenAi => "OpenAI Chat Completions", rshell_core::ai::ApiFormat::Anthropic => "Anthropic Messages" })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut editor.profile.api_format, rshell_core::ai::ApiFormat::OpenAi, "OpenAI Chat Completions");
-                                ui.selectable_value(&mut editor.profile.api_format, rshell_core::ai::ApiFormat::Anthropic, "Anthropic Messages");
+                    super::settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                    super::settings_view::settings_card(ui, &config_snapshot, |ui| {
+                        egui::Grid::new("ai_fields")
+                            .num_columns(2)
+                            .spacing([14.0, 10.0])
+                            .show(ui, |ui| {
+                                ui.label(tr("接口类型"));
+                                egui::ComboBox::from_id_salt("ai_api_format")
+                                    .width(260.0)
+                                    .selected_text(match editor.profile.api_format {
+                                        rshell_core::ai::ApiFormat::OpenAi => {
+                                            "OpenAI Chat Completions"
+                                        }
+                                        rshell_core::ai::ApiFormat::Anthropic => {
+                                            "Anthropic Messages"
+                                        }
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut editor.profile.api_format,
+                                            rshell_core::ai::ApiFormat::OpenAi,
+                                            "OpenAI Chat Completions",
+                                        );
+                                        ui.selectable_value(
+                                            &mut editor.profile.api_format,
+                                            rshell_core::ai::ApiFormat::Anthropic,
+                                            "Anthropic Messages",
+                                        );
+                                    });
+                                ui.end_row();
+                                ui.label(tr("配置名称"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut editor.profile.name)
+                                        .desired_width(340.0),
+                                );
+                                ui.end_row();
+                                ui.label(tr("API 基础地址"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut editor.profile.base_url)
+                                        .desired_width(340.0),
+                                );
+                                ui.end_row();
+                                ui.label(tr("模型名称"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut editor.profile.model)
+                                        .desired_width(340.0),
+                                );
+                                ui.end_row();
+                                ui.label("API Key");
+                                ui.add_enabled(
+                                    editor.profile.remember_key,
+                                    egui::TextEdit::singleline(&mut editor.key)
+                                        .desired_width(340.0)
+                                        .password(true)
+                                        .hint_text(tr("留空保留已保存的密钥")),
+                                );
+                                ui.end_row();
                             });
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut editor.profile.remember_key,
+                            tr("加密保存 API Key（当前系统用户）"),
+                        );
+                        ui.weak(tr("取消勾选并保存会删除原密钥；密钥不写入配置 JSON。"));
+                        ui.weak(tr(
+                            "填写服务商对应协议的基础地址与模型 ID。Anthropic 地址可带 /v1；选择接口类型不会自动转换服务商协议。会执行模式只支持 Anthropic 格式。",
+                        ));
+                        if editor.profile.base_url.starts_with("http://") {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                tr("HTTP 不加密传输，仅建议用于可信本机服务。"),
+                            );
+                        }
+                        if !editor.error.is_empty() {
+                            ui.colored_label(ui.visuals().error_fg_color, &editor.error);
+                        }
                     });
-                    egui::Grid::new("ai_fields")
-                        .num_columns(2)
-                        .spacing([14.0, 12.0])
-                        .show(ui, |ui| {
-                            ui.label(tr("配置名称"));
-                            ui.text_edit_singleline(&mut editor.profile.name);
-                            ui.end_row();
-                            ui.label(tr("API 基础地址"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut editor.profile.base_url)
-                                    .desired_width(340.0),
-                            );
-                            ui.end_row();
-                            ui.label(tr("模型名称"));
-                            ui.text_edit_singleline(&mut editor.profile.model);
-                            ui.end_row();
-                            ui.label("API Key");
-                            ui.add_enabled(
-                                editor.profile.remember_key,
-                                egui::TextEdit::singleline(&mut editor.key)
-                                    .password(true)
-                                    .hint_text(tr("留空保留已保存的密钥")),
-                            );
-                            ui.end_row();
-                        });
-                    ui.checkbox(
-                        &mut editor.profile.remember_key,
-                        tr("加密保存 API Key（当前系统用户）"),
-                    );
-                    ui.weak(tr("取消勾选并保存会删除原密钥；密钥不写入配置 JSON。"));
-                    ui.weak(tr("填写服务商对应协议的基础地址与模型 ID。Anthropic 地址可带 /v1；选择接口类型不会自动转换服务商协议。会执行模式只支持 Anthropic 格式。"));
-                    if editor.profile.base_url.starts_with("http://") {
-                        ui.label(tr("HTTP 不加密传输，仅建议用于可信本机服务。"));
-                    }
-                    if !editor.error.is_empty() {
-                        ui.colored_label(Color32::RED, &editor.error);
-                    }
-                    ui.horizontal(|ui| {
-                        save = ui.button(tr("保存")).clicked();
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = super::settings_view::primary_button(
+                            &config_snapshot,
+                            dark,
+                            tr("保存"),
+                        );
+                        save = ui.add(primary).clicked();
                         cancel = ui.button(tr("取消")).clicked();
                     });
                 });
@@ -1612,11 +1669,16 @@ impl App {
         }
         if let Some(id) = self.ai_delete {
             egui::Window::new(tr("删除 AI 配置"))
+                .frame(super::settings_view::modern_window_frame(
+                    ctx,
+                    &config_snapshot,
+                ))
                 .collapsible(false)
+                .default_width(380.0)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
-                    let name = self
-                        .config
+                    super::settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                    let name = config_snapshot
                         .ai
                         .profiles
                         .iter()
@@ -1628,10 +1690,14 @@ impl App {
                     } else {
                         format!("删除「{name}」及其已保存的 API Key？")
                     });
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!self.ai_busy(), egui::Button::new(tr("确认删除")))
-                            .clicked()
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let danger = egui::Button::new(
+                            RichText::new(tr("确认删除"))
+                                .strong()
+                                .color(ui.visuals().error_fg_color),
+                        );
+                        if ui.add_enabled(!self.ai_busy(), danger).clicked()
                             && self.submit(Action::DeleteAi(id), Pending::AiUpdate)
                         {
                             self.ai_delete = None;

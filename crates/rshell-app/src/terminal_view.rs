@@ -409,32 +409,38 @@ pub fn show(
         );
         painter.galley(cursor_pos, galley, Color32::WHITE);
     }
-    painter.rect_filled(scrollbar, 2.0, Color32::from_rgb(35, 43, 55));
-    let thumb_height = (scrollbar.height() * snapshot.rows as f32
-        / (snapshot.rows + snapshot.history_size) as f32)
-        .clamp(20.0, scrollbar.height());
-    let travel = scrollbar.height() - thumb_height;
-    let fraction = if snapshot.history_size == 0 {
-        0.0
-    } else {
-        snapshot.scroll_offset as f32 / snapshot.history_size as f32
-    };
-    let thumb = Rect::from_min_size(
-        egui::pos2(
-            scrollbar.left(),
-            scrollbar.bottom() - thumb_height - travel * fraction,
-        ),
-        Vec2::new(scrollbar.width(), thumb_height),
-    );
-    painter.rect_filled(
-        thumb,
-        2.0,
-        if scrollbar_response.hovered() || scrollbar_response.dragged() {
-            Color32::from_rgb(164, 179, 199)
-        } else {
-            Color32::from_rgb(112, 129, 151)
-        },
-    );
+    if snapshot.history_size > 0 {
+        let active_scroll = scrollbar_response.hovered() || scrollbar_response.dragged();
+        if active_scroll {
+            painter.rect_filled(
+                Rect::from_center_size(scrollbar.center(), Vec2::new(7.0, scrollbar.height())),
+                3.5,
+                Color32::from_rgba_unmultiplied(148, 163, 184, 24),
+            );
+        }
+        let thumb_height = (scrollbar.height() * snapshot.rows as f32
+            / (snapshot.rows + snapshot.history_size) as f32)
+            .clamp(22.0, scrollbar.height());
+        let travel = scrollbar.height() - thumb_height;
+        let fraction = snapshot.scroll_offset as f32 / snapshot.history_size as f32;
+        let thumb_w = if active_scroll { 7.0 } else { 4.5 };
+        let thumb = Rect::from_min_size(
+            egui::pos2(
+                scrollbar.center().x - thumb_w * 0.5,
+                scrollbar.bottom() - thumb_height - travel * fraction,
+            ),
+            Vec2::new(thumb_w, thumb_height),
+        );
+        painter.rect_filled(
+            thumb,
+            thumb_w * 0.5,
+            if active_scroll {
+                Color32::from_rgba_unmultiplied(203, 213, 225, 175)
+            } else {
+                Color32::from_rgba_unmultiplied(148, 163, 184, 82)
+            },
+        );
+    }
     let has_input_focus = allow_input
         && response.has_focus()
         && !response.context_menu_opened()

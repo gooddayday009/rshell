@@ -106,6 +106,8 @@ fn into_profile(file: SessionFile) -> Result<Profile> {
         username: file.username,
         auth: file.auth,
         keep_alive: Some(file.keep_alive),
+        login_command_enabled: false,
+        login_command: String::new(),
         tunnels: file.tunnels,
         tunnel_only: file.tunnel_only,
         key_path: String::new(),

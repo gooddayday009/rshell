@@ -144,17 +144,231 @@ fn folder_matches(config: &Config, id: Uuid, filter: &str) -> bool {
             .any(|f| f.parent_id == Some(id) && folder_matches(config, f.id, filter))
 }
 
-fn session_row(ui: &mut egui::Ui, name: &str, selected: bool, zoom: f32) -> egui::Response {
+fn trailing_ipv4(text: &str) -> Option<(&str, &str)> {
+    let trimmed = text.trim_end();
+    let mut dot_count = 0usize;
+    let mut start = trimmed.len();
+    for (idx, ch) in trimmed.char_indices().rev() {
+        if ch.is_ascii_digit() {
+            start = idx;
+        } else if ch == '.' {
+            dot_count += 1;
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    if dot_count != 3 || start >= trimmed.len() {
+        return None;
+    }
+    let ip_candidate = &trimmed[start..];
+    let octets: Vec<&str> = ip_candidate.split('.').collect();
+    if octets.len() == 4
+        && octets
+            .iter()
+            .all(|part| !part.is_empty() && part.len() <= 3 && part.parse::<u8>().is_ok())
+    {
+        Some((&trimmed[..start], ip_candidate))
+    } else {
+        None
+    }
+}
+
+fn ipv4_short_tail(ip: &str) -> Option<String> {
+    let (_, clean_ip) = trailing_ipv4(ip.trim())?;
+    if clean_ip.len() != ip.trim().len() {
+        return None;
+    }
+    let parts: Vec<&str> = clean_ip.split('.').collect();
+    if parts.len() == 4 {
+        Some(format!(".{}.{}", parts[2], parts[3]))
+    } else {
+        None
+    }
+}
+
+fn split_name_and_tail_ip(name: &str, host: &str) -> (String, Option<String>) {
+    if let Some((prefix, embedded_ip)) = trailing_ipv4(name) {
+        let cleaned = prefix
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_')
+            .trim();
+        if !cleaned.is_empty() {
+            return (cleaned.to_owned(), ipv4_short_tail(embedded_ip));
+        }
+        return (name.to_owned(), None);
+    }
+    (name.to_owned(), ipv4_short_tail(host))
+}
+
+fn env_dot_color(name: &str, host: &str, dark: bool) -> Color32 {
+    let lower = name.to_lowercase();
+    if lower.contains("test")
+        || lower.contains("测试")
+        || lower.contains("uat")
+        || lower.contains("dev")
+    {
+        if dark {
+            Color32::from_rgb(245, 158, 11)
+        } else {
+            Color32::from_rgb(217, 119, 6)
+        }
+    } else if lower.contains("gray")
+        || lower.contains("灰度")
+        || lower.contains("pre")
+        || lower.contains("预发")
+    {
+        if dark {
+            Color32::from_rgb(168, 85, 247)
+        } else {
+            Color32::from_rgb(147, 51, 234)
+        }
+    } else if lower.contains("pro")
+        || lower.contains("线上")
+        || lower.contains("生产")
+        || lower.contains("master")
+        || lower.contains("核心")
+    {
+        if dark {
+            Color32::from_rgb(244, 63, 94)
+        } else {
+            Color32::from_rgb(225, 29, 72)
+        }
+    } else if host.starts_with("127.") || host.eq_ignore_ascii_case("localhost") {
+        if dark {
+            Color32::from_rgb(52, 211, 153)
+        } else {
+            Color32::from_rgb(16, 185, 129)
+        }
+    } else if dark {
+        Color32::from_rgb(56, 189, 248)
+    } else {
+        Color32::from_rgb(14, 165, 233)
+    }
+}
+
+fn draw_quick_session_capsule(
+    ui: &mut egui::Ui,
+    profile: &Profile,
+    is_live: bool,
+    surface: &crate::ui_appearance::ModernSurface,
+    dark: bool,
+) -> egui::Response {
+    let (title, tail_ip) = split_name_and_tail_ip(&profile.name, &profile.host);
+    let text_color = ui.visuals().text_color();
+    let mut name_job = egui::text::LayoutJob::simple_singleline(
+        title,
+        egui::FontId::proportional(12.0),
+        text_color,
+    );
+    name_job.wrap.max_width = 128.0;
+    name_job.wrap.max_rows = 1;
+    let name_galley = ui.fonts_mut(|f| f.layout_job(name_job));
+
+    let tail_galley = tail_ip.map(|tail| {
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(
+                tail,
+                egui::FontId::monospace(10.5),
+                ui.visuals().weak_text_color().gamma_multiply(0.82),
+            )
+        })
+    });
+
+    let tail_w = tail_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
+    let total_w = (18.0 + name_galley.size().x + tail_w + 8.0).ceil();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(total_w, 22.0), egui::Sense::click());
+    let fill = if response.hovered() {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else if is_live {
+        surface.pill_active_bg
+    } else {
+        surface.pill_bg
+    };
+    let stroke = if is_live {
+        egui::Stroke::new(1.0, surface.accent.gamma_multiply(0.55))
+    } else {
+        surface.subtle_stroke
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        egui::CornerRadius::same(6),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let dot_center = egui::pos2(rect.left() + 9.0, rect.center().y);
+    let dot_color = if is_live {
+        Color32::from_rgb(34, 197, 94)
+    } else {
+        env_dot_color(&profile.name, &profile.host, dark)
+    };
+    if is_live {
+        painter.circle_filled(dot_center, 4.8, dot_color.gamma_multiply(0.22));
+    }
+    painter.circle_filled(dot_center, 2.7, dot_color);
+
+    let name_x = rect.left() + 16.5;
+    let name_y = rect.center().y - name_galley.size().y * 0.5;
+    let name_right = name_x + name_galley.size().x;
+    painter.galley(egui::pos2(name_x, name_y), name_galley, text_color);
+
+    if let Some(tg) = tail_galley {
+        painter.galley(
+            egui::pos2(name_right + 4.5, rect.center().y - tg.size().y * 0.5),
+            tg,
+            ui.visuals().weak_text_color(),
+        );
+    }
+    response
+}
+
+fn profile_semantic_icon(profile: &Profile) -> crate::composer_icons::Icon {
+    use crate::composer_icons::Icon;
+    let lower = profile.name.to_lowercase();
+    if profile.tunnel_only
+        || profile.protocol == Protocol::Serial
+        || lower.contains("交换")
+        || lower.contains("路由")
+        || lower.contains("无线")
+        || lower.contains("switch")
+    {
+        Icon::Network
+    } else if profile.host.starts_with("127.") || profile.host.eq_ignore_ascii_case("localhost") {
+        Icon::Terminal
+    } else {
+        Icon::Server
+    }
+}
+
+fn session_row(
+    ui: &mut egui::Ui,
+    profile: &Profile,
+    selected: bool,
+    is_live: bool,
+    zoom: f32,
+    config: &Config,
+) -> egui::Response {
+    use crate::composer_icons::{Icon, image_sized, paint_color_badge};
+
+    let dark = ui.visuals().dark_mode;
+    let surface = crate::ui_appearance::modern_surface(config, dark);
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 32.0 * zoom),
+        egui::vec2(
+            ui.available_width(),
+            surface.density.session_row_height * zoom,
+        ),
         egui::Sense::click_and_drag(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &profile.name)
+    });
     let painter = ui.painter_at(rect);
+    let bg_rect = rect.shrink2(egui::vec2(1.0, 0.5));
     if selected || response.hovered() {
         painter.rect_filled(
-            rect,
-            0.0,
+            bg_rect,
+            egui::CornerRadius::same(surface.corners.control),
             if selected {
                 ui.visuals().selection.bg_fill
             } else {
@@ -162,125 +376,123 @@ fn session_row(ui: &mut egui::Ui, name: &str, selected: bool, zoom: f32) -> egui
             },
         );
     }
-    let ink = ui.visuals().text_color();
-    let x = rect.left() + 8.0 * zoom;
-    let y = rect.center().y;
-    let stroke = egui::Stroke::new(1.0, Color32::from_rgb(115, 149, 190));
-    painter.rect_stroke(
-        egui::Rect::from_min_size(
-            egui::pos2(x, y - 6.0 * zoom),
-            egui::vec2(14.0 * zoom, 11.0 * zoom),
-        ),
-        2.0,
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(x + 3.0 * zoom, y - 3.0 * zoom),
-            egui::pos2(x + 6.0 * zoom, y - zoom),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(x + 6.0 * zoom, y - zoom),
-            egui::pos2(x + 3.0 * zoom, y + zoom),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(x + 8.0 * zoom, y + 2.0 * zoom),
-            egui::pos2(x + 11.0 * zoom, y + 2.0 * zoom),
-        ],
-        stroke,
-    );
-    painter.text(
-        egui::pos2(x + 24.0 * zoom, y),
-        egui::Align2::LEFT_CENTER,
-        name,
-        egui::FontId::proportional(15.0 * zoom),
+    if selected {
+        let bar = egui::Rect::from_center_size(
+            egui::pos2(bg_rect.left() + 2.0, bg_rect.center().y),
+            egui::vec2(2.5, (14.0 * zoom).min(bg_rect.height() - 4.0)),
+        );
+        painter.rect_filled(bar, 1.5, ui.visuals().widgets.active.bg_stroke.color);
+    }
+
+    if config.sidebar_icon_style == rshell_core::config::SidebarIconStyle::ColorBadge {
+        let badge_size = 15.0 * zoom;
+        paint_color_badge(
+            ui,
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 14.0 * zoom, rect.center().y),
+                egui::vec2(badge_size, badge_size),
+            ),
+            &profile.name,
+            surface.corners.badge,
+            'S',
+        );
+    } else {
+        let icon = profile_semantic_icon(profile);
+        let icon_color = if selected {
+            ui.visuals().strong_text_color()
+        } else if is_live {
+            Color32::from_rgb(52, 211, 153)
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let icon_size = 13.5 * zoom;
+        image_sized(icon, icon_size, icon_color).paint_at(
+            ui,
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 14.0 * zoom, rect.center().y),
+                egui::vec2(icon_size, icon_size),
+            ),
+        );
+    }
+
+    let show_host_sub = rect.width() >= 198.0 * zoom
+        && !profile.host.is_empty()
+        && !profile.name.contains(&profile.host);
+    let host_galley = show_host_sub.then(|| {
+        let mut h_job = egui::text::LayoutJob::simple_singleline(
+            profile.host.clone(),
+            egui::FontId::monospace(10.5 * zoom),
+            ui.visuals().weak_text_color().gamma_multiply(0.68),
+        );
+        h_job.wrap.max_width = (rect.width() * 0.36).clamp(42.0 * zoom, 92.0 * zoom);
+        h_job.wrap.max_rows = 1;
+        ui.fonts_mut(|f| f.layout_job(h_job))
+    });
+
+    let right_pad = if response.hovered() || response.dragged() {
+        18.0 * zoom
+    } else {
+        6.0 * zoom
+    };
+    let host_reserve = host_galley
+        .as_ref()
+        .map_or(0.0, |g| g.size().x + 8.0 * zoom);
+    let live_reserve = if is_live { 10.0 * zoom } else { 0.0 };
+
+    let text_start = rect.left() + 27.0 * zoom;
+    let ink = if selected {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        profile.name.clone(),
+        egui::FontId::proportional(config.ui_font_size * zoom),
         ink,
     );
-    response
-}
+    job.wrap.max_width =
+        (rect.right() - right_pad - host_reserve - live_reserve - text_start).max(24.0);
+    job.wrap.max_rows = 1;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let name_end_x = text_start + galley.size().x;
+    painter.galley(
+        egui::pos2(text_start, rect.center().y - galley.size().y * 0.5),
+        galley,
+        ink,
+    );
 
-// Draw toolbar glyphs directly so they do not depend on installed symbol fonts.
-fn toolbar_icon(ui: &mut egui::Ui, id: u8, zoom: f32) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(27.0 * zoom, 24.0 * zoom), egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    if response.hovered() {
-        painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
-    }
-    let stroke = egui::Stroke::new(1.0, ui.visuals().text_color());
-    let origin = rect.center() - egui::vec2(7.0 * zoom, 7.0 * zoom);
-    let point = |x, y| origin + egui::vec2(x * zoom, y * zoom);
-    let line = |a: (f32, f32), b: (f32, f32)| {
-        painter.line_segment([point(a.0, a.1), point(b.0, b.1)], stroke);
-    };
-    let box_at = |x, y, w, h| {
-        painter.rect_stroke(
-            egui::Rect::from_min_size(point(x, y), egui::vec2(w * zoom, h * zoom)),
-            0.0,
-            stroke,
-            egui::StrokeKind::Inside,
+    if is_live {
+        painter.circle_filled(
+            egui::pos2(name_end_x + 6.0 * zoom, rect.center().y),
+            2.6 * zoom,
+            Color32::from_rgb(34, 197, 94),
         );
-    };
-    match id {
-        0 => {
-            box_at(0.0, 1.0, 12.0, 10.0);
-            line((8.0, 12.0), (14.0, 12.0));
-            line((11.0, 9.0), (11.0, 15.0));
-        }
-        1 => {
-            box_at(0.0, 1.0, 15.0, 12.0);
-            line((3.0, 4.0), (6.0, 7.0));
-            line((6.0, 7.0), (3.0, 10.0));
-            line((8.0, 10.0), (12.0, 10.0));
-        }
-        2 => {
-            painter.circle_stroke(point(7.0, 7.0), 5.0 * zoom, stroke);
-            line((11.0, 0.0), (11.0, 5.0));
-            line((11.0, 5.0), (6.0, 5.0));
-        }
-        3 => {
-            line((3.0, 3.0), (11.0, 11.0));
-            line((3.0, 11.0), (11.0, 3.0));
-        }
-        4 => {
-            box_at(1.0, 1.0, 9.0, 10.0);
-            box_at(5.0, 4.0, 9.0, 10.0);
-        }
-        5 => {
-            painter.circle_stroke(point(6.0, 6.0), 4.5 * zoom, stroke);
-            line((9.0, 9.0), (14.0, 14.0));
-        }
-        6 => {
-            line((7.0, 1.0), (7.0, 10.0));
-            line((3.0, 7.0), (7.0, 11.0));
-            line((7.0, 11.0), (11.0, 7.0));
-            line((1.0, 14.0), (13.0, 14.0));
-        }
-        7 => {
-            box_at(0.0, 1.0, 15.0, 12.0);
-            line((5.0, 1.0), (5.0, 13.0));
-        }
-        10 => {
-            box_at(0.0, 3.0, 14.0, 10.0);
-            line((1.0, 3.0), (1.0, 1.0));
-            line((1.0, 1.0), (6.0, 1.0));
-            line((6.0, 1.0), (8.0, 3.0));
-            line((5.0, 8.0), (10.0, 8.0));
-            line((7.5, 5.5), (7.5, 10.5));
-        }
-        _ => {
-            for (y, x) in [(3.0, 4.0), (7.0, 10.0), (11.0, 6.0)] {
-                line((0.0, y), (14.0, y));
-                box_at(x, y - 2.0, 3.0, 4.0);
-            }
-        }
+    }
+
+    if let Some(hg) = host_galley {
+        painter.galley(
+            egui::pos2(
+                rect.right() - right_pad - hg.size().x,
+                rect.center().y - hg.size().y * 0.5,
+            ),
+            hg,
+            ui.visuals().weak_text_color(),
+        );
+    }
+
+    if response.hovered() || response.dragged() {
+        image_sized(
+            Icon::GripVertical,
+            11.5 * zoom,
+            ui.visuals().weak_text_color(),
+        )
+        .paint_at(
+            ui,
+            egui::Rect::from_center_size(
+                egui::pos2(rect.right() - 9.0 * zoom, rect.center().y),
+                egui::vec2(11.5, 11.5) * zoom,
+            ),
+        );
     }
     response
 }
@@ -957,12 +1169,11 @@ impl Tab {
                     ui.weak(tr("Enter 提交 · Esc 取消"));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let primary = egui::Button::new(
-                        RichText::new(submit_label)
-                            .strong()
-                            .color(ui.visuals().selection.stroke.color),
-                    )
-                    .fill(ui.visuals().selection.bg_fill);
+                    let accent = ui.visuals().widgets.active.bg_stroke.color;
+                    let fg = crate::ui_appearance::text_on([accent.r(), accent.g(), accent.b()]);
+                    let primary = egui::Button::new(RichText::new(submit_label).strong().color(fg))
+                        .fill(accent)
+                        .stroke(egui::Stroke::new(1.0, accent));
                     let submit =
                         ui.add_enabled(can_submit, primary).clicked() || (can_submit && enter);
                     let cancel = ui.button(tr("取消连接")).clicked();
@@ -1303,14 +1514,37 @@ fn apply_ui_appearance(ctx: &egui::Context, config: &Config) {
             egui::FontId::proportional(config.ui_font_size),
         );
         style.text_styles.insert(
+            egui::TextStyle::Monospace,
+            egui::FontId::monospace((config.ui_font_size - 0.5).max(10.0)),
+        );
+        style.text_styles.insert(
             egui::TextStyle::Heading,
             egui::FontId::proportional(config.ui_font_size + 5.0),
         );
         style.text_styles.insert(
             egui::TextStyle::Small,
-            egui::FontId::proportional(config.ui_font_size - 2.0),
+            egui::FontId::proportional((config.ui_font_size - 1.5).max(10.0)),
         );
     });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ComponentViewMode {
+    Default,
+    Quick,
+    Focus,
+}
+
+impl ComponentViewMode {
+    pub const ALL: [Self; 3] = [Self::Default, Self::Quick, Self::Focus];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => tr("默认"),
+            Self::Quick => tr("快捷"),
+            Self::Focus => tr("专注"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -1566,53 +1800,67 @@ impl App {
         let Some(dialog) = &mut self.session_file_password else {
             return;
         };
-        let modal =
-            egui::Modal::new(egui::Id::unique("session_file_master_password")).show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 40.0).clamp(160.0, 360.0));
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
+        let modal = egui::Modal::new(egui::Id::unique("session_file_master_password"))
+            .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+            .show(ctx, |ui| {
+                settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                ui.set_width((ctx.content_rect().width() - 40.0).clamp(160.0, 380.0));
                 if dialog.export {
                     ui.heading(tr("设置导出主密码"));
                     ui.label(tr(
                         "导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。",
                     ));
-                    ui.label(tr("至少 16 个字符，最多 1024 字节。"));
+                    ui.weak(tr("至少 16 个字符，最多 1024 字节。"));
                 } else {
                     ui.heading(tr("输入导出时设置的主密码"));
                 }
                 if let Some(error) = &dialog.error {
                     ui.colored_label(ui.visuals().error_fg_color, tr(error));
                 }
-                let mut input = egui::TextEdit::singleline(&mut *dialog.password)
-                    .password(true)
-                    .hint_text(tr("主密码"))
-                    .char_limit(1024)
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
-                input.state.clear_undoer();
-                if std::mem::take(&mut dialog.needs_focus) {
-                    input.response.request_focus();
-                }
-                if dialog.export {
-                    let mut confirmation = egui::TextEdit::singleline(&mut *dialog.confirmation)
+                settings_view::settings_card(ui, &config_snapshot, |ui| {
+                    let mut input = egui::TextEdit::singleline(&mut *dialog.password)
                         .password(true)
-                        .hint_text(tr("再次输入主密码"))
+                        .hint_text(tr("主密码"))
                         .char_limit(1024)
                         .desired_width(f32::INFINITY)
                         .show(ui);
-                    confirmation.state.clear_undoer();
-                    if !dialog.confirmation.is_empty() && dialog.password != dialog.confirmation {
-                        ui.colored_label(ui.visuals().error_fg_color, tr("两次输入的主密码不同"));
+                    input.state.clear_undoer();
+                    if std::mem::take(&mut dialog.needs_focus) {
+                        input.response.request_focus();
                     }
-                }
+                    if dialog.export {
+                        let mut confirmation =
+                            egui::TextEdit::singleline(&mut *dialog.confirmation)
+                                .password(true)
+                                .hint_text(tr("再次输入主密码"))
+                                .char_limit(1024)
+                                .desired_width(f32::INFINITY)
+                                .show(ui);
+                        confirmation.state.clear_undoer();
+                        if !dialog.confirmation.is_empty() && dialog.password != dialog.confirmation
+                        {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                tr("两次输入的主密码不同"),
+                            );
+                        }
+                    }
+                });
                 let ready = rshell_core::rsh::valid_master_password(&dialog.password)
                     && (!dialog.export || dialog.password == dialog.confirmation);
-                ui.horizontal(|ui| {
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if dialog.export {
                         tr("导出")
                     } else {
                         tr("导入")
                     };
-                    let submit = ui.add_enabled(ready, egui::Button::new(label)).clicked();
-                    (submit, ui.button(tr("取消")).clicked())
+                    let primary = settings_view::primary_button(&config_snapshot, dark, label);
+                    let submit = ui.add_enabled(ready, primary).clicked();
+                    let cancel = ui.button(tr("取消")).clicked();
+                    (submit, cancel)
                 })
                 .inner
             });
@@ -1668,42 +1916,37 @@ impl App {
     }
 
     fn session_confirmations(&mut self, ctx: &egui::Context) {
+        let dark = !self.config.light_theme;
         if self.confirm_exit_open {
             egui::Modal::new(egui::Id::unique("confirm_exit"))
-                .frame(
-                    egui::Frame::window(&ctx.style_of(if self.config.light_theme {
-                        egui::Theme::Light
-                    } else {
-                        egui::Theme::Dark
-                    }))
-                    .inner_margin(24.0)
-                    .corner_radius(12),
-                )
+                .frame(settings_view::modern_window_frame(ctx, &self.config))
                 .show(ctx, |ui| {
-                    ui.set_width(320.0);
-                    ui.label(RichText::new(tr("退出 RShell？")).size(18.0).strong());
-                    ui.add_space(8.0);
+                    settings_view::dialog_style(ui, self.config.ui_font_size);
+                    ui.set_width(340.0);
+                    ui.label(
+                        RichText::new(tr("退出 RShell？"))
+                            .size(self.config.ui_font_size + 4.0)
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
                     ui.label(
                         RichText::new(tr("正在运行的会话将断开连接。"))
-                            .size(14.0)
+                            .size(self.config.ui_font_size)
                             .weak(),
                     );
-                    ui.add_space(24.0);
+                    ui.add_space(16.0);
+                    ui.separator();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        if ui
-                            .add_sized(
-                                [116.0, 36.0],
-                                egui::Button::new(tr("断开并退出")).selected(true),
-                            )
-                            .clicked()
-                        {
+                        let primary =
+                            settings_view::primary_button(&self.config, dark, tr("断开并退出"));
+                        if ui.add_sized([116.0, 34.0], primary).clicked() {
                             self.confirm_exit_open = false;
                             self.exit_approved = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if ui
-                            .add_sized([80.0, 36.0], egui::Button::new(tr("取消")))
+                            .add_sized([80.0, 34.0], egui::Button::new(tr("取消")))
                             .clicked()
                         {
                             self.confirm_exit_open = false;
@@ -1712,52 +1955,61 @@ impl App {
                 });
         }
         if let Some((target_id, mode)) = self.pending_close {
-            egui::Modal::new(egui::Id::unique("confirm_close_tabs")).show(ctx, |ui| {
-                settings_view::dialog_style(ui, self.config.ui_font_size);
-                ui.set_width(320.0);
-                ui.heading(tr("终止会话？"));
-                ui.weak(tr("选中的连接将断开。"));
-                ui.separator();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr("断开并关闭")).clicked() {
-                        self.pending_close = None;
-                        if let Some(target) = self.tabs.iter().position(|tab| tab.id == target_id) {
-                            close_tabs(&mut self.tabs, &mut self.active, target, mode);
-                        } else if !self.tabs.is_empty()
-                            && matches!(
-                                mode,
-                                CloseTabs::All | CloseTabs::Local | CloseTabs::Disconnected
-                            )
-                        {
-                            close_tabs(&mut self.tabs, &mut self.active, 0, mode);
+            egui::Modal::new(egui::Id::unique("confirm_close_tabs"))
+                .frame(settings_view::modern_window_frame(ctx, &self.config))
+                .show(ctx, |ui| {
+                    settings_view::dialog_style(ui, self.config.ui_font_size);
+                    ui.set_width(340.0);
+                    ui.heading(tr("终止会话？"));
+                    ui.weak(tr("选中的连接将断开。"));
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary =
+                            settings_view::primary_button(&self.config, dark, tr("断开并关闭"));
+                        if ui.add(primary).clicked() {
+                            self.pending_close = None;
+                            if let Some(target) =
+                                self.tabs.iter().position(|tab| tab.id == target_id)
+                            {
+                                close_tabs(&mut self.tabs, &mut self.active, target, mode);
+                            } else if !self.tabs.is_empty()
+                                && matches!(
+                                    mode,
+                                    CloseTabs::All | CloseTabs::Local | CloseTabs::Disconnected
+                                )
+                            {
+                                close_tabs(&mut self.tabs, &mut self.active, 0, mode);
+                            }
                         }
-                    }
-                    if ui.button(tr("取消")).clicked() {
-                        self.pending_close = None;
-                    }
+                        if ui.button(tr("取消")).clicked() {
+                            self.pending_close = None;
+                        }
+                    });
                 });
-            });
         }
         if let Some(id) = self.pending_disconnect {
-            egui::Modal::new(egui::Id::unique("confirm_disconnect")).show(ctx, |ui| {
-                settings_view::dialog_style(ui, self.config.ui_font_size);
-                ui.set_width(320.0);
-                ui.heading(tr("断开连接？"));
-                ui.separator();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr("断开")).clicked() {
-                        self.pending_disconnect = None;
-                        if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id)
-                            && let Some(connection) = &tab.connection
-                        {
-                            connection.disconnect();
+            egui::Modal::new(egui::Id::unique("confirm_disconnect"))
+                .frame(settings_view::modern_window_frame(ctx, &self.config))
+                .show(ctx, |ui| {
+                    settings_view::dialog_style(ui, self.config.ui_font_size);
+                    ui.set_width(320.0);
+                    ui.heading(tr("断开连接？"));
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = settings_view::primary_button(&self.config, dark, tr("断开"));
+                        if ui.add(primary).clicked() {
+                            self.pending_disconnect = None;
+                            if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id)
+                                && let Some(connection) = &tab.connection
+                            {
+                                connection.disconnect();
+                            }
                         }
-                    }
-                    if ui.button(tr("取消")).clicked() {
-                        self.pending_disconnect = None;
-                    }
+                        if ui.button(tr("取消")).clicked() {
+                            self.pending_disconnect = None;
+                        }
+                    });
                 });
-            });
         }
     }
 
@@ -1781,32 +2033,82 @@ impl App {
         let mut open = true;
         let mut import = false;
         let mut repair = false;
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
         egui::Window::new(tr("导入 Xshell 会话"))
-            .open(&mut open).collapsible(false).default_width(580.0)
+            .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(tr("导入 SSH / Telnet 配置与文件夹；新建独立导入目录，不覆盖现有会话。"));
-                ui.label(tr("不导入密码、私钥、脚本、代理、转发或主机信任。SSH 缺少用户名时需补填。Telnet 使用明文传输，登录信息在终端输入。"));
-                ui.label(tr("串口枚举参数尚不兼容，将跳过并计数。仅支持 UTF-8 / UTF-16 会话。"));
-                ui.label(tr("文件名支持 UTF-8 / GBK。已有中文乱码：选择原 XTS 后点「修复已导入名称」，无需重复导入。"));
-                ui.add_enabled_ui(!busy && self.import_picker.is_none(), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(420.0).hint_text(tr("Xshell 导出的 .xts 文件路径")));
-                        if ui.button(tr("浏览…")).clicked() {
-                            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                            let notify = ctx.clone();
-                            std::thread::spawn(move || {
-                                let path = rfd::FileDialog::new().set_title(tr("选择 Xshell 导出文件")).add_filter(tr("Xshell 导出"), &["xts"]).pick_file();
-                                let _ = tx.send(path); notify.request_repaint();
-                            });
-                            self.import_picker = Some(rx);
-                        }
-                    });
-                    import = ui.add_enabled(!self.import_path.trim().is_empty(), egui::Button::new(tr("导入配置和文件夹"))).clicked();
-                    repair = ui.add_enabled(!self.import_path.trim().is_empty(), egui::Button::new(tr("修复已导入名称（不新增会话）"))).clicked();
+                settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                settings_view::settings_card(ui, &config_snapshot, |ui| {
+                    ui.label(tr(
+                        "导入 SSH / Telnet 配置与文件夹；新建独立导入目录，不覆盖现有会话。",
+                    ));
+                    ui.weak(tr(
+                        "不导入密码、私钥、脚本、代理、转发或主机信任。SSH 缺少用户名时需补填。Telnet 使用明文传输，登录信息在终端输入。",
+                    ));
+                    ui.weak(tr(
+                        "串口枚举参数尚不兼容，将跳过并计数。仅支持 UTF-8 / UTF-16 会话。",
+                    ));
+                    ui.weak(tr(
+                        "文件名支持 UTF-8 / GBK。已有中文乱码：选择原 XTS 后点「修复已导入名称」，无需重复导入。",
+                    ));
                 });
-                if busy { ui.spinner(); ui.label(tr("正在后台导入并保存…")); }
-                if !self.import_result.is_empty() { ui.separator(); ui.label(&self.import_result); }
+                settings_view::settings_card(ui, &config_snapshot, |ui| {
+                    ui.add_enabled_ui(!busy && self.import_picker.is_none(), |ui| {
+                        ui.horizontal(|ui| {
+                            let avail = (ui.available_width() - 86.0).max(200.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.import_path)
+                                    .desired_width(avail)
+                                    .hint_text(tr("Xshell 导出的 .xts 文件路径")),
+                            );
+                            if ui.button(tr("浏览…")).clicked() {
+                                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                                let notify = ctx.clone();
+                                std::thread::spawn(move || {
+                                    let path = rfd::FileDialog::new()
+                                        .set_title(tr("选择 Xshell 导出文件"))
+                                        .add_filter(tr("Xshell 导出"), &["xts"])
+                                        .pick_file();
+                                    let _ = tx.send(path);
+                                    notify.request_repaint();
+                                });
+                                self.import_picker = Some(rx);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let primary = settings_view::primary_button(
+                                &config_snapshot,
+                                dark,
+                                tr("导入配置和文件夹"),
+                            );
+                            import = ui
+                                .add_enabled(!self.import_path.trim().is_empty(), primary)
+                                .clicked();
+                            repair = ui
+                                .add_enabled(
+                                    !self.import_path.trim().is_empty(),
+                                    egui::Button::new(tr("修复已导入名称（不新增会话）")),
+                                )
+                                .clicked();
+                        });
+                    });
+                    if busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(tr("正在后台导入并保存…"));
+                        });
+                    }
+                    if !self.import_result.is_empty() {
+                        ui.separator();
+                        ui.label(&self.import_result);
+                    }
+                });
             });
         self.import_open = open;
         if import || repair {
@@ -1875,6 +2177,87 @@ impl App {
             .flatten();
         if smoke && std::env::args().any(|a| a == "--smoke-light") {
             config.light_theme = true;
+            if config.ui_palette == rshell_core::config::UiPalette::Midnight {
+                config.ui_palette = rshell_core::config::UiPalette::Minimal;
+            }
+        }
+        if smoke
+            && std::env::args().any(|a| a == "--smoke-jumpserver")
+            && config.jumpserver.is_none()
+        {
+            let settings = rshell_core::jumpserver::Settings {
+                name: "JumpServer".into(),
+                url: "https://bastion.example.internal:8443".into(),
+                ssh_host: "bastion.example.internal".into(),
+                ssh_port: 2222,
+                username: "ops-admin".into(),
+                remember: true,
+                remember_password: true,
+                ..Default::default()
+            };
+            config.jumpserver = Some(rshell_core::jumpserver::Saved {
+                settings,
+                snapshot: None,
+            });
+        }
+        let smoke_cmd_history = smoke
+            && std::env::args()
+                .any(|a| a == "--smoke-cmd-history" || a == "--smoke-cmd-history-window");
+        if smoke_cmd_history {
+            use rshell_core::cmd_history::{
+                CommandRecord, CommandSource, HistoryJournal, now_timestamp_ms,
+            };
+            let journal = HistoryJournal(path.parent().unwrap().to_path_buf());
+            let now = now_timestamp_ms();
+            for rec in [
+                CommandRecord {
+                    id: Uuid::new_v4(),
+                    timestamp_ms: now - 180_000,
+                    duration_ms: Some(142),
+                    host_key: "ssh://ops@10.20.1.15:22".into(),
+                    host_label: "prod-k8s-master · 10.20.1.15".into(),
+                    profile_id: None,
+                    cwd_hint: Some("/srv/deploy".into()),
+                    command: "kubectl get pods -n production -o wide".into(),
+                    source: CommandSource::Manual,
+                    is_tui: false,
+                    exit_code: Some(0),
+                    has_error_hint: false,
+                    output_excerpt: "NAME                       READY   STATUS    RESTARTS   AGE\napi-gateway-6d8f9b-x4k2p   1/1     Running   0          4d\nworker-7c9d4f-m9p1q        1/1     Running   0          4d".into(),
+                },
+                CommandRecord {
+                    id: Uuid::new_v4(),
+                    timestamp_ms: now - 65_000,
+                    duration_ms: Some(380),
+                    host_key: "ssh://ops@10.20.1.28:22".into(),
+                    host_label: "prod-redis-01 · 10.20.1.28".into(),
+                    profile_id: None,
+                    cwd_hint: Some("/etc/redis".into()),
+                    command: "systemctl restart redis-replica && systemctl is-active redis-replica".into(),
+                    source: CommandSource::Ai,
+                    is_tui: false,
+                    exit_code: Some(1),
+                    has_error_hint: true,
+                    output_excerpt: "Job for redis-replica.service failed because the control process exited with error code.\ninactive".into(),
+                },
+                CommandRecord {
+                    id: Uuid::new_v4(),
+                    timestamp_ms: now - 12_000,
+                    duration_ms: Some(58),
+                    host_key: "local://powershell".into(),
+                    host_label: "本地终端 · PowerShell".into(),
+                    profile_id: None,
+                    cwd_hint: Some("D:\\work\\rshell".into()),
+                    command: "cargo test --locked -p rshell-core".into(),
+                    source: CommandSource::Cli,
+                    is_tui: false,
+                    exit_code: Some(0),
+                    has_error_hint: false,
+                    output_excerpt: "test result: ok. 42 passed; 0 failed; 0 ignored".into(),
+                },
+            ] {
+                let _ = journal.append_with_stamp_check(&rec, None);
+            }
         }
         if smoke && std::env::args().any(|a| a == "--smoke-ai-font-large") {
             config.ai.chat_font_size = 24.0;
@@ -1975,6 +2358,8 @@ impl App {
                 settings_view::SettingsPage::Shortcuts
             } else if smoke && std::env::args().any(|a| a == "--smoke-session-options") {
                 settings_view::SettingsPage::Session
+            } else if smoke && std::env::args().any(|a| a == "--smoke-history-settings") {
+                settings_view::SettingsPage::Terminal
             } else {
                 settings_view::SettingsPage::Appearance
             },
@@ -2030,10 +2415,20 @@ impl App {
         };
         if demo {
             let tab = app.configured_tab(Profile {
-                name: "终端演示 · 无远程连接".into(),
+                name: tr("终端演示 · 无远程连接").into(),
                 ..Default::default()
             });
-            tab.terminal.lock().unwrap().feed(
+            let demo_banner = if crate::i18n::is_en() {
+                concat!(
+                    "\x1b[1;36mRShell\x1b[0m  ·  Native Rust terminal\r\n\r\n",
+                    "\x1b[32m+\x1b[0m Native desktop window / SSH / UTF-8 / ANSI\r\n",
+                    "\x1b[33mDemo mode: local sample output, no remote server connected.\x1b[0m\r\n\r\n",
+                    "\x1b[34muser@server\x1b[0m:~$ ls\r\n",
+                    "\x1b[36mdeploy/    logs/    scripts/\x1b[0m    README.md\r\n\r\n",
+                    "Post-quantum credential storage, docking panels & AI assistant.\r\n",
+                    "Create a session on the left to connect to your real servers.\r\n"
+                )
+            } else {
                 concat!(
                     "\x1b[1;36mRShell\x1b[0m  ·  Native Rust terminal\r\n\r\n",
                     "\x1b[32m+\x1b[0m 原生桌面窗口 / SSH / UTF-8 / ANSI\r\n",
@@ -2043,8 +2438,8 @@ impl App {
                     "中文输入、彩色输出、标签会话。\r\n",
                     "左侧新建会话，即可输入真实服务器连接信息。\r\n"
                 )
-                .as_bytes(),
-            );
+            };
+            tab.terminal.lock().unwrap().feed(demo_banner.as_bytes());
             app.tabs.push(tab);
         }
         if smoke && std::env::args().any(|a| a == "--smoke-terminal-search") {
@@ -2102,6 +2497,13 @@ impl App {
         if smoke && std::env::args().any(|a| a == "--smoke-ai-chat") {
             app.dock
                 .ensure_tool_visible(crate::dock_layout::DockItem::AiChat);
+        }
+        if smoke && std::env::args().any(|a| a == "--smoke-cmd-history") {
+            app.dock
+                .ensure_tool_visible(crate::dock_layout::DockItem::CommandHistory);
+        }
+        if smoke && std::env::args().any(|a| a == "--smoke-cmd-history-window") {
+            app.cmd_history.window_open = true;
         }
         if smoke
             && std::env::args().any(|a| a == "--smoke-sftp")
@@ -2424,22 +2826,33 @@ impl App {
         };
         let mut accept = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::unique("rename_tab")).show(ctx, |ui| {
-            ui.heading(tr("重命名标签"));
-            ui.label(tr("仅修改当前标签标题，保存的会话名称不变。"));
-            let response = ui.add(egui::TextEdit::singleline(name).char_limit(128));
-            if !response.has_focus() {
-                response.request_focus();
-            }
-            ui.horizontal(|ui| {
-                accept = ui
-                    .add_enabled(!name.trim().is_empty(), egui::Button::new(tr("确定")))
-                    .clicked()
-                    || (!name.trim().is_empty() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                cancel = ui.button(tr("取消")).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
+        egui::Modal::new(egui::Id::unique("rename_tab"))
+            .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+            .show(ctx, |ui| {
+                settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                ui.set_width(360.0);
+                ui.heading(tr("重命名标签"));
+                ui.weak(tr("仅修改当前标签标题，保存的会话名称不变。"));
+                let response = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(128),
+                );
+                if !response.has_focus() {
+                    response.request_focus();
+                }
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = settings_view::primary_button(&config_snapshot, dark, tr("确定"));
+                    accept = ui.add_enabled(!name.trim().is_empty(), primary).clicked()
+                        || (!name.trim().is_empty()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    cancel = ui.button(tr("取消")).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
             });
-        });
         if accept && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == *id) {
             tab.title = name.trim().to_owned();
             tab.focus = true;
@@ -2449,7 +2862,100 @@ impl App {
         }
     }
 
+    fn current_component_view_mode(&self) -> Option<ComponentViewMode> {
+        use crate::dock_layout::{DockItem, LayoutPreset};
+        let only_terminal = self.dock.active_preset() == Some(LayoutPreset::Focus)
+            && !self.cmd_history.window_open
+            && !self.tabs.iter().any(|t| t.transfer.open);
+        if !self.config.chrome.has_top_header() && only_terminal {
+            Some(ComponentViewMode::Focus)
+        } else if !self.config.chrome.has_top_row() && self.config.chrome.shortcuts && only_terminal
+        {
+            Some(ComponentViewMode::Quick)
+        } else if self.config.chrome == rshell_core::config::ChromeVisibility::default()
+            && self.dock.is_visible(DockItem::Sessions)
+        {
+            Some(ComponentViewMode::Default)
+        } else {
+            None
+        }
+    }
+
+    fn apply_component_view_mode(&mut self, mode: ComponentViewMode) {
+        use crate::dock_layout::{DockItem, LayoutPreset};
+        let tab_ids: Vec<Uuid> = self.tabs.iter().map(|t| t.id).collect();
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let (chrome, workspace_layout) = match mode {
+            ComponentViewMode::Default => {
+                self.dock.reset_default(&tab_ids, active_id);
+                (rshell_core::config::ChromeVisibility::default(), None)
+            }
+            ComponentViewMode::Quick => {
+                self.dock
+                    .apply_preset(LayoutPreset::Focus, &tab_ids, active_id);
+                self.dock.dirty = false;
+                for tab in &mut self.tabs {
+                    tab.transfer.open = false;
+                }
+                self.cmd_history.window_open = false;
+                let chrome = rshell_core::config::ChromeVisibility {
+                    menu: false,
+                    toolbar: false,
+                    address: false,
+                    shortcuts: true,
+                    window_controls: false,
+                };
+                (chrome, Some(self.dock.to_config()))
+            }
+            ComponentViewMode::Focus => {
+                self.dock
+                    .apply_preset(LayoutPreset::Focus, &tab_ids, active_id);
+                self.dock.dirty = false;
+                for tab in &mut self.tabs {
+                    tab.transfer.open = false;
+                }
+                self.cmd_history.window_open = false;
+                let chrome = rshell_core::config::ChromeVisibility {
+                    menu: false,
+                    toolbar: false,
+                    address: false,
+                    shortcuts: false,
+                    window_controls: false,
+                };
+                (chrome, Some(self.dock.to_config()))
+            }
+        };
+        self.terminal_layout = TerminalLayout::Single;
+        self.show_sessions = self.dock.is_visible(DockItem::Sessions);
+        self.show_ai_chat = self.dock.is_visible(DockItem::AiChat);
+        self.ai_maximized = false;
+        self.config.chrome = chrome;
+        if !self.submit(
+            Action::ViewMode {
+                chrome,
+                workspace_layout,
+            },
+            Pending::Update,
+        ) {
+            self.dock.dirty = true;
+        }
+    }
+
     fn draw_chrome_options(&mut self, ui: &mut egui::Ui) {
+        let current_mode = self.current_component_view_mode();
+        ui.weak(tr("组件查看模式"));
+        ui.horizontal(|ui| {
+            for mode in ComponentViewMode::ALL {
+                if ui
+                    .selectable_label(current_mode == Some(mode), mode.label())
+                    .clicked()
+                {
+                    self.apply_component_view_mode(mode);
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
         let mut chrome = self.config.chrome;
         let mut changed = false;
         for (label, visible) in [
@@ -2566,6 +3072,7 @@ impl App {
                         self.cmd_history.patterns_draft = None;
                     }
                     self.config = config;
+                    self.sessions_zoom = self.config.sidebar_zoom;
                     self.dock
                         .ensure_tool_visible(crate::dock_layout::DockItem::Sessions);
                     self.show_sessions = true;
@@ -2584,6 +3091,7 @@ impl App {
                         self.cmd_history.patterns_draft = None;
                     }
                     self.config = config;
+                    self.sessions_zoom = self.config.sidebar_zoom;
                     self.import_result = report.summary();
                     self.message = self.import_result.clone();
                     self.import_open = true;
@@ -2595,6 +3103,7 @@ impl App {
                         self.cmd_history.patterns_draft = None;
                     }
                     self.config = config;
+                    self.sessions_zoom = self.config.sidebar_zoom;
                     self.import_result = report.summary();
                     self.message = self.import_result.clone();
                     self.import_open = true;
@@ -2619,6 +3128,7 @@ impl App {
                         self.cmd_history.patterns_draft = None;
                     }
                     self.config = config;
+                    self.sessions_zoom = self.config.sidebar_zoom;
                     if font_changed {
                         crate::install_fonts(ctx, self.config.ui_font);
                     }
@@ -3218,8 +3728,13 @@ impl App {
         if !self.filter.is_empty() {
             state.set_open(true);
         }
-        let response =
-            session_tree::folder_row(ui, &folder.name, state.is_open(), self.sessions_zoom);
+        let response = session_tree::folder_row(
+            ui,
+            &folder.name,
+            state.is_open(),
+            self.sessions_zoom,
+            &self.config,
+        );
         response.dnd_set_drag_payload(SessionDrag::Folder(folder.id));
         if response.clicked() {
             state.toggle(ui);
@@ -3275,7 +3790,23 @@ impl App {
                 ui.close();
             }
         });
-        state.show_body_indented(&response, ui, |ui| self.folder_tree(ui, Some(folder.id)));
+        let body =
+            state.show_body_indented(&response, ui, |ui| self.folder_tree(ui, Some(folder.id)));
+        if let Some(inner) = body {
+            let guide_x = response.rect.left() + 9.0 * self.sessions_zoom;
+            let top = inner.response.rect.top() + 2.0;
+            let bottom = inner.response.rect.bottom() - 2.0;
+            if bottom > top {
+                let guide_color = ui
+                    .visuals()
+                    .weak_text_color()
+                    .gamma_multiply(if ui.visuals().dark_mode { 0.22 } else { 0.26 });
+                ui.painter().line_segment(
+                    [egui::pos2(guide_x, top), egui::pos2(guide_x, bottom)],
+                    egui::Stroke::new(1.0, guide_color),
+                );
+            }
+        }
     }
 
     fn profile_branch(&mut self, ui: &mut egui::Ui, profile: Profile) {
@@ -3285,14 +3816,25 @@ impl App {
         } else {
             self.tabs
                 .get(self.active)
-                .is_some_and(|tab| tab.profile.id == profile.id)
+                .is_some_and(|tab| !tab.local && tab.profile.id == profile.id)
         };
-        let response =
-            session_row(ui, &profile.name, selected, self.sessions_zoom).on_hover_text(format!(
-                "{} · {}",
-                profile.endpoint(),
-                self.config.folder_path(profile.folder_id)
-            ));
+        let is_live = self
+            .tabs
+            .iter()
+            .any(|t| !t.local && t.connected && t.profile.id == profile.id);
+        let response = session_row(
+            ui,
+            &profile,
+            selected,
+            is_live,
+            self.sessions_zoom,
+            &self.config,
+        )
+        .on_hover_text(format!(
+            "{} · {}",
+            profile.endpoint(),
+            self.config.folder_path(profile.folder_id)
+        ));
         self.session_search.row(target, &response);
         response.dnd_set_drag_payload(SessionDrag::Profile(profile.id));
         if let Some(action) = session_tree::drop_target(
@@ -3334,6 +3876,7 @@ impl App {
                 copy.id = Uuid::new_v4();
                 copy.name.push_str(" 副本");
                 copy.remember_secret = false;
+                copy.login_command_enabled = false;
                 self.open_profile_editor(copy, false, None);
                 ui.close();
             }
@@ -3387,19 +3930,31 @@ impl App {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
+        let dark = !self.config.light_theme;
         egui::Window::new(tr("文件夹设置"))
             .id(egui::Id::unique("folder_editor"))
+            .frame(settings_view::modern_window_frame(ctx, &self.config))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .default_width(360.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(tr("文件夹名称"));
-                ui.text_edit_singleline(&mut folder.name);
-                ui.label(tr("父文件夹"));
-                folder_picker(ui, &self.config, &mut folder.parent_id, "parent_folder");
-                ui.horizontal(|ui| {
-                    save = ui.button(tr("保存")).clicked();
+                settings_view::dialog_style(ui, self.config.ui_font_size);
+                settings_view::settings_card(ui, &self.config, |ui| {
+                    ui.weak(tr("文件夹名称"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut folder.name)
+                            .desired_width(ui.available_width()),
+                    );
+                    ui.add_space(4.0);
+                    ui.weak(tr("父文件夹"));
+                    folder_picker(ui, &self.config, &mut folder.parent_id, "parent_folder");
+                });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = settings_view::primary_button(&self.config, dark, tr("保存"));
+                    save = ui.add(primary).clicked();
                     cancel = ui.button(tr("取消")).clicked();
                 });
             });
@@ -3430,6 +3985,21 @@ impl App {
             return;
         }
         let mut editor = Editor::new(profile);
+        if reconnect_tab.is_some()
+            && let Some(saved) = self
+                .config
+                .profiles
+                .iter()
+                .find(|p| p.id == editor.profile.id)
+        {
+            editor.profile.login_command_enabled = saved.login_command_enabled
+                && saved.protocol == editor.profile.protocol
+                && saved.endpoint() == editor.profile.endpoint();
+            editor
+                .profile
+                .login_command
+                .clone_from(&saved.login_command);
+        }
         editor.connect_after_load = connect_after_load;
         editor.reconnect_tab = reconnect_tab;
         if editor.profile.protocol == Protocol::Ssh
@@ -3490,308 +4060,411 @@ impl App {
         }
         let mut action = 0;
         let mut open = true;
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
+        let surface = crate::ui_appearance::modern_surface(&config_snapshot, dark);
+        let palette = crate::ui_appearance::colors(&config_snapshot, dark);
         egui::Window::new(tr("会话设置"))
             .id(egui::Id::unique("session_editor"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .frame(
-                egui::Frame::window(&ctx.style_of(if self.config.light_theme {
-                    egui::Theme::Light
-                } else {
-                    egui::Theme::Dark
-                }))
-                .inner_margin(20.0),
-            )
-            .default_width(850.0)
+            .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+            .default_width(860.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                settings_view::dialog_style(ui, self.config.ui_font_size);
+                settings_view::dialog_style(ui, config_snapshot.ui_font_size);
                 if editor.loading {
-                    ui.spinner();
-                    ui.label(tr("正在后台读取 RShell 加密凭据…"));
-                    if ui.button(tr("取消")).clicked() {
-                        action = 4;
-                    }
+                    settings_view::settings_card(ui, &config_snapshot, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(tr("正在后台读取 RShell 加密凭据…"));
+                        });
+                        if ui.button(tr("取消")).clicked() {
+                            action = 4;
+                        }
+                    });
                     return;
                 }
                 ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(150.0, 470.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.heading(tr("连接方式"));
-                            ui.add_space(16.0);
-                            if ui.selectable_value(&mut editor.profile.protocol, Protocol::Ssh, "SSH").changed()
-                                && editor.profile.port == 23 { editor.profile.port = 22; }
-                            ui.add_space(8.0);
-                            if editor.profile.protocol == Protocol::Ssh {
-                                ui.selectable_value(&mut editor.tunnel_settings, false, tr("登录设置"));
-                                ui.selectable_value(&mut editor.tunnel_settings, true, tr("SSH 隧道"));
-                                ui.add_space(8.0);
-                            }
-                            if ui.selectable_value(&mut editor.profile.protocol, Protocol::Telnet, tr("Telnet（明文）")).changed()
-                                && editor.profile.port == 22 { editor.profile.port = 23; }
-                            ui.add_space(8.0);
-                            ui.selectable_value(
-                                &mut editor.profile.protocol,
-                                Protocol::Serial,
-                                tr("串口 (Serial)"),
-                            );
-                        },
-                    );
-                    let (divider, _) =
-                        ui.allocate_exact_size(egui::vec2(1.0, 470.0), egui::Sense::hover());
-                    ui.painter().vline(
-                        divider.center().x,
-                        divider.y_range(),
-                        ui.visuals().widgets.noninteractive.bg_stroke,
-                    );
-                    ui.add_space(10.0);
+                    let nav_width = 162.0_f32;
+                    egui::Frame::NONE
+                        .fill(crate::ui_appearance::color(palette.sidebar))
+                        .stroke(surface.subtle_stroke)
+                        .corner_radius(surface.corners.card)
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(nav_width);
+                                ui.set_min_height(490.0);
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(tr("连接方式"))
+                                            .size((config_snapshot.ui_font_size - 2.0).max(10.0))
+                                            .color(ui.visuals().weak_text_color()),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                                use crate::composer_icons::Icon;
+                                let is_ssh = editor.profile.protocol == Protocol::Ssh;
+                                if settings_view::draw_nav_item(
+                                    ui,
+                                    &config_snapshot,
+                                    Icon::Server,
+                                    "SSH",
+                                    false,
+                                    nav_width,
+                                ) {
+                                    editor.profile.protocol = Protocol::Ssh;
+                                    editor.tunnel_settings = false;
+                                    if editor.profile.port == 23 {
+                                        editor.profile.port = 22;
+                                    }
+                                }
+                                if is_ssh {
+                                    if settings_view::draw_nav_item(
+                                        ui,
+                                        &config_snapshot,
+                                        Icon::Settings,
+                                        tr("登录设置"),
+                                        !editor.tunnel_settings,
+                                        nav_width,
+                                    ) {
+                                        editor.tunnel_settings = false;
+                                    }
+                                    if settings_view::draw_nav_item(
+                                        ui,
+                                        &config_snapshot,
+                                        Icon::Transfer,
+                                        tr("SSH 隧道"),
+                                        editor.tunnel_settings,
+                                        nav_width,
+                                    ) {
+                                        editor.tunnel_settings = true;
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                if settings_view::draw_nav_item(
+                                    ui,
+                                    &config_snapshot,
+                                    Icon::Network,
+                                    tr("Telnet（明文）"),
+                                    editor.profile.protocol == Protocol::Telnet,
+                                    nav_width,
+                                ) {
+                                    editor.profile.protocol = Protocol::Telnet;
+                                    editor.tunnel_settings = false;
+                                    if editor.profile.port == 22 {
+                                        editor.profile.port = 23;
+                                    }
+                                }
+                                if settings_view::draw_nav_item(
+                                    ui,
+                                    &config_snapshot,
+                                    Icon::Terminal,
+                                    tr("串口 (Serial)"),
+                                    editor.profile.protocol == Protocol::Serial,
+                                    nav_width,
+                                ) {
+                                    editor.profile.protocol = Protocol::Serial;
+                                    editor.tunnel_settings = false;
+                                }
+                            });
+                        });
+                    ui.add_space(8.0);
                     ui.vertical(|ui| {
+                        let max_scroll_h = (ctx.content_rect().height() - 150.0).clamp(380.0, 600.0);
                         egui::ScrollArea::vertical()
                             .id_salt("session_fields")
-                            .max_height(540.0)
+                            .max_height(max_scroll_h)
                             .show(ui, |ui| {
-                                if editor.tunnel_settings && editor.profile.protocol == Protocol::Ssh {
-                                    crate::tunnel_view::settings(ui, &mut editor.profile);
+                                if editor.tunnel_settings
+                                    && editor.profile.protocol == Protocol::Ssh
+                                {
+                                    crate::tunnel_view::settings(
+                                        ui,
+                                        &config_snapshot,
+                                        &mut editor.profile,
+                                    );
                                     return;
                                 }
-                                ui.label(RichText::new(tr("连接设置")).size(22.0).strong());
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.add(crate::composer_icons::image_sized(
+                                        crate::composer_icons::Icon::Server,
+                                        18.0,
+                                        surface.accent,
+                                    ));
+                                    ui.label(
+                                        RichText::new(tr("连接设置"))
+                                            .size(config_snapshot.ui_font_size + 4.5)
+                                            .strong()
+                                            .color(ui.visuals().strong_text_color()),
+                                    );
+                                });
                                 ui.label(
-                                    RichText::new(tr("选择 SSH、Telnet 或串口，连接后将在新标签打开。")).weak(),
+                                    RichText::new(tr(
+                                        "选择 SSH、Telnet 或串口，连接后将在新标签打开。",
+                                    ))
+                                    .size((config_snapshot.ui_font_size - 1.0).max(11.0))
+                                    .weak(),
                                 );
-                                ui.add_space(18.0);
-                                egui::Grid::new("profile_fields")
-                                    .num_columns(2)
-                                    .spacing([24.0, 16.0])
-                                    .show(ui, |ui| {
-                                        ui.label(tr("名称"));
-                                        ui.text_edit_singleline(&mut editor.profile.name);
-                                        ui.end_row();
-                                        ui.label(tr("文件夹"));
-                                        folder_picker(
-                                            ui,
-                                            &self.config,
-                                            &mut editor.profile.folder_id,
-                                            "profile_folder",
-                                        );
-                                        ui.end_row();
-                                        if editor.profile.protocol == Protocol::Serial {
-                                            editor.secret.zeroize();
-                                            editor.profile.remember_secret = false;
-                                            editor.loaded_identity = None;
-                                            serial_fields(ui, editor, ctx);
-                                            return;
-                                        }
-                                        ui.label(tr("主机 / IP"));
-                                        ui.text_edit_singleline(&mut editor.profile.host);
-                                        ui.end_row();
-                                        ui.label(tr("端口"));
-                                        ui.add(
-                                            egui::DragValue::new(&mut editor.profile.port)
-                                                .range(1..=65535),
-                                        );
-                                        ui.end_row();
-                                        ui.label(tr("用户名"));
-                                        ui.text_edit_singleline(&mut editor.profile.username);
-                                        ui.end_row();
-                                        if editor.profile.protocol == Protocol::Telnet {
-                                            editor.secret.zeroize();
-                                            editor.profile.remember_secret = false;
-                                            editor.loaded_identity = None;
-                                            ui.label(tr("登录说明"));
-                                            ui.label(tr("Telnet 不加密；用户名仅作备注，账号和密码请在终端手动输入。"));
+                                ui.add_space(6.0);
+                                settings_view::settings_card(ui, &config_snapshot, |ui| {
+                                    egui::Grid::new("profile_fields")
+                                        .num_columns(2)
+                                        .spacing([20.0, 9.0])
+                                        .show(ui, |ui| {
+                                            ui.label(tr("名称"));
+                                            ui.text_edit_singleline(&mut editor.profile.name);
                                             ui.end_row();
-                                            return;
-                                        }
-                                        ui.label(tr("认证"));
-                                        ui.horizontal(|ui| {
-                                            ui.selectable_value(
-                                                &mut editor.profile.auth,
-                                                AuthMethod::Password,
-                                                tr("密码"),
+                                            ui.label(tr("文件夹"));
+                                            folder_picker(
+                                                ui,
+                                                &config_snapshot,
+                                                &mut editor.profile.folder_id,
+                                                "profile_folder",
                                             );
-                                            ui.selectable_value(
-                                                &mut editor.profile.auth,
-                                                AuthMethod::PrivateKey,
-                                                tr("私钥"),
-                                            );
-                                        });
-                                        ui.end_row();
-                                        let selected_managed_key = if editor.profile.auth
-                                            == AuthMethod::PrivateKey
-                                        {
-                                            self.keys.items.iter().find(|item| {
-                                                item.path.to_string_lossy()
-                                                    == editor.profile.key_path
-                                            })
-                                        } else {
-                                            None
-                                        };
-                                        let selected_key_encrypted = selected_managed_key
-                                            .is_some_and(|item| item.encrypted);
-                                        if editor.profile.auth == AuthMethod::PrivateKey {
-                                            ui.label(tr("用户密钥"));
-                                            ui.horizontal(|ui| {
-                                                egui::ComboBox::from_id_salt("session_user_key")
-                                                    .width(280.0)
-                                                    .selected_text(
-                                                        selected_managed_key
-                                                            .map(|item| item.name.as_str())
-                                                            .unwrap_or(tr("选择已生成 / 导入的密钥")),
-                                                    )
-                                                    .show_ui(ui, |ui| {
-                                                        for item in &self.keys.items {
-                                                            let path = item.path.to_string_lossy().into_owned();
-                                                            let label = if item.encrypted {
-                                                                if crate::i18n::is_en() {
-                                                                    format!("{} · {} (passphrase)", item.name, item.algorithm)
-                                                                } else {
-                                                                    format!("{} · {}（有密码）", item.name, item.algorithm)
-                                                                }
-                                                            } else {
-                                                                format!("{} · {}", item.name, item.algorithm)
-                                                            };
-                                                            if ui.selectable_label(editor.profile.key_path == path, label)
-                                                                .on_hover_text(&item.fingerprint).clicked() {
-                                                                editor.profile.key_path = path;
-                                                                editor.secret.zeroize();
-                                                                editor.loaded_identity = None;
-                                                                editor.profile.remember_secret = false;
-                                                                editor.focus_secret = item.encrypted;
-                                                            }
-                                                        }
-                                                        if self.keys.items.is_empty() { ui.weak(tr("暂无密钥，请先在用户密钥管理器生成或导入")); }
-                                                    });
-                                                if ui.button(tr("刷新")).clicked() { self.keys.refresh_requested = true; }
-                                            });
                                             ui.end_row();
-                                            ui.label("");
-                                            ui.vertical(|ui| {
-                                                ui.weak(if selected_key_encrypted {
-                                                    tr("该托管密钥已设置密码，连接时需填写私钥口令（可勾选下方记住）")
-                                                } else if selected_managed_key.is_some() {
-                                                    tr("该托管密钥未设置密码，私钥口令可留空")
+                                            if editor.profile.protocol == Protocol::Serial {
+                                                editor.secret.zeroize();
+                                                editor.profile.remember_secret = false;
+                                                editor.loaded_identity = None;
+                                                serial_fields(ui, editor, ctx);
+                                                return;
+                                            }
+                                            ui.label(tr("主机 / IP"));
+                                            ui.text_edit_singleline(&mut editor.profile.host);
+                                            ui.end_row();
+                                            ui.label(tr("端口"));
+                                            ui.add(
+                                                egui::DragValue::new(&mut editor.profile.port)
+                                                    .range(1..=65535),
+                                            );
+                                            ui.end_row();
+                                            ui.label(tr("用户名"));
+                                            ui.text_edit_singleline(&mut editor.profile.username);
+                                            ui.end_row();
+                                            if editor.profile.protocol == Protocol::Telnet {
+                                                editor.secret.zeroize();
+                                                editor.profile.remember_secret = false;
+                                                editor.loaded_identity = None;
+                                                ui.label(tr("登录说明"));
+                                                ui.label(tr("Telnet 不加密；用户名仅作备注，账号和密码请在终端手动输入。"));
+                                                ui.end_row();
+                                                return;
+                                            }
+                                            ui.label(tr("认证"));
+                                            let is_password =
+                                                editor.profile.auth == AuthMethod::Password;
+                                            if let Some(next_pw) = settings_view::segmented_pills(
+                                                ui,
+                                                &config_snapshot,
+                                                "session_auth_method",
+                                                is_password,
+                                                &[(true, tr("密码")), (false, tr("私钥"))],
+                                            ) {
+                                                editor.profile.auth = if next_pw {
+                                                    AuthMethod::Password
                                                 } else {
-                                                    tr("托管密钥与外部私钥均支持口令保护；未加密的私钥口令可留空")
-                                                });
-                                                if self.keys.task.is_some() { ui.label(tr("正在加载用户密钥…")); }
-                                                else if self.keys.notice != "操作完成" && !self.keys.notice.is_empty() { ui.label(tr(&self.keys.notice)); }
-                                            });
+                                                    AuthMethod::PrivateKey
+                                                };
+                                            }
                                             ui.end_row();
-                                            ui.label(tr("私钥路径"));
+                                            let selected_managed_key = if editor.profile.auth
+                                                == AuthMethod::PrivateKey
+                                            {
+                                                self.keys.items.iter().find(|item| {
+                                                    item.path.to_string_lossy()
+                                                        == editor.profile.key_path
+                                                })
+                                            } else {
+                                                None
+                                            };
+                                            let selected_key_encrypted = selected_managed_key
+                                                .is_some_and(|item| item.encrypted);
+                                            if editor.profile.auth == AuthMethod::PrivateKey {
+                                                ui.label(tr("用户密钥"));
+                                                ui.horizontal(|ui| {
+                                                    egui::ComboBox::from_id_salt("session_user_key")
+                                                        .width(280.0)
+                                                        .selected_text(
+                                                            selected_managed_key
+                                                                .map(|item| item.name.as_str())
+                                                                .unwrap_or(tr("选择已生成 / 导入的密钥")),
+                                                        )
+                                                        .show_ui(ui, |ui| {
+                                                            for item in &self.keys.items {
+                                                                let path = item.path.to_string_lossy().into_owned();
+                                                                let label = if item.encrypted {
+                                                                    if crate::i18n::is_en() {
+                                                                        format!("{} · {} (passphrase)", item.name, item.algorithm)
+                                                                    } else {
+                                                                        format!("{} · {}（有密码）", item.name, item.algorithm)
+                                                                    }
+                                                                } else {
+                                                                    format!("{} · {}", item.name, item.algorithm)
+                                                                };
+                                                                if ui.selectable_label(editor.profile.key_path == path, label)
+                                                                    .on_hover_text(&item.fingerprint).clicked() {
+                                                                    editor.profile.key_path = path;
+                                                                    editor.secret.zeroize();
+                                                                    editor.loaded_identity = None;
+                                                                    editor.profile.remember_secret = false;
+                                                                    editor.focus_secret = item.encrypted;
+                                                                }
+                                                            }
+                                                            if self.keys.items.is_empty() { ui.weak(tr("暂无密钥，请先在用户密钥管理器生成或导入")); }
+                                                        });
+                                                    if ui.button(tr("刷新")).clicked() { self.keys.refresh_requested = true; }
+                                                });
+                                                ui.end_row();
+                                                ui.label("");
+                                                ui.vertical(|ui| {
+                                                    ui.weak(if selected_key_encrypted {
+                                                        tr("该托管密钥已设置密码，连接时需填写私钥口令（可勾选下方记住）")
+                                                    } else if selected_managed_key.is_some() {
+                                                        tr("该托管密钥未设置密码，私钥口令可留空")
+                                                    } else {
+                                                        tr("托管密钥与外部私钥均支持口令保护；未加密的私钥口令可留空")
+                                                    });
+                                                    if self.keys.task.is_some() { ui.label(tr("正在加载用户密钥…")); }
+                                                    else if self.keys.notice != "操作完成" && !self.keys.notice.is_empty() { ui.label(tr(&self.keys.notice)); }
+                                                });
+                                                ui.end_row();
+                                                ui.label(tr("私钥路径"));
+                                                ui.horizontal(|ui| {
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut editor.profile.key_path,
+                                                        )
+                                                        .desired_width(280.0)
+                                                        .hint_text(tr("选择私钥文件")),
+                                                    );
+                                                    if ui
+                                                        .add_enabled(
+                                                            editor.picker.is_none(),
+                                                            egui::Button::new(tr("浏览…")),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        let (tx, rx) = std::sync::mpsc::channel();
+                                                        let notify = ctx.clone();
+                                                        std::thread::spawn(move || {
+                                                            let path = rfd::FileDialog::new()
+                                                                .set_title(tr("选择 SSH 私钥"))
+                                                                .pick_file();
+                                                            let _ = tx.send(path);
+                                                            notify.request_repaint();
+                                                        });
+                                                        editor.picker = Some(rx);
+                                                    }
+                                                });
+                                                ui.end_row();
+                                            }
+                                            ui.label(if editor.profile.auth == AuthMethod::Password {
+                                                tr("密码")
+                                            } else {
+                                                tr("私钥口令")
+                                            });
                                             ui.horizontal(|ui| {
-                                                ui.add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut editor.profile.key_path,
-                                                    )
-                                                    .desired_width(280.0)
-                                                    .hint_text(tr("选择私钥文件")),
+                                                let response = ui.add(
+                                                    egui::TextEdit::singleline(&mut editor.secret)
+                                                        .desired_width(280.0)
+                                                        .password(!editor.show_secret)
+                                                        .hint_text(
+                                                            if editor.profile.auth
+                                                                == AuthMethod::Password
+                                                            {
+                                                                tr("输入登录密码")
+                                                            } else if selected_key_encrypted {
+                                                                tr("请输入私钥口令")
+                                                            } else {
+                                                                tr("未加密的私钥可留空")
+                                                            },
+                                                        ),
                                                 );
+                                                if editor.focus_secret
+                                                    && !editor.profile.host.is_empty()
+                                                {
+                                                    response.request_focus();
+                                                    editor.focus_secret = false;
+                                                }
+                                                if response.lost_focus()
+                                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                                {
+                                                    action = editor.enter_action();
+                                                }
+                                                ui.toggle_value(&mut editor.show_secret, tr("显示"));
                                                 if ui
                                                     .add_enabled(
-                                                        editor.picker.is_none(),
-                                                        egui::Button::new(tr("浏览…")),
+                                                        !editor.secret.is_empty(),
+                                                        egui::Button::new(tr("复制")),
                                                     )
+                                                    .on_hover_text(tr("复制密码或私钥口令到剪贴板"))
                                                     .clicked()
                                                 {
-                                                    let (tx, rx) = std::sync::mpsc::channel();
-                                                    let notify = ctx.clone();
-                                                    std::thread::spawn(move || {
-                                                        let path = rfd::FileDialog::new()
-                                                            .set_title(tr("选择 SSH 私钥"))
-                                                            .pick_file();
-                                                        let _ = tx.send(path);
-                                                        notify.request_repaint();
-                                                    });
-                                                    editor.picker = Some(rx);
+                                                    ctx.copy_text(editor.secret.clone());
                                                 }
                                             });
                                             ui.end_row();
-                                        }
-                                        ui.label(if editor.profile.auth == AuthMethod::Password {
-                                            tr("密码")
-                                        } else {
-                                            tr("私钥口令")
                                         });
-                                        ui.horizontal(|ui| {
-                                            let response = ui.add(
-                                                egui::TextEdit::singleline(&mut editor.secret)
-                                                    .desired_width(280.0)
-                                                    .password(!editor.show_secret)
-                                                    .hint_text(
-                                                        if editor.profile.auth
-                                                            == AuthMethod::Password
-                                                        {
-                                                            tr("输入登录密码")
-                                                        } else if selected_key_encrypted {
-                                                            tr("请输入私钥口令")
-                                                        } else {
-                                                            tr("未加密的私钥可留空")
-                                                        },
-                                                    ),
-                                            );
-                                            if editor.focus_secret
-                                                && !editor.profile.host.is_empty()
-                                            {
-                                                response.request_focus();
-                                                editor.focus_secret = false;
-                                            }
-                                            if response.lost_focus()
-                                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                            {
-                                                action = editor.enter_action();
-                                            }
-                                            ui.toggle_value(&mut editor.show_secret, tr("显示"));
-                                            if ui
-                                                .add_enabled(
-                                                    !editor.secret.is_empty(),
-                                                    egui::Button::new(tr("复制")),
-                                                )
-                                                .on_hover_text(tr("复制密码或私钥口令到剪贴板"))
-                                                .clicked()
-                                            {
-                                                ctx.copy_text(editor.secret.clone());
-                                            }
-                                        });
-                                        ui.end_row();
-                                    });
-                                if editor.profile.protocol == Protocol::Ssh {
-                                    ui.add_space(12.0);
-                                    ui.checkbox(
-                                        &mut editor.profile.remember_secret,
-                                        tr("记住密码 / 口令，下次连接自动登录"),
-                                    );
-                                    ui.label(
-                    RichText::new(tr(
-                        "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件；「仅连接」不保存。",
-                    ))
-                    .small()
-                    .weak(),
-                );
-                                }
+                                    if editor.profile.protocol == Protocol::Ssh {
+                                        settings_view::settings_card_divider(ui, &config_snapshot);
+                                        login_command_fields(ui, &mut editor.profile);
+                                        ui.add_space(6.0);
+                                        ui.checkbox(
+                                            &mut editor.profile.remember_secret,
+                                            tr("记住密码 / 口令，下次连接自动登录"),
+                                        );
+                                        ui.label(
+                                            RichText::new(tr(
+                                                "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件；「仅连接」不保存。",
+                                            ))
+                                            .small()
+                                            .weak(),
+                                        );
+                                    }
+                                });
                             });
                     });
                 });
-                ui.add_space(14.0);
-                ui.separator();
                 ui.add_space(6.0);
+                ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(tr("保存会话")).clicked() {
-                        action = 1;
-                    }
-                    if ui.button(tr("保存并连接")).clicked() {
-                        action = 2;
-                    }
-                    let auto_save = self.config.session_options.auto_save_session
-                        && self.config.profiles.iter().any(|profile| profile.id == editor.profile.id);
-                    if ui.button(if auto_save { tr("连接（自动保存）") } else { tr("仅连接") }).clicked() {
-                        action = 3;
-                    }
                     if ui.button(tr("取消")).clicked() {
                         action = 4;
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = settings_view::primary_button(
+                            &config_snapshot,
+                            dark,
+                            tr("保存并连接"),
+                        );
+                        if ui.add(primary).clicked() {
+                            action = 2;
+                        }
+                        let auto_save = config_snapshot.session_options.auto_save_session
+                            && config_snapshot
+                                .profiles
+                                .iter()
+                                .any(|profile| profile.id == editor.profile.id);
+                        if ui
+                            .button(if auto_save {
+                                tr("连接（自动保存）")
+                            } else {
+                                tr("仅连接")
+                            })
+                            .clicked()
+                        {
+                            action = 3;
+                        }
+                        if ui.button(tr("保存会话")).clicked() {
+                            action = 1;
+                        }
+                    });
                 });
             });
         if editor
@@ -3878,29 +4551,67 @@ impl App {
             return;
         };
         let mut action = 0;
-        let response = egui::Modal::new(egui::Id::unique("host_key_editor")).show(ctx, |ui| {
-            settings_view::dialog_style(ui, self.config.ui_font_size);
-            ui.set_width(560.0);
-            ui.heading(tr("独立核验主机密钥"));
-            ui.strong(format!("{}:{}", editor.original.host, editor.original.port));
-            ui.weak(tr("当前信任的指纹"));
-            ui.add(egui::Label::new(RichText::new(&editor.original.fingerprint).monospace()).wrap());
-            ui.separator();
-            ui.label(tr("从服务器管理员或可信管理渠道取得主机公钥与 SHA-256 指纹后再更新。密钥变化的原连接仍然保持阻断，更新后需重新连接。"));
-            ui.label(tr("主机公钥（OpenSSH 格式）"));
-            ui.add(egui::TextEdit::multiline(&mut editor.public_key).desired_width(f32::INFINITY).desired_rows(3));
-            ui.label(tr("通过可信渠道核验的指纹"));
-            ui.add(egui::TextEdit::singleline(&mut editor.fingerprint).desired_width(f32::INFINITY).hint_text("SHA256:…"));
-            ui.checkbox(&mut editor.verified, tr("我已核验此次信任变更"));
-            if !editor.error.is_empty() { ui.colored_label(ui.visuals().error_fg_color, &editor.error); }
-            ui.weak(tr("移除信任记录后，下次连接会记录新密钥。当前连接可以继续使用。"));
-            ui.separator();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(editor.verified, egui::Button::new(tr("核验并更新")).selected(true)).clicked() { action = 1; }
-                if ui.add_enabled(editor.verified, egui::Button::new(tr("移除信任记录"))).clicked() { action = 2; }
-                if ui.button(tr("取消")).clicked() { action = 3; }
+        let config_snapshot = self.config.clone();
+        let dark = !config_snapshot.light_theme;
+        let response = egui::Modal::new(egui::Id::unique("host_key_editor"))
+            .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+            .show(ctx, |ui| {
+                settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                ui.set_width(560.0);
+                ui.heading(tr("独立核验主机密钥"));
+                settings_view::settings_card(ui, &config_snapshot, |ui| {
+                    ui.strong(format!("{}:{}", editor.original.host, editor.original.port));
+                    ui.weak(tr("当前信任的指纹"));
+                    ui.add(
+                        egui::Label::new(RichText::new(&editor.original.fingerprint).monospace())
+                            .wrap(),
+                    );
+                });
+                settings_view::settings_card(ui, &config_snapshot, |ui| {
+                    ui.label(tr(
+                        "从服务器管理员或可信管理渠道取得主机公钥与 SHA-256 指纹后再更新。密钥变化的原连接仍然保持阻断，更新后需重新连接。",
+                    ));
+                    ui.weak(tr("主机公钥（OpenSSH 格式）"));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut editor.public_key)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3),
+                    );
+                    ui.weak(tr("通过可信渠道核验的指纹"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut editor.fingerprint)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("SHA256:…"),
+                    );
+                    ui.checkbox(&mut editor.verified, tr("我已核验此次信任变更"));
+                    if !editor.error.is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, &editor.error);
+                    }
+                    ui.weak(tr(
+                        "移除信任记录后，下次连接会记录新密钥。当前连接可以继续使用。",
+                    ));
+                });
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = settings_view::primary_button(
+                        &config_snapshot,
+                        dark,
+                        tr("核验并更新"),
+                    );
+                    if ui.add_enabled(editor.verified, primary).clicked() {
+                        action = 1;
+                    }
+                    if ui
+                        .add_enabled(editor.verified, egui::Button::new(tr("移除信任记录")))
+                        .clicked()
+                    {
+                        action = 2;
+                    }
+                    if ui.button(tr("取消")).clicked() {
+                        action = 3;
+                    }
+                });
             });
-        });
         if action == 3 || response.should_close() {
             self.host_editor = None;
             return;
@@ -4039,38 +4750,58 @@ impl App {
         style.spacing.item_spacing *= zoom;
         ui.set_style(style);
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0 * zoom;
-            if toolbar_icon(ui, 0, zoom)
+        let is_floating_sessions = self
+            .dock
+            .floating
+            .iter()
+            .any(|f| f.item == crate::dock_layout::DockItem::Sessions);
+        if is_floating_sessions {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0 * zoom;
+                if crate::composer_icons::icon_button(
+                    ui,
+                    crate::composer_icons::Icon::Plus,
+                    zoom * 0.92,
+                )
                 .on_hover_text(tr("新建会话"))
                 .clicked()
-            {
-                self.open_profile_editor(self.new_profile(), false, None);
-            }
-            if toolbar_icon(ui, 10, zoom)
+                {
+                    self.open_profile_editor(self.new_profile(), false, None);
+                }
+                if crate::composer_icons::icon_button(
+                    ui,
+                    crate::composer_icons::Icon::FolderPlus,
+                    zoom * 0.92,
+                )
                 .on_hover_text(tr("新建文件夹"))
                 .clicked()
-            {
-                self.folder_editor = Some(Folder {
-                    id: Uuid::new_v4(),
-                    name: String::new(),
-                    parent_id: None,
-                });
-            }
-            if toolbar_icon(ui, 9, zoom)
+                {
+                    self.folder_editor = Some(Folder {
+                        id: Uuid::new_v4(),
+                        name: String::new(),
+                        parent_id: None,
+                    });
+                }
+                if crate::composer_icons::icon_button(
+                    ui,
+                    crate::composer_icons::Icon::Settings,
+                    zoom * 0.92,
+                )
                 .on_hover_text(tr("设置"))
                 .clicked()
-            {
-                self.settings = true;
-            }
-        });
-        ui.add_space(4.0 * zoom);
+                {
+                    self.settings = true;
+                }
+            });
+            ui.add_space(3.0 * zoom);
+        }
 
         let search_id = egui::Id::unique("session_search");
         if focus_session_search {
             ui.memory_mut(|m| m.request_focus(search_id));
         }
-        if allow_terminal_input && ui.memory(|m| m.has_focus(search_id)) {
+        let search_focused = ui.memory(|m| m.has_focus(search_id));
+        if allow_terminal_input && search_focused {
             search_keys = ui.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
@@ -4080,46 +4811,95 @@ impl App {
                 )
             });
         }
-        ui.horizontal(|ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(12.0 * zoom, 20.0 * zoom), egui::Sense::hover());
-            let stroke = egui::Stroke::new(1.0, Color32::from_rgb(115, 149, 190));
-            let center = rect.center() - egui::vec2(zoom, 2.0 * zoom);
-            ui.painter().circle_stroke(center, 3.5 * zoom, stroke);
-            ui.painter().line_segment(
-                [
-                    center + egui::vec2(2.5 * zoom, 2.5 * zoom),
-                    center + egui::vec2(5.5 * zoom, 5.5 * zoom),
-                ],
-                stroke,
-            );
-            let has_filter = !self.filter.is_empty();
-            let search_response = ui.add_sized(
-                [
-                    (ui.available_width() - if has_filter { 26.0 * zoom } else { 0.0 }).max(40.0),
-                    24.0 * zoom,
-                ],
-                egui::TextEdit::singleline(&mut self.filter)
-                    .id(search_id)
-                    .hint_text(format!(
-                        "{} {}",
-                        tr("搜索…"),
-                        settings_view::shortcut_label(&self.config.shortcuts.search_sessions)
-                    )),
-            );
-            if search_response.changed() {
-                self.session_search.selected = None;
-            }
-            if has_filter && ui.small_button("×").on_hover_text(tr("清除搜索")).clicked() {
-                self.filter.clear();
-                self.session_search.selected = None;
-            }
-        });
-        ui.add_space(4.0 * zoom);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.spacing_mut().interact_size.y = 30.0 * zoom;
-        ui.spacing_mut().indent = 22.0 * zoom;
-        ui.visuals_mut().collapsing_header_frame = true;
+
+        let dark = ui.visuals().dark_mode;
+        let surface = crate::ui_appearance::modern_surface(&self.config, dark);
+        let search_stroke = if search_focused {
+            egui::Stroke::new(1.0, surface.accent)
+        } else {
+            surface.subtle_stroke
+        };
+        egui::Frame::NONE
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(search_stroke)
+            .corner_radius(surface.corners.control)
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0 * zoom;
+                    ui.add(crate::composer_icons::image_sized(
+                        crate::composer_icons::Icon::Search,
+                        13.0 * zoom,
+                        if search_focused {
+                            surface.accent
+                        } else {
+                            ui.visuals().weak_text_color()
+                        },
+                    ));
+                    let has_filter = !self.filter.is_empty();
+                    let kbd_hint =
+                        settings_view::shortcut_label(&self.config.shortcuts.search_sessions);
+                    let show_kbd_badge = !has_filter && ui.available_width() > 135.0 * zoom;
+                    let trail_reserve = if has_filter {
+                        20.0 * zoom
+                    } else if show_kbd_badge {
+                        56.0 * zoom
+                    } else {
+                        0.0
+                    };
+                    let edit_w = (ui.available_width() - trail_reserve).max(36.0);
+                    let search_response = ui.add_sized(
+                        [edit_w, 20.0 * zoom],
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .id(search_id)
+                            .frame(egui::Frame::NONE)
+                            .hint_text(tr("搜索主机、IP…")),
+                    );
+                    if search_response.changed() {
+                        self.session_search.selected = None;
+                    }
+                    if has_filter {
+                        let (x_rect, x_resp) = ui.allocate_exact_size(
+                            egui::vec2(16.0 * zoom, 16.0 * zoom),
+                            egui::Sense::click(),
+                        );
+                        if x_resp.hovered() {
+                            ui.painter().rect_filled(x_rect, 4.0, surface.pill_bg);
+                        }
+                        crate::composer_icons::image_sized(
+                            crate::composer_icons::Icon::X,
+                            11.0 * zoom,
+                            ui.visuals().weak_text_color(),
+                        )
+                        .paint_at(
+                            ui,
+                            egui::Rect::from_center_size(
+                                x_rect.center(),
+                                egui::vec2(11.0 * zoom, 11.0 * zoom),
+                            ),
+                        );
+                        if x_resp.on_hover_text(tr("清除搜索")).clicked() {
+                            self.filter.clear();
+                            self.session_search.selected = None;
+                        }
+                    } else if show_kbd_badge {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(kbd_hint)
+                                    .monospace()
+                                    .size(9.5 * zoom)
+                                    .color(ui.visuals().weak_text_color().gamma_multiply(0.65)),
+                            );
+                        });
+                    }
+                });
+            });
+        ui.add_space(5.0 * zoom);
+        ui.spacing_mut().item_spacing.y = (1.0 * surface.density.scale) * zoom;
+        ui.spacing_mut().interact_size.y = surface.density.session_row_height * zoom;
+        ui.spacing_mut().indent = 16.0 * zoom;
+        ui.visuals_mut().collapsing_header_frame = false;
         ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
         ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
         ui.visuals_mut().widgets.active.bg_stroke = egui::Stroke::NONE;
@@ -4128,15 +4908,22 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 session_tree::auto_scroll(ui);
-                let root = egui::CollapsingHeader::new(tr("所有会话"))
-                    .id_salt(("all_sessions", !self.filter.is_empty()))
-                    .default_open(true)
-                    .open(if self.filter.is_empty() {
-                        None
-                    } else {
-                        Some(true)
-                    })
-                    .show(ui, |ui| self.folder_tree(ui, None));
+                let total_count = self.config.profiles.len();
+                let root_label = format!("{} ({total_count})", tr("所有会话"));
+                let root = egui::CollapsingHeader::new(
+                    RichText::new(root_label)
+                        .size(11.5 * zoom)
+                        .strong()
+                        .color(ui.visuals().weak_text_color()),
+                )
+                .id_salt(("all_sessions", !self.filter.is_empty()))
+                .default_open(true)
+                .open(if self.filter.is_empty() {
+                    None
+                } else {
+                    Some(true)
+                })
+                .show(ui, |ui| self.folder_tree(ui, None));
                 self.jumpserver_tree(ui);
                 if let Some(action) =
                     session_tree::drop_target(ui, &root.header_response, &self.config, None)
@@ -4249,7 +5036,8 @@ impl App {
 
         let full_rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full_rect, 0.0, surface.canvas_bg);
-        let mut padded = full_rect.shrink(6.0);
+        let gap = surface.density.dock_gap;
+        let mut padded = full_rect.shrink(gap);
         padded.min.y = full_rect.top();
 
         let left_items: Vec<DockItem> = self
@@ -4303,7 +5091,7 @@ impl App {
             tree_rect.max.x -= EDGE_STRIP_WIDTH + 6.0;
         }
 
-        let (leaf_rects, split_handles) = self.dock.compute_rects(tree_rect);
+        let (leaf_rects, split_handles) = self.dock.compute_rects_with_gap(tree_rect, gap);
         let mut resizing = false;
 
         for handle in &split_handles {
@@ -4375,6 +5163,9 @@ impl App {
         let mut pending_float: Option<(DockItem, egui::Rect)> = None;
         let mut pending_popout_history: Option<Option<egui::Pos2>> = None;
         let mut pending_activate: Option<(Uuid, DockItem)> = None;
+        let mut pending_new_session = false;
+        let mut pending_new_folder = false;
+        let mut pending_open_settings = false;
         type HeaderDropZone = (Uuid, egui::Rect, Vec<(DockItem, egui::Rect)>);
         let mut header_drop_zones: Vec<HeaderDropZone> = Vec::new();
 
@@ -4417,7 +5208,7 @@ impl App {
             };
             ui.painter().rect(
                 *rect,
-                egui::CornerRadius::same(8),
+                egui::CornerRadius::same(surface.corners.card.min(14)),
                 surface.card_bg,
                 card_stroke,
                 egui::StrokeKind::Inside,
@@ -4469,7 +5260,15 @@ impl App {
             let can_close_empty = self.dock.can_close_empty_terminal(*leaf_id);
             let has_win_controls = top_right_leaf == Some(*leaf_id);
             let win_controls_w = if has_win_controls { 96.0 } else { 0.0 };
-            let tool_controls_w = if active.is_tool() { 64.0 } else { 8.0 };
+            let tool_controls_w = if active == DockItem::Sessions {
+                132.0
+            } else if active.is_tool() {
+                64.0
+            } else if active.is_terminal() {
+                48.0
+            } else {
+                8.0
+            };
             let controls_w = tool_controls_w + win_controls_w;
             let strip_rect = egui::Rect::from_min_max(
                 egui::pos2(header_rect.left() + 6.0, header_rect.top() + 2.0),
@@ -5080,7 +5879,7 @@ impl App {
                 }
             }
 
-            // Right-side header controls for tool panels
+            // Right-side header controls for tool & terminal panels
             if active.is_tool() {
                 let ctrl_rect = egui::Rect::from_min_max(
                     egui::pos2(header_rect.right() - controls_w, header_rect.top() + 3.0),
@@ -5168,6 +5967,64 @@ impl App {
                         {
                             pending_collapse = Some((active, edge_side));
                         }
+                        if active == DockItem::Sessions {
+                            let (sep_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(4.0, 12.0), egui::Sense::hover());
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(sep_rect.center().x, sep_rect.top()),
+                                    egui::pos2(sep_rect.center().x, sep_rect.bottom()),
+                                ],
+                                surface.subtle_stroke,
+                            );
+                            if crate::composer_icons::icon_button(ui, Icon::Settings, 0.8)
+                                .on_hover_text(tr("设置"))
+                                .clicked()
+                            {
+                                pending_open_settings = true;
+                            }
+                            if crate::composer_icons::icon_button(ui, Icon::FolderPlus, 0.8)
+                                .on_hover_text(tr("新建文件夹"))
+                                .clicked()
+                            {
+                                pending_new_folder = true;
+                            }
+                            if crate::composer_icons::icon_button(ui, Icon::Plus, 0.8)
+                                .on_hover_text(tr("新建会话"))
+                                .clicked()
+                            {
+                                pending_new_session = true;
+                            }
+                        }
+                    },
+                );
+            } else if active.is_terminal() {
+                let ctrl_rect = egui::Rect::from_min_max(
+                    egui::pos2(header_rect.right() - controls_w, header_rect.top() + 3.0),
+                    egui::pos2(
+                        header_rect.right() - win_controls_w - 4.0,
+                        header_rect.bottom() - 3.0,
+                    ),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("dock_term_split_ctrl", leaf_id))
+                        .max_rect(ctrl_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if crate::composer_icons::icon_button(ui, Icon::SplitRows, 0.8)
+                            .on_hover_text(tr("向下分屏"))
+                            .clicked()
+                        {
+                            pending_split = Some((*leaf_id, DropSide::Bottom));
+                        }
+                        if crate::composer_icons::icon_button(ui, Icon::SplitColumns, 0.8)
+                            .on_hover_text(tr("向右分屏"))
+                            .clicked()
+                        {
+                            pending_split = Some((*leaf_id, DropSide::Right));
+                        }
                     },
                 );
             }
@@ -5190,7 +6047,11 @@ impl App {
             }
 
             // Leaf body
-            let body_margin = if active.is_terminal() { 2.0 } else { 6.0 };
+            let body_margin = if active.is_terminal() {
+                if dark { 4.0 } else { 5.0 }
+            } else {
+                6.0
+            };
             let body_rect = egui::Rect::from_min_max(
                 egui::pos2(
                     rect.left() + body_margin,
@@ -5198,6 +6059,23 @@ impl App {
                 ),
                 egui::pos2(rect.right() - body_margin, rect.bottom() - body_margin),
             );
+            if matches!(active, DockItem::Terminal(_))
+                && body_rect.width() > 8.0
+                && body_rect.height() > 8.0
+            {
+                let term_bg = crate::terminal_appearance::colors(self.config.terminal_theme).0;
+                ui.painter().rect(
+                    body_rect.expand(if dark { 1.0 } else { 1.5 }),
+                    egui::CornerRadius::same(6),
+                    Color32::from_rgb(term_bg[0], term_bg[1], term_bg[2]),
+                    if dark {
+                        egui::Stroke::NONE
+                    } else {
+                        surface.subtle_stroke
+                    },
+                    egui::StrokeKind::Outside,
+                );
+            }
             if body_rect.width() > 8.0 && body_rect.height() > 8.0 {
                 ui.scope_builder(
                     egui::UiBuilder::new()
@@ -5249,24 +6127,33 @@ impl App {
                                     let is_active_tab = idx == self.active;
                                     let tab = &mut self.tabs[idx];
                                     if !tab.connected {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.colored_label(
-                                                if tab.finished {
-                                                    Color32::LIGHT_RED
-                                                } else {
-                                                    Color32::GRAY
-                                                },
-                                                &tab.status,
-                                            );
-                                            if !tab.local
-                                                && ui
-                                                    .small_button(tr("重新连接"))
-                                                    .on_hover_text(tr("重新连接当前会话"))
-                                                    .clicked()
-                                            {
-                                                pending_reconnect = Some(idx);
-                                            }
-                                        });
+                                        egui::Frame::NONE
+                                            .inner_margin(egui::Margin {
+                                                left: 8,
+                                                right: 8,
+                                                top: 5,
+                                                bottom: 0,
+                                            })
+                                            .show(ui, |ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.colored_label(
+                                                        if tab.finished {
+                                                            Color32::from_rgb(248, 113, 113)
+                                                        } else {
+                                                            Color32::from_rgb(148, 163, 184)
+                                                        },
+                                                        tr(&tab.status),
+                                                    );
+                                                    if !tab.local
+                                                        && ui
+                                                            .small_button(tr("重新连接"))
+                                                            .on_hover_text(tr("重新连接当前会话"))
+                                                            .clicked()
+                                                    {
+                                                        pending_reconnect = Some(idx);
+                                                    }
+                                                });
+                                            });
                                     }
                                     let can_type = dock_allow_input
                                         && is_active_tab
@@ -5342,6 +6229,19 @@ impl App {
         }
         if let Some(drop_pos) = pending_popout_history {
             self.pop_out_command_history_window(ctx, drop_pos);
+        }
+        if pending_new_session {
+            self.open_profile_editor(self.new_profile(), false, None);
+        }
+        if pending_new_folder {
+            self.folder_editor = Some(Folder {
+                id: Uuid::new_v4(),
+                name: String::new(),
+                parent_id: None,
+            });
+        }
+        if pending_open_settings {
+            self.settings = true;
         }
 
         // Render floating panels
@@ -5427,8 +6327,12 @@ impl App {
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
-                                                        let close_r = ui
-                                                            .small_button("×")
+                                                        let close_r =
+                                                            crate::composer_icons::icon_button(
+                                                                ui,
+                                                                Icon::X,
+                                                                0.82,
+                                                            )
                                                             .on_hover_text(tr("关闭浮窗"));
                                                         right_ctrl_left =
                                                             right_ctrl_left.min(close_r.rect.left());
@@ -5889,8 +6793,8 @@ impl App {
     }
 
     fn draw_modern_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        use crate::composer_icons::{Icon, image};
-        use crate::dock_layout::{DockItem, LayoutPreset};
+        use crate::composer_icons::{Icon, icon_button, image, image_sized};
+        use crate::dock_layout::DockItem;
 
         // 无边框窗口：边缘缩放始终生效；顶部各栏全部隐藏时不渲染 header，让下方面板自动贴边。
         Self::handle_window_resize(ctx);
@@ -5905,17 +6809,14 @@ impl App {
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(surface.card_bg)
+                    .fill(surface.card_header_bg)
                     .inner_margin(egui::Margin {
                         left: 10,
                         right: 10,
                         top: 3,
-                        bottom: 0,
+                        bottom: 3,
                     })
-                    .stroke(egui::Stroke::new(
-                        surface.border.width,
-                        surface.border.color.gamma_multiply(0.10),
-                    )),
+                    .stroke(surface.subtle_stroke),
             )
             .show(ui, |ui| {
                 let mut action = None;
@@ -5927,10 +6828,10 @@ impl App {
                         .insert(text_style, egui::FontId::proportional(12.5));
                 }
 
-                // Row 1: Unified top bar (Brand + 7 Menus | Tool toggles + Reconnect/Disconnect | Window controls)
+                // Row 1: Unified top bar (Brand + Menus | Quick Search Slot | Segmented Dock Bar + Window controls)
                 if show_row1 {
                     let (row1_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 28.0),
+                        egui::vec2(ui.available_width(), 30.0),
                         egui::Sense::hover(),
                     );
                     // 空白处拖动窗口、双击最大化/还原（先注册，后绘制的控件优先响应）
@@ -5946,12 +6847,12 @@ impl App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     }
                     let controls_w = if self.config.chrome.window_controls {
-                        126.0_f32
+                        122.0_f32
                     } else {
                         0.0
                     };
                     let toolbar_w = if self.config.chrome.toolbar {
-                        248.0_f32.min(row1_rect.width() * 0.48)
+                        276.0_f32.min(row1_rect.width() * 0.48)
                     } else {
                         0.0
                     };
@@ -6026,47 +6927,17 @@ impl App {
                                     ui.menu_button(title, |ui| {
                                         if title == tr("查看(V)") {
                                             ui.menu_button(tr("组件查看模式"), |ui| {
-                                                let active_preset = self.dock.active_preset();
-                                                let tab_ids: Vec<Uuid> =
-                                                    self.tabs.iter().map(|t| t.id).collect();
-                                                let active_id =
-                                                    self.tabs.get(self.active).map(|t| t.id);
-                                                if ui.button(tr("恢复默认")).clicked() {
-                                                    self.dock.reset_default(&tab_ids, active_id);
-                                                    if !self.submit(
-                                                        Action::WorkspaceLayout(None),
-                                                        Pending::Update,
-                                                    ) {
-                                                        self.dock.dirty = true;
-                                                    }
-                                                    self.terminal_layout = TerminalLayout::Single;
-                                                    self.show_sessions =
-                                                        self.dock.is_visible(DockItem::Sessions);
-                                                    self.show_ai_chat =
-                                                        self.dock.is_visible(DockItem::AiChat);
-                                                    self.ai_maximized = false;
-                                                    ui.close();
-                                                }
-                                                ui.separator();
-                                                for preset in LayoutPreset::ALL {
+                                                let current_mode =
+                                                    self.current_component_view_mode();
+                                                for mode in ComponentViewMode::ALL {
                                                     if ui
                                                         .selectable_label(
-                                                            active_preset == Some(preset),
-                                                            preset.label(),
+                                                            current_mode == Some(mode),
+                                                            mode.label(),
                                                         )
                                                         .clicked()
                                                     {
-                                                        self.dock.apply_preset(
-                                                            preset, &tab_ids, active_id,
-                                                        );
-                                                        self.terminal_layout =
-                                                            TerminalLayout::Single;
-                                                        self.show_sessions = self
-                                                            .dock
-                                                            .is_visible(DockItem::Sessions);
-                                                        self.show_ai_chat =
-                                                            self.dock.is_visible(DockItem::AiChat);
-                                                        self.ai_maximized = false;
+                                                        self.apply_component_view_mode(mode);
                                                         ui.close();
                                                     }
                                                 }
@@ -6232,11 +7103,11 @@ impl App {
                         );
                     }
 
-                    // Right: Reconnect/Disconnect + Tool toggles (strictly bounded inside row1_rect)
+                    // Right: Reconnect/Disconnect + Unified Segmented Dock Toggles
                     if self.config.chrome.toolbar {
                         let right_rect = egui::Rect::from_min_max(
                             egui::pos2(row1_rect.right() - right_w, row1_rect.top()),
-                            egui::pos2(row1_rect.right() - controls_w, row1_rect.bottom()),
+                            egui::pos2(row1_rect.right() - controls_w - 4.0, row1_rect.bottom()),
                         );
                         let can_reconnect = self.tabs.get(self.active).is_some_and(|t| !t.local);
                         let can_disconnect = self
@@ -6251,44 +7122,63 @@ impl App {
                             |ui| {
                                 ui.set_clip_rect(right_rect);
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                for (item, label, id) in [
-                                    (DockItem::AiChat, "AI", 11),
-                                    (DockItem::Sftp, "SFTP", 12),
-                                    (DockItem::CommandHistory, tr("历史"), 18),
-                                ] {
-                                    let active = if item == DockItem::Sftp {
-                                        self.tabs.iter().any(|t| t.transfer.open)
-                                    } else if item == DockItem::CommandHistory {
-                                        self.cmd_history.window_open || self.dock.is_visible(item)
-                                    } else {
-                                        self.dock.is_visible(item)
-                                    };
-                                    let btn = egui::Button::new(
-                                        RichText::new(label).size(12.5).color(if active {
-                                            surface.accent
-                                        } else {
-                                            ui.visuals().text_color()
-                                        }),
-                                    )
-                                    .fill(if active {
-                                        surface.pill_active_bg
-                                    } else {
-                                        surface.pill_bg
-                                    })
-                                    .corner_radius(6);
-                                    let tooltip = if item == DockItem::Sftp {
-                                        tr("SFTP 文件传输…").to_string()
-                                    } else {
-                                        format!("{}{}", tr("显示 / 隐藏"), item.title())
-                                    };
-                                    if ui.add(btn).on_hover_text(tooltip).clicked() {
-                                        action = Some(id);
-                                    }
-                                }
-                                ui.separator();
+                                egui::Frame::NONE
+                                    .fill(surface.pill_bg)
+                                    .stroke(surface.subtle_stroke)
+                                    .corner_radius(7)
+                                    .inner_margin(egui::Margin::same(2))
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        for (item, icon, label, id) in [
+                                            (DockItem::AiChat, Icon::Agent, "AI", 11),
+                                            (DockItem::Sftp, Icon::Transfer, "SFTP", 12),
+                                            (
+                                                DockItem::CommandHistory,
+                                                Icon::History,
+                                                tr("历史"),
+                                                18,
+                                            ),
+                                        ] {
+                                            let active = if item == DockItem::Sftp {
+                                                self.tabs.iter().any(|t| t.transfer.open)
+                                                    || self.dock.is_visible(item)
+                                            } else if item == DockItem::CommandHistory {
+                                                self.cmd_history.window_open
+                                                    || self.dock.is_visible(item)
+                                            } else {
+                                                self.dock.is_visible(item)
+                                            };
+                                            let fg = if active {
+                                                surface.accent
+                                            } else {
+                                                ui.visuals().text_color()
+                                            };
+                                            let btn = egui::Button::image_and_text(
+                                                image_sized(icon, 12.0, fg),
+                                                RichText::new(label).size(12.0).color(fg),
+                                            )
+                                            .min_size(egui::vec2(0.0, 22.0))
+                                            .fill(if active {
+                                                surface.pill_active_bg
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            })
+                                            .corner_radius(5);
+                                            let tooltip = if item == DockItem::Sftp {
+                                                tr("SFTP 文件传输…").to_string()
+                                            } else {
+                                                format!("{}{}", tr("显示 / 隐藏"), item.title())
+                                            };
+                                            if ui.add(btn).on_hover_text(tooltip).clicked() {
+                                                action = Some(id);
+                                            }
+                                        }
+                                    });
+                                ui.add_space(2.0);
                                 if ui
                                     .add_enabled_ui(can_disconnect, |ui| {
-                                        toolbar_icon(ui, 3, 0.92).on_hover_text(tr("断开连接"))
+                                        icon_button(ui, Icon::Disconnect, 0.92)
+                                            .on_hover_text(tr("断开连接"))
                                     })
                                     .inner
                                     .clicked()
@@ -6297,7 +7187,8 @@ impl App {
                                 }
                                 if ui
                                     .add_enabled_ui(can_reconnect, |ui| {
-                                        toolbar_icon(ui, 2, 0.92).on_hover_text(tr("重新连接"))
+                                        icon_button(ui, Icon::Reconnect, 0.92)
+                                            .on_hover_text(tr("重新连接"))
                                     })
                                     .inner
                                     .clicked()
@@ -6373,18 +7264,33 @@ impl App {
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         |ui| {
                             ui.set_clip_rect(row2_left_rect);
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let mgr_btn = egui::Button::image_and_text(
+                                image_sized(Icon::QuickList, 12.0, ui.visuals().weak_text_color()),
+                                RichText::new(tr("快捷管理"))
+                                    .size(12.0)
+                                    .color(ui.visuals().text_color()),
+                            )
+                            .min_size(egui::vec2(0.0, 22.0))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(surface.subtle_stroke)
+                            .corner_radius(6);
                             if ui
-                                .add(
-                                    egui::Button::new(RichText::new(tr("快捷管理")).size(12.5))
-                                        .fill(surface.pill_bg)
-                                        .corner_radius(6),
-                                )
-                                .on_hover_text(tr("管理快捷栏"))
+                                .add(mgr_btn)
+                                .on_hover_text(tr("管理快捷栏分组与排序"))
                                 .clicked()
                             {
                                 self.shortcut_manager = true;
                             }
+                            let (sep_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(sep_rect.center().x, sep_rect.top()),
+                                    egui::pos2(sep_rect.center().x, sep_rect.bottom()),
+                                ],
+                                surface.subtle_stroke,
+                            );
 
                             let strip_width = (ui.available_width() - 36.0).max(40.0);
                             let shortcuts = egui::ScrollArea::horizontal()
@@ -6397,25 +7303,30 @@ impl App {
                                 .horizontal_scroll_offset(self.shortcut_offset)
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.spacing_mut().item_spacing.x = 5.0;
                                         let shortcuts: Vec<_> =
                                             self.pinned_sessions().cloned().collect();
                                         if shortcuts.is_empty() {
                                             ui.weak(tr("拖入会话或点「快捷管理」固定到快捷栏"));
                                         }
                                         for profile in shortcuts {
+                                            let is_live = self.tabs.iter().any(|t| {
+                                                !t.local
+                                                    && t.connected
+                                                    && t.profile.id == profile.id
+                                            });
                                             let response = ui
                                                 .push_id(profile.id, |ui| {
-                                                    ui.add(
-                                                        egui::Button::new(
-                                                            RichText::new(&profile.name).size(12.5),
-                                                        )
-                                                        .fill(surface.pill_bg)
-                                                        .corner_radius(10),
+                                                    draw_quick_session_capsule(
+                                                        ui, &profile, is_live, &surface, dark,
                                                     )
                                                 })
                                                 .inner
-                                                .on_hover_text(profile.endpoint());
+                                                .on_hover_text(format!(
+                                                    "{}\n{}",
+                                                    profile.name,
+                                                    profile.endpoint()
+                                                ));
                                             response.context_menu(|ui| {
                                                 if ui.button(tr("查看信息")).clicked() {
                                                     self.shortcut_info = Some(profile.id);
@@ -6544,40 +7455,94 @@ impl App {
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::NONE
-                    .fill(surface.card_bg)
-                    .inner_margin(egui::Margin::symmetric(10, 3))
-                    .stroke(surface.border),
+                    .fill(surface.card_header_bg)
+                    .inner_margin(egui::Margin::symmetric(12, 3))
+                    .stroke(surface.subtle_stroke),
             )
             .show(ui, |ui| {
+                let status_chip = |ui: &mut egui::Ui, text: &str, mono: bool| {
+                    egui::Frame::NONE
+                        .fill(surface.pill_bg)
+                        .corner_radius(4)
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            let rt = RichText::new(text)
+                                .size(11.0)
+                                .color(ui.visuals().weak_text_color());
+                            ui.label(if mono { rt.monospace() } else { rt });
+                        });
+                };
+
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     if let Some(tab) = self.tabs.get(self.active) {
                         let dot_color = if tab.connected {
-                            Color32::from_rgb(34, 197, 94)
+                            if dark {
+                                Color32::from_rgb(52, 211, 153)
+                            } else {
+                                Color32::from_rgb(22, 163, 74)
+                            }
+                        } else if tab.finished {
+                            Color32::from_rgb(239, 68, 68)
                         } else {
                             Color32::GRAY
                         };
                         let (dot_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                            ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
+                        if tab.connected {
+                            ui.painter().circle_filled(
+                                dot_rect.center(),
+                                5.0,
+                                dot_color.gamma_multiply(0.20),
+                            );
+                        }
                         ui.painter()
-                            .circle_filled(dot_rect.center(), 3.5, dot_color);
-                        ui.label(RichText::new(tr(&tab.status)).size(12.5).color(dot_color));
-                        ui.separator();
+                            .circle_filled(dot_rect.center(), 3.0, dot_color);
+                        let status_text = tr(&tab.status);
                         ui.label(
-                            RichText::new(if tab.local {
-                                tr(tab.local_shell.label()).into()
-                            } else {
-                                tab.profile.endpoint()
-                            })
-                            .size(12.5),
+                            RichText::new(status_text)
+                                .size(11.5)
+                                .color(if tab.connected {
+                                    ui.visuals().text_color()
+                                } else {
+                                    dot_color
+                                }),
                         );
+                        let extra_identity = if tab.local {
+                            let shell_name = tr(tab.local_shell.label());
+                            if status_text.contains(shell_name) {
+                                None
+                            } else {
+                                Some(shell_name.to_owned())
+                            }
+                        } else if tab.profile.host.trim().is_empty() {
+                            None
+                        } else {
+                            let ep = tab.profile.endpoint();
+                            if status_text.contains(&ep) {
+                                None
+                            } else {
+                                Some(ep)
+                            }
+                        };
+                        if let Some(identity) = extra_identity {
+                            ui.weak("·");
+                            ui.label(
+                                RichText::new(identity)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        }
                     } else {
-                        ui.label(RichText::new(tr("就绪 · 配置保存在本机")).size(12.5).weak());
+                        ui.label(RichText::new(tr("就绪 · 配置保存在本机")).size(11.5).weak());
                     }
                     if self.session_file_busy() {
                         ui.spinner();
-                        ui.label(RichText::new(tr("正在处理会话文件…")).size(12.5));
+                        ui.label(RichText::new(tr("正在处理会话文件…")).size(11.5));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         let term_panes = self.dock.terminal_leaf_count();
                         let collapsed = self.dock.collapsed.len();
                         let summary = if crate::i18n::is_en() {
@@ -6593,14 +7558,20 @@ impl App {
                         } else {
                             format!("{term_panes} 终端屏")
                         };
-                        ui.label(RichText::new(summary).size(12.5).weak());
+                        status_chip(ui, &summary, false);
                         if let Some(tab) = self.tabs.get(self.active) {
-                            ui.separator();
-                            ui.label(
-                                RichText::new(format!("UTF-8  {} × {}", tab.size.0, tab.size.1))
-                                    .size(12.5)
-                                    .weak(),
-                            );
+                            status_chip(ui, &format!("{} × {}", tab.size.0, tab.size.1), true);
+                            status_chip(ui, "UTF-8", true);
+                            let proto = if tab.local {
+                                "ConPTY"
+                            } else {
+                                match tab.profile.protocol {
+                                    Protocol::Ssh => "SSH-2",
+                                    Protocol::Telnet => "Telnet",
+                                    Protocol::Serial => "Serial",
+                                }
+                            };
+                            status_chip(ui, proto, true);
                         }
                     });
                 });
@@ -6867,23 +7838,31 @@ impl eframe::App for App {
         self.editor(&ctx);
         self.trust_new_hosts();
         if let Some(id) = self.delete {
-            egui::Modal::new(egui::Id::unique("delete")).show(&ctx, |ui| {
-                settings_view::dialog_style(ui, self.config.ui_font_size);
-                ui.set_width(360.0);
-                ui.heading(tr("删除保存的会话？"));
-                ui.weak(tr("正在运行的连接将保留，主机指纹不会删除。"));
-                ui.separator();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr("删除")).clicked()
-                        && self.submit(Action::DeleteProfile(id), Pending::Delete)
-                    {
-                        self.delete = None;
-                    }
-                    if ui.button(tr("取消")).clicked() {
-                        self.delete = None;
-                    }
+            let config_snapshot = self.config.clone();
+            egui::Modal::new(egui::Id::unique("delete"))
+                .frame(settings_view::modern_window_frame(&ctx, &config_snapshot))
+                .show(&ctx, |ui| {
+                    settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                    ui.set_width(360.0);
+                    ui.heading(tr("删除保存的会话？"));
+                    ui.weak(tr("正在运行的连接将保留，主机指纹不会删除。"));
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let danger = egui::Button::new(
+                            RichText::new(tr("删除"))
+                                .strong()
+                                .color(ui.visuals().error_fg_color),
+                        );
+                        if ui.add(danger).clicked()
+                            && self.submit(Action::DeleteProfile(id), Pending::Delete)
+                        {
+                            self.delete = None;
+                        }
+                        if ui.button(tr("取消")).clicked() {
+                            self.delete = None;
+                        }
+                    });
                 });
-            });
         }
         self.draw_settings(&ctx);
         self.draw_key_managers(&ctx);
@@ -6895,14 +7874,22 @@ impl eframe::App for App {
         self.draw_updates(&ctx);
         self.host_editor(&ctx);
         if !self.message.is_empty() {
+            let dark = !self.config.light_theme;
             egui::Window::new(tr("提示"))
+                .frame(settings_view::modern_window_frame(&ctx, &self.config))
                 .collapsible(false)
+                .default_width(340.0)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(&ctx, |ui| {
+                    settings_view::dialog_style(ui, self.config.ui_font_size);
                     ui.label(tr(&self.message));
-                    if ui.button(tr("确定")).clicked() {
-                        self.message.clear();
-                    }
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = settings_view::primary_button(&self.config, dark, tr("确定"));
+                        if ui.add(primary).clicked() {
+                            self.message.clear();
+                        }
+                    });
                 });
         }
         if let Some(tab) = self
@@ -6987,6 +7974,31 @@ mod tests {
         frame(&ctx, &mut tab, vec![], true);
         frame(&ctx, &mut tab, vec![egui::Event::Text("a".into())], true);
         assert_eq!(written(&tab), b"a");
+    }
+
+    #[test]
+    fn login_command_fits_narrow_dark_panel() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut profile = Profile {
+            login_command_enabled: true,
+            login_command: "unset TMOUT".into(),
+            ..Default::default()
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(280.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            login_command_fields(ui, &mut profile);
+            assert!(ui.min_rect().width() <= 280.0);
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.job.text == "unset TMOUT")));
     }
 
     #[test]
@@ -9098,7 +10110,160 @@ mod tab_tests {
             "switching back to tab 0 must scroll back to the left (got offset {back_offset})"
         );
     }
+
+    #[test]
+    fn quick_capsule_splits_sticky_ip_and_keeps_plain_titles() {
+        assert_eq!(
+            split_name_and_tail_ip(
+                "online-NEW-K8S-PRO-20210224 172.18.234.153",
+                "172.18.234.153"
+            ),
+            (
+                "online-NEW-K8S-PRO-20210224".to_owned(),
+                Some(".234.153".to_owned())
+            )
+        );
+        assert_eq!(
+            split_name_and_tail_ip("灰度172.18.165.40", "172.18.165.40"),
+            ("灰度".to_owned(), Some(".165.40".to_owned()))
+        );
+        assert_eq!(
+            split_name_and_tail_ip("20 ----172.18.122.221", "172.18.122.221"),
+            ("20".to_owned(), Some(".122.221".to_owned()))
+        );
+        assert_eq!(
+            split_name_and_tail_ip("192.168.1.175", "192.168.1.175"),
+            ("192.168.1.175".to_owned(), None)
+        );
+        assert_eq!(
+            split_name_and_tail_ip("shortcut-test", "127.0.0.1"),
+            ("shortcut-test".to_owned(), Some(".0.1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn header_omits_center_search_and_component_view_modes_switch_cleanly() {
+        use eframe::App as _;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        let render = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let has_text = |output: &egui::FullOutput, needle: &str| {
+            output
+                .shapes
+                .iter()
+                .any(|s| crate::composer_icons::find_text(&s.shape, needle).is_some())
+        };
+        let wait = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !app.pending.is_empty() {
+                app.poll_store(&ctx);
+                assert!(Instant::now() < deadline, "{}", app.message);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        // 默认视图：顶栏不再绘制居中“搜索主机或 IP…”，菜单栏、快捷栏和会话管理器均存在
+        let out_default = render(&mut app);
+        assert!(!has_text(&out_default, "搜索主机或 IP…"));
+        assert!(has_text(&out_default, "查看(V)"));
+        assert!(has_text(&out_default, "快捷管理"));
+        assert_eq!(
+            app.current_component_view_mode(),
+            Some(ComponentViewMode::Default)
+        );
+
+        // 专注模式：只保留终端（隐藏所有顶栏与工具面板）
+        app.apply_component_view_mode(ComponentViewMode::Focus);
+        wait(&mut app);
+        let out_focus = render(&mut app);
+        assert!(!has_text(&out_focus, "查看(V)"));
+        assert!(!has_text(&out_focus, "快捷管理"));
+        assert!(!app.dock.is_visible(crate::dock_layout::DockItem::Sessions));
+        assert_eq!(
+            app.current_component_view_mode(),
+            Some(ComponentViewMode::Focus)
+        );
+
+        // 快捷模式：保留快捷栏和终端
+        app.apply_component_view_mode(ComponentViewMode::Quick);
+        wait(&mut app);
+        let out_quick = render(&mut app);
+        assert!(!has_text(&out_quick, "查看(V)"));
+        assert!(has_text(&out_quick, "快捷管理"));
+        assert!(!app.dock.is_visible(crate::dock_layout::DockItem::Sessions));
+        assert_eq!(
+            app.current_component_view_mode(),
+            Some(ComponentViewMode::Quick)
+        );
+
+        // 默认模式：恢复顶栏与会话管理器
+        app.apply_component_view_mode(ComponentViewMode::Default);
+        wait(&mut app);
+        let out_restored = render(&mut app);
+        assert!(has_text(&out_restored, "查看(V)"));
+        assert!(has_text(&out_restored, "快捷管理"));
+        assert!(app.dock.is_visible(crate::dock_layout::DockItem::Sessions));
+        assert_eq!(
+            app.current_component_view_mode(),
+            Some(ComponentViewMode::Default)
+        );
+    }
 }
+fn login_command_fields(ui: &mut egui::Ui, profile: &mut Profile) {
+    ui.add_enabled_ui(!profile.tunnel_only, |ui| {
+        if ui
+            .checkbox(
+                &mut profile.login_command_enabled,
+                tr("连接成功后自动执行命令"),
+            )
+            .changed()
+            && profile.login_command_enabled
+            && profile.login_command.is_empty()
+        {
+            profile.login_command = "unset TMOUT".into();
+        }
+        ui.add_enabled(
+            profile.login_command_enabled,
+            egui::TextEdit::singleline(&mut profile.login_command)
+                .desired_width(f32::INFINITY)
+                .hint_text("unset TMOUT"),
+        );
+        ui.weak(tr(
+            "每次打开 SSH Shell 时发送一次。命令以明文保存，请勿填写密码或令牌。",
+        ));
+    });
+}
+
 fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
     ui.label(tr("端口号"));
     ui.horizontal(|ui| {

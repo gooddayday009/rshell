@@ -14,3 +14,7 @@ Session tree additions (2026-11-06): `folder-open.svg`, `chevron-right.svg`, `ch
 Terminal tab controls use Lucide `plus.svg`, `x.svg`, and the existing `chevron-right.svg` from https://github.com/lucide-icons/lucide/tree/main/icons. Plus and X retain the original paths with a white stroke for theme tinting. The existing Lucide ISC / Feather MIT license notices apply.
 
 Command history panel additions (2026-12-08): `history.svg` and `search.svg` retrieved from https://github.com/lucide-icons/lucide/tree/main/icons. Original 24×24 geometry and 2px strokes retained; only `currentColor` replaced with `#ffffff` for runtime theme tinting. The existing Lucide ISC / Feather MIT license notices apply.
+
+Toolbar, quick-bar, split-pane, and semantic session tree additions (2026-12-11): `rotate-cw.svg`, `unplug.svg`, `folder-plus.svg`, `sliders-horizontal.svg`, `square-terminal.svg`, `server.svg`, `network.svg`, `columns-2.svg`, `rows-2.svg`, `copy.svg`, `arrow-up-down.svg`, and `pin.svg` use locally authored 24×24 wireframe outlines with 2px `#ffffff` rounded strokes matching the Lucide geometry convention for native egui theme tinting. The existing Lucide ISC / Feather MIT notices in `LICENSE` remain included with packaged distributions.
+
+Settings & appearance additions (2026-12-12): `palette.svg`, `keyboard.svg`, `check.svg`, and `rotate-ccw.svg` follow the Lucide 24×24 viewBox and 2px `#ffffff` wireframe stroke convention for runtime theme tinting in native Rust/egui controls. The existing Lucide ISC / Feather MIT notices in `LICENSE` apply.
