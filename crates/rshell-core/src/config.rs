@@ -317,6 +317,27 @@ pub struct Folder {
     pub parent_id: Option<Uuid>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellIdleTimeout {
+    EightHours,
+    #[default]
+    TwentyFourHours,
+    ThreeDays,
+    SevenDays,
+}
+
+impl ShellIdleTimeout {
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::EightHours => "export TMOUT=28800",
+            Self::TwentyFourHours => "export TMOUT=86400",
+            Self::ThreeDays => "export TMOUT=259200",
+            Self::SevenDays => "export TMOUT=604800",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Local CLI opt-in; not an authorization boundary against the same OS user.
@@ -332,6 +353,8 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     #[serde(default)]
     pub default_keep_alive: KeepAlive,
+    #[serde(default)]
+    pub default_shell_idle_timeout: ShellIdleTimeout,
     #[serde(default)]
     pub folders: Vec<Folder>,
     /// Manual sibling order; absent entries keep the legacy folder/name ordering.
@@ -1055,6 +1078,7 @@ impl Default for Config {
             cli_enabled: false,
             schema_version: 5,
             default_keep_alive: KeepAlive::default(),
+            default_shell_idle_timeout: ShellIdleTimeout::default(),
             jumpserver: None,
             ai: Default::default(),
             command_history: Default::default(),

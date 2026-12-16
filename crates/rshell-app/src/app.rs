@@ -27,6 +27,7 @@ use rshell_core::session_tree::Item as SessionDrag;
 use rshell_core::{
     config::{
         AuthMethod, Config, Folder, KnownHost, Profile, Protocol, SerialFlowControl, SerialParity,
+        ShellIdleTimeout,
     },
     ssh,
     store::{Action, Outcome, Store},
@@ -4119,36 +4120,24 @@ impl App {
                                     &config_snapshot,
                                     Icon::Server,
                                     "SSH",
-                                    false,
+                                    is_ssh && !editor.tunnel_settings,
                                     nav_width,
                                 ) {
                                     editor.profile.protocol = Protocol::Ssh;
                                     editor.tunnel_settings = false;
-                                    if editor.profile.port == 23 {
+                                    if !is_ssh && editor.profile.port == 23 {
                                         editor.profile.port = 22;
                                     }
                                 }
-                                if is_ssh {
-                                    if settings_view::draw_nav_item(
-                                        ui,
-                                        &config_snapshot,
-                                        Icon::Settings,
-                                        tr("登录设置"),
-                                        !editor.tunnel_settings,
-                                        nav_width,
-                                    ) {
-                                        editor.tunnel_settings = false;
-                                    }
-                                    if settings_view::draw_nav_item(
-                                        ui,
-                                        &config_snapshot,
-                                        Icon::Transfer,
-                                        tr("SSH 隧道"),
-                                        editor.tunnel_settings,
-                                        nav_width,
-                                    ) {
-                                        editor.tunnel_settings = true;
-                                    }
+                                if is_ssh && settings_view::draw_nav_item(
+                                    ui,
+                                    &config_snapshot,
+                                    Icon::Transfer,
+                                    tr("SSH 隧道"),
+                                    editor.tunnel_settings,
+                                    nav_width,
+                                ) {
+                                    editor.tunnel_settings = true;
                                 }
                                 ui.add_space(4.0);
                                 if settings_view::draw_nav_item(
@@ -4419,7 +4408,7 @@ impl App {
                                         });
                                     if editor.profile.protocol == Protocol::Ssh {
                                         settings_view::settings_card_divider(ui, &config_snapshot);
-                                        login_command_fields(ui, &mut editor.profile);
+                                        login_command_fields(ui, &mut editor.profile, config_snapshot.default_shell_idle_timeout);
                                         ui.add_space(6.0);
                                         ui.checkbox(
                                             &mut editor.profile.remember_secret,
@@ -8037,6 +8026,68 @@ mod tests {
     }
 
     #[test]
+    fn login_command_presets_only_change_the_current_profile() {
+        let ctx = egui::Context::default();
+        let mut profile = Profile::default();
+        let draw = |profile: &mut Profile, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(590.0, 240.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| login_command_fields(ui, profile, ShellIdleTimeout::EightHours),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |profile: &mut Profile, label: &str| {
+            let out = draw(profile, vec![]);
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|s| crate::composer_icons::find_text(&s.shape, label))
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .visual_bounding_rect()
+                .center();
+            for pressed in [true, false] {
+                draw(
+                    profile,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let toggle = "连接成功后自动执行命令";
+        click(&mut profile, toggle);
+        assert_eq!(profile.login_command, "export TMOUT=28800");
+        for (label, hours) in [("8 小时", 8), ("24 小时", 24), ("3 天", 72), ("7 天", 168)] {
+            click(&mut profile, label);
+            assert_eq!(
+                profile.login_command,
+                format!("export TMOUT={}", hours * 3600)
+            );
+        }
+        profile.login_command = "unset TMOUT".into();
+        click(&mut profile, toggle);
+        click(&mut profile, toggle);
+        assert_eq!(profile.login_command, "unset TMOUT");
+        let mut other = Profile::default();
+        click(&mut other, toggle);
+        assert_eq!(other.login_command, "export TMOUT=28800");
+    }
+
+    #[test]
     fn login_command_fits_narrow_dark_panel() {
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
@@ -8053,7 +8104,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            login_command_fields(ui, &mut profile);
+            login_command_fields(ui, &mut profile, ShellIdleTimeout::default());
             assert!(ui.min_rect().width() <= 280.0);
         });
         output.textures_delta.clear();
@@ -10439,29 +10490,60 @@ mod tab_tests {
         app.open_profile(unsaved);
         let _ = render(&mut app);
         let out_unsaved = render(&mut app);
+        assert!(has_text(&out_unsaved, "SSH"));
+        assert!(!has_text(&out_unsaved, "登录设置"));
+        assert!(has_text(&out_unsaved, "连接成功后自动执行命令"));
         assert!(has_text(&out_unsaved, "保存并连接"));
         assert!(has_text(&out_unsaved, "仅连接"));
         assert!(!has_text(&out_unsaved, "连接（自动保存）"));
     }
 }
-fn login_command_fields(ui: &mut egui::Ui, profile: &mut Profile) {
+
+const IDLE_PRESETS: [(&str, ShellIdleTimeout); 4] = [
+    ("8 小时", ShellIdleTimeout::EightHours),
+    ("24 小时", ShellIdleTimeout::TwentyFourHours),
+    ("3 天", ShellIdleTimeout::ThreeDays),
+    ("7 天", ShellIdleTimeout::SevenDays),
+];
+
+fn login_command_fields(ui: &mut egui::Ui, profile: &mut Profile, default: ShellIdleTimeout) {
     ui.add_enabled_ui(!profile.tunnel_only, |ui| {
-        if ui
-            .checkbox(
-                &mut profile.login_command_enabled,
-                tr("连接成功后自动执行命令"),
-            )
-            .changed()
-            && profile.login_command_enabled
-            && profile.login_command.is_empty()
-        {
-            profile.login_command = "unset TMOUT".into();
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut profile.login_command_enabled,
+                    tr("连接成功后自动执行命令"),
+                )
+                .changed()
+                && profile.login_command_enabled
+                && profile.login_command.is_empty()
+            {
+                profile.login_command = default.command().into();
+            }
+            // Derive the selection from the saved command so manual edits always win.
+            for (label, preset) in IDLE_PRESETS {
+                let command = preset.command();
+                let selected = profile.login_command == command
+                    || (!profile.login_command_enabled
+                        && profile.login_command.is_empty()
+                        && preset == default);
+                if ui
+                    .add_enabled(
+                        profile.login_command_enabled,
+                        egui::Button::selectable(selected, tr(label)),
+                    )
+                    .on_hover_text(format!("{} · {command}", tr("Shell 空闲超时")))
+                    .clicked()
+                {
+                    profile.login_command = command.into();
+                }
+            }
+        });
         ui.add_enabled(
             profile.login_command_enabled,
             egui::TextEdit::singleline(&mut profile.login_command)
                 .desired_width(f32::INFINITY)
-                .hint_text("unset TMOUT"),
+                .hint_text(default.command()),
         );
         ui.weak(tr(
             "每次打开 SSH Shell 时发送一次。命令以明文保存，请勿填写密码或令牌。",

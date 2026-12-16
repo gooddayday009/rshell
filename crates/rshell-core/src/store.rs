@@ -79,6 +79,7 @@ pub enum Action {
     },
     SaveProfileMetadata(Profile),
     DefaultKeepAlive(crate::config::KeepAlive),
+    DefaultShellIdleTimeout(crate::config::ShellIdleTimeout),
     KeepAlive {
         id: Uuid,
         settings: Option<crate::config::KeepAlive>,
@@ -500,6 +501,9 @@ impl<C: Credentials> State<C> {
                 candidate
                     .session_order
                     .retain(|v| *v != crate::session_tree::Item::Folder(id));
+            }
+            Action::DefaultShellIdleTimeout(timeout) => {
+                candidate.default_shell_idle_timeout = timeout;
             }
             Action::DefaultKeepAlive(settings) => {
                 settings.validate()?;
@@ -1137,6 +1141,42 @@ mod tests {
         assert!(state.apply(Action::ImportXts(archive_path)).is_err());
         assert_eq!(serde_json::to_value(&state.config).unwrap(), before);
         assert_eq!(state.credentials.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn login_command_default_persists_without_rewriting_sessions() {
+        use crate::config::ShellIdleTimeout;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&root).unwrap();
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let mut legacy = serde_json::to_value(Config::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("default_shell_idle_timeout");
+        let mut state = State {
+            path: temp.path().join("config.json"),
+            config: serde_json::from_value(legacy).unwrap(),
+            credentials: FakeCredentials::default(),
+        };
+        assert_eq!(
+            state.config.default_shell_idle_timeout.command(),
+            "export TMOUT=86400"
+        );
+        let mut saved = valid_profile();
+        saved.login_command = "unset TMOUT".into();
+        saved.login_command_enabled = true;
+        state.config.profiles.push(saved);
+        state
+            .apply(Action::DefaultShellIdleTimeout(ShellIdleTimeout::ThreeDays))
+            .unwrap();
+        let loaded = Config::load(&state.path).unwrap();
+        assert_eq!(
+            loaded.default_shell_idle_timeout,
+            ShellIdleTimeout::ThreeDays
+        );
+        assert_eq!(loaded.profiles[0].login_command, "unset TMOUT");
+        assert!(loaded.profiles[0].login_command_enabled);
     }
 
     #[test]

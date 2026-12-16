@@ -523,8 +523,17 @@ const ENGLISH: &[(&str, &str)] = &[
         "Reading encrypted credentials in background…",
     ),
     ("连接方式", "Protocol"),
-    ("登录设置", "Login"),
     ("连接成功后自动执行命令", "Run a command after connecting"),
+    ("Shell 空闲超时", "Shell idle timeout"),
+    ("SSH Shell 默认空闲超时", "Default SSH shell idle timeout"),
+    (
+        "仅在开启登录命令且内容为空时填入，不修改已保存的命令。",
+        "Fills an empty login command when enabled. Saved commands are unchanged.",
+    ),
+    ("8 小时", "8 hours"),
+    ("24 小时", "24 hours"),
+    ("3 天", "3 days"),
+    ("7 天", "7 days"),
     (
         "每次打开 SSH Shell 时发送一次。命令以明文保存，请勿填写密码或令牌。",
         "Sent once per SSH shell. Stored in plain text. Do not enter passwords or tokens.",
