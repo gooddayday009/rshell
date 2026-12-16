@@ -599,7 +599,7 @@ impl<C: Credentials> State<C> {
             }
             Action::SidebarZoom(zoom) => {
                 if !zoom.is_finite() || !(0.75..=1.75).contains(&zoom) {
-                    bail!("会话管理器缩放比例必须在 75%–175% 之间");
+                    bail!("「会话」面板缩放比例必须在 75%–175% 之间");
                 }
                 candidate.sidebar_zoom = zoom;
             }

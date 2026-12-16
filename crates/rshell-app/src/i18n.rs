@@ -238,7 +238,7 @@ const ENGLISH: &[(&str, &str)] = &[
     ("复制选区", "Copy selection"),
     ("查找…", "Find…"),
     ("查看(V)", "View"),
-    ("显示 / 隐藏会话管理器", "Show / hide session manager"),
+    ("显示 / 隐藏会话", "Show / hide sessions"),
     ("显示 / 隐藏 AI 对话", "Show / hide AI chat"),
     ("显示 / 隐藏 SFTP 文件", "Show / hide SFTP files"),
     ("回到底部", "Scroll to bottom"),
@@ -295,7 +295,6 @@ const ENGLISH: &[(&str, &str)] = &[
         "Right-click to hide or restore interface bars",
     ),
     // dock_layout
-    ("会话管理器", "Session manager"),
     ("SFTP 文件", "SFTP files"),
     ("AI 对话", "AI chat"),
     ("三组件", "Three panels"),

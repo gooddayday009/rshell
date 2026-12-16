@@ -317,22 +317,31 @@ fn install_fonts(ctx: &egui::Context, ui_font: rshell_core::config::UiFont) {
         }
     });
     for path in cjk_paths {
-        if let Ok(bytes) = fs::read(path) {
-            fonts.font_data.insert(
-                "cjk".into(),
-                egui::FontData::from_owned(bytes)
-                    .tweak(crisp.clone())
-                    .into(),
-            );
-            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts.families.entry(family).or_default().push("cjk".into());
+        if let Ok(bytes) = fs::read(&path) {
+            // YaHei UI is the second face. Keep the original face for terminal cells.
+            let mut data = egui::FontData::from_owned(bytes).tweak(crisp.clone());
+            fonts.font_data.insert("cjk".into(), data.clone().into());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push("cjk".into());
+            let bytes = data.font.as_ref().as_ref();
+            if path.ends_with("msyh.ttc")
+                && bytes.starts_with(b"ttcf")
+                && bytes.get(8..12).is_some_and(|n| n >= &[0, 0, 0, 2][..])
+            {
+                data.index = 1;
             }
+            fonts.font_data.insert("cjk_ui".into(), data.into());
+            let family = fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default();
             if ui_font == rshell_core::config::UiFont::System {
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, "cjk".into());
+                family.insert(0, "cjk_ui".into());
+            } else {
+                family.push("cjk_ui".into());
             }
             for (font, _, name) in terminal_appearance::FONTS {
                 fonts

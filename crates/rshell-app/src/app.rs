@@ -257,7 +257,7 @@ fn draw_quick_session_capsule(
     let text_color = ui.visuals().text_color();
     let mut name_job = egui::text::LayoutJob::simple_singleline(
         title,
-        egui::FontId::proportional(12.0),
+        egui::TextStyle::Button.resolve(ui.style()),
         text_color,
     );
     name_job.wrap.max_width = 128.0;
@@ -268,7 +268,7 @@ fn draw_quick_session_capsule(
         ui.fonts_mut(|f| {
             f.layout_no_wrap(
                 tail,
-                egui::FontId::monospace(10.5),
+                egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size),
                 ui.visuals().weak_text_color().gamma_multiply(0.82),
             )
         })
@@ -421,7 +421,7 @@ fn session_row(
     let host_galley = show_host_sub.then(|| {
         let mut h_job = egui::text::LayoutJob::simple_singleline(
             profile.host.clone(),
-            egui::FontId::monospace(10.5 * zoom),
+            egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size),
             ui.visuals().weak_text_color().gamma_multiply(0.68),
         );
         h_job.wrap.max_width = (rect.width() * 0.36).clamp(42.0 * zoom, 92.0 * zoom);
@@ -447,7 +447,7 @@ fn session_row(
     };
     let mut job = egui::text::LayoutJob::simple_singleline(
         profile.name.clone(),
-        egui::FontId::proportional(config.ui_font_size * zoom),
+        egui::TextStyle::Body.resolve(ui.style()),
         ink,
     );
     job.wrap.max_width =
@@ -1500,6 +1500,11 @@ fn clear_selection_on_primary_click(ctx: &egui::Context, tab: Option<&mut Tab>) 
     {
         tab.terminal.lock().unwrap().clear_selection();
     }
+}
+
+// Fixed-height navigation rows use one compact step below the body text.
+fn navigation_size(config: &Config) -> f32 {
+    (config.ui_font_size - 1.0).clamp(10.0, 16.0)
 }
 
 fn apply_ui_appearance(ctx: &egui::Context, config: &Config) {
@@ -4745,6 +4750,12 @@ impl App {
         }
         let zoom = self.sessions_zoom;
         let mut style = (**ui.style()).clone();
+        let size = navigation_size(&self.config);
+        for key in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            style
+                .text_styles
+                .insert(key, egui::FontId::proportional(size));
+        }
         for font in style.text_styles.values_mut() {
             font.size *= zoom;
         }
@@ -4843,11 +4854,23 @@ impl App {
                     let has_filter = !self.filter.is_empty();
                     let kbd_hint =
                         settings_view::shortcut_label(&self.config.shortcuts.search_sessions);
-                    let show_kbd_badge = !has_filter && ui.available_width() > 135.0 * zoom;
+                    let hint_font = egui::TextStyle::Small.resolve(ui.style());
+                    let hint_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            kbd_hint.clone(),
+                            hint_font.clone(),
+                            ui.visuals().weak_text_color(),
+                        )
+                        .size()
+                        .x
+                        + 10.0 * zoom;
+                    let show_kbd_badge =
+                        !has_filter && ui.available_width() > hint_width + 9.0 * size * zoom;
                     let trail_reserve = if has_filter {
                         20.0 * zoom
                     } else if show_kbd_badge {
-                        56.0 * zoom
+                        hint_width
                     } else {
                         0.0
                     };
@@ -4890,9 +4913,8 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 RichText::new(kbd_hint)
-                                    .monospace()
-                                    .size(9.5 * zoom)
-                                    .color(ui.visuals().weak_text_color().gamma_multiply(0.65)),
+                                    .font(hint_font)
+                                    .color(ui.visuals().weak_text_color()),
                             );
                         });
                     }
@@ -4914,10 +4936,7 @@ impl App {
                 let total_count = self.config.profiles.len();
                 let root_label = format!("{} ({total_count})", tr("所有会话"));
                 let root = egui::CollapsingHeader::new(
-                    RichText::new(root_label)
-                        .size(11.5 * zoom)
-                        .strong()
-                        .color(ui.visuals().weak_text_color()),
+                    RichText::new(root_label).color(ui.visuals().text_color()),
                 )
                 .id_salt(("all_sessions", !self.filter.is_empty()))
                 .default_open(true)
@@ -5260,6 +5279,7 @@ impl App {
 
             // Header bar UI
             const TAB_LABEL_MAX_WIDTH: f32 = 180.0;
+            let nav_size = navigation_size(&self.config);
             let has_terminal_item = items.iter().any(|i| i.is_terminal());
             let can_close_empty = self.dock.can_close_empty_terminal(*leaf_id);
             let has_win_controls = top_right_leaf == Some(*leaf_id);
@@ -5344,7 +5364,7 @@ impl App {
                                         } else {
                                             ui.visuals().text_color()
                                         };
-                                        let font_id = egui::FontId::proportional(14.0);
+                                        let font_id = egui::FontId::proportional(nav_size);
                                         let natural_w = ui.fonts_mut(|f| {
                                             f.layout_no_wrap(label.clone(), font_id, text_color)
                                                 .size()
@@ -5369,7 +5389,7 @@ impl App {
                                                                 icon.clone(),
                                                                 Some(
                                                                     RichText::new(label)
-                                                                        .size(14.0)
+                                                                        .size(nav_size)
                                                                         .color(text_color)
                                                                         .into(),
                                                                 ),
@@ -5803,7 +5823,7 @@ impl App {
                                                 icon.clone(),
                                                 Some(
                                                     RichText::new(label)
-                                                        .size(14.0)
+                                                        .size(nav_size)
                                                         .color(color)
                                                         .into(),
                                                 ),
@@ -6346,7 +6366,7 @@ impl App {
                                                         egui::Button::new(
                                                             RichText::new(item.title())
                                                                 .strong()
-                                                                .size(12.5),
+                                                                .size(navigation_size(&self.config)),
                                                         )
                                                         .frame(false)
                                                         .sense(egui::Sense::click_and_drag()),
@@ -6864,9 +6884,10 @@ impl App {
                 let mut recent_profile = None;
                 let mut export_profile = None;
                 for text_style in [egui::TextStyle::Button, egui::TextStyle::Body] {
-                    ui.style_mut()
-                        .text_styles
-                        .insert(text_style, egui::FontId::proportional(12.5));
+                    ui.style_mut().text_styles.insert(
+                        text_style,
+                        egui::FontId::proportional(navigation_size(&self.config)),
+                    );
                 }
 
                 // Row 1: Unified top bar (Brand + Menus | Quick Search Slot | Segmented Dock Bar + Window controls)
@@ -6944,7 +6965,7 @@ impl App {
                                     (
                                         tr("查看(V)"),
                                         vec![
-                                            (tr("显示 / 隐藏会话管理器"), 7),
+                                            (tr("显示 / 隐藏会话"), 7),
                                             (tr("显示 / 隐藏 AI 对话"), 11),
                                             (tr("显示 / 隐藏 SFTP 文件"), 17),
                                             (tr("本地命令历史（独立窗口）"), 18),
@@ -7196,7 +7217,7 @@ impl App {
                                             };
                                             let btn = egui::Button::image_and_text(
                                                 image_sized(icon, 12.0, fg),
-                                                RichText::new(label).size(12.0).color(fg),
+                                                RichText::new(label).color(fg),
                                             )
                                             .min_size(egui::vec2(0.0, 22.0))
                                             .fill(if active {
@@ -7308,9 +7329,7 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 5.0;
                             let mgr_btn = egui::Button::image_and_text(
                                 image_sized(Icon::QuickList, 12.0, ui.visuals().weak_text_color()),
-                                RichText::new(tr("快捷管理"))
-                                    .size(12.0)
-                                    .color(ui.visuals().text_color()),
+                                RichText::new(tr("快捷管理")).color(ui.visuals().text_color()),
                             )
                             .min_size(egui::vec2(0.0, 22.0))
                             .fill(Color32::TRANSPARENT)
@@ -8709,6 +8728,77 @@ mod tests {
             assert_eq!(terminal.lock().unwrap().snapshot().history_size, 12);
         }
         assert_eq!(Config::load(&app.path).unwrap().scrollback_lines, 12);
+    }
+
+    #[test]
+    fn navigation_text_fits_narrow_dark_sidebar() {
+        use eframe::App as _;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        std::fs::create_dir_all(&root).unwrap();
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let ctx = egui::Context::default();
+        let config = Config {
+            light_theme: false,
+            ui_font: rshell_core::config::UiFont::System,
+            ..Default::default()
+        };
+        crate::install_fonts(&ctx, config.ui_font);
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            config,
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        let render = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 540.0),
+            )),
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = || {
+            let mut out = ctx.run_ui(render(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear();
+            out
+        };
+        draw();
+        let out = draw();
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        for label in ["会话", "快捷管理", "文件(F)", "所有会话 ("] {
+            let (shape, text) = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.job.text == label
+                            || (label == "所有会话 (" && t.galley.job.text.starts_with(label)) =>
+                    {
+                        Some((shape, t))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            assert_eq!(
+                text.galley.job.sections[0].format.font_id.size, 12.0,
+                "{label}"
+            );
+            assert!(!text.galley.elided, "{label}");
+            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+            assert!(
+                shape.clip_rect.expand(1.0).contains_rect(rect),
+                "{label}: {rect:?} {:?}",
+                shape.clip_rect
+            );
+        }
     }
 
     #[test]
@@ -10233,7 +10323,7 @@ mod tab_tests {
             }
         };
 
-        // 默认视图：顶栏不再绘制居中“搜索主机或 IP…”，菜单栏、快捷栏和会话管理器均存在
+        // 默认视图：顶栏不再绘制居中“搜索主机或 IP…”，菜单栏、快捷栏和会话均存在
         let out_default = render(&mut app);
         assert!(!has_text(&out_default, "搜索主机或 IP…"));
         assert!(has_text(&out_default, "查看(V)"));
@@ -10267,7 +10357,7 @@ mod tab_tests {
             Some(ComponentViewMode::Quick)
         );
 
-        // 默认模式：恢复顶栏与会话管理器
+        // 默认模式：恢复顶栏与会话
         app.apply_component_view_mode(ComponentViewMode::Default);
         wait(&mut app);
         let out_restored = render(&mut app);

@@ -1239,7 +1239,7 @@ impl Config {
                 }
                 if !config.sidebar_zoom.is_finite() || !(0.75..=1.75).contains(&config.sidebar_zoom)
                 {
-                    bail!("配置中的会话管理器缩放比例无效");
+                    bail!("配置中的「会话」面板缩放比例无效");
                 }
                 Ok(config)
             }

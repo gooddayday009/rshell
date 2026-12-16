@@ -40,7 +40,7 @@ impl DockItem {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Sessions => tr("会话管理器"),
+            Self::Sessions => tr("会话"),
             Self::Sftp => tr("SFTP 文件"),
             Self::AiChat => tr("AI 对话"),
             Self::CommandHistory => tr("本地命令历史"),
