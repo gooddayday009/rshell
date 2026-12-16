@@ -252,7 +252,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.separator();
                 ui.add_space(2.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let selected = self.shortcut_selection;
                     for (label, target, before) in
@@ -268,6 +268,17 @@ impl App {
                                 Pending::Update,
                             );
                         }
+                    }
+                    if ui
+                        .add_enabled(selected.is_some(), egui::Button::new(tr("编辑会话")))
+                        .clicked()
+                        && let Some(profile) = config_snapshot
+                            .profiles
+                            .iter()
+                            .find(|profile| Some(profile.id) == selected)
+                    {
+                        self.open_profile_editor(profile.clone(), false, None);
+                        return self.editor.is_some();
                     }
                     if ui
                         .add_enabled(selected.is_some(), egui::Button::new(tr("查看信息")))

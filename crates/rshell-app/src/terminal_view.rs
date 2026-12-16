@@ -99,7 +99,8 @@ pub fn show(
             ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
         }
     }
-    let pixels_per_point = ui.ctx().pixels_per_point().max(1.0);
+    // UI zoom can put a logical point below one physical pixel. Match the GPU viewport.
+    let pixels_per_point = ui.ctx().pixels_per_point();
     let font_size = snap_to_pixel(
         tab.font_size_override.unwrap_or(font_size),
         pixels_per_point,
@@ -882,18 +883,15 @@ fn paint_terminal_fallback(
     }
 }
 
-fn snap_to_pixel(value: f32, pixels_per_point: f32) -> f32 {
-    let ppp = pixels_per_point.max(1.0);
+fn snap_to_pixel(value: f32, ppp: f32) -> f32 {
     (value * ppp).round() / ppp
 }
 
-fn snap_cell_width(width: f32, pixels_per_point: f32) -> f32 {
-    let ppp = pixels_per_point.max(1.0);
+fn snap_cell_width(width: f32, ppp: f32) -> f32 {
     (width * ppp).round().max(1.0) / ppp
 }
 
-fn snap_cell_height(height: f32, pixels_per_point: f32) -> f32 {
-    let ppp = pixels_per_point.max(1.0);
+fn snap_cell_height(height: f32, ppp: f32) -> f32 {
     (height * ppp).ceil().max(1.0) / ppp
 }
 
@@ -901,7 +899,7 @@ fn snap_cell_height(height: f32, pixels_per_point: f32) -> f32 {
 // Only ASCII runs reach this helper; wide and combining characters retain individual layout.
 fn align_ascii_run(galley: &mut std::sync::Arc<egui::Galley>, width: f32) {
     let galley = std::sync::Arc::make_mut(galley);
-    let ppp = galley.pixels_per_point.max(1.0);
+    let ppp = galley.pixels_per_point;
     let row = std::sync::Arc::make_mut(&mut galley.rows[0].row);
     for (i, glyph) in row.glyphs.iter_mut().enumerate() {
         let x = i as f32 * width;
@@ -1013,7 +1011,7 @@ mod tests {
 
     #[test]
     fn pixel_grid_snapping_keeps_terminal_cells_on_physical_pixels() {
-        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+        for ppp in [0.75_f32, 0.96, 1.0, 1.25, 1.5, 2.0] {
             let cell_w = snap_cell_width(8.37, ppp);
             let cell_h = snap_cell_height(17.2, ppp);
             assert!((cell_w * ppp - (cell_w * ppp).round()).abs() < 1e-4);
@@ -1025,7 +1023,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let font = egui::FontId::monospace(14.0);
-            let ppp = ui.ctx().pixels_per_point().max(1.0);
+            let ppp = ui.ctx().pixels_per_point();
             let width = snap_cell_width(ui.fonts_mut(|f| f.glyph_width(&font, 'M')), ppp);
             let mut galley =
                 ui.painter()

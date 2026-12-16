@@ -4102,7 +4102,7 @@ impl App {
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
                                 ui.set_width(nav_width);
-                                ui.set_min_height(490.0);
+                                ui.set_min_height((ctx.content_rect().height() - 170.0).clamp(250.0, 490.0));
                                 ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal(|ui| {
                                     ui.add_space(6.0);
@@ -4169,7 +4169,7 @@ impl App {
                         });
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        let max_scroll_h = (ctx.content_rect().height() - 150.0).clamp(380.0, 600.0);
+                        let max_scroll_h = (ctx.content_rect().height() - 150.0).clamp(270.0, 600.0);
                         egui::ScrollArea::vertical()
                             .id_salt("session_fields")
                             .max_height(max_scroll_h)
@@ -9251,7 +9251,7 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_manager_views_adds_reorders_and_removes_saved_profiles() {
+    fn shortcut_manager_edits_saved_profiles_and_tools_menu_shows_connection_settings() {
         use eframe::App as _;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/shortcut-tests");
         std::fs::create_dir_all(&root).unwrap();
@@ -9386,6 +9386,37 @@ mod tests {
         click(&mut app, "完成", left);
         assert!(!app.shortcut_manager);
         assert_eq!(app.config.shortcut_profiles, vec![other.id]);
+
+        click(&mut app, "another-shortcut", right);
+        click(&mut app, "管理快捷栏", left);
+        click(&mut app, "编辑会话", left);
+        assert!(!app.shortcut_manager);
+        let editor = app.editor.as_mut().unwrap();
+        assert_eq!(editor.profile.id, other.id);
+        assert!(!editor.connect_after_load);
+        assert!(editor.reconnect_tab.is_none());
+        editor.profile.name = "edited-shortcut".into();
+        click(&mut app, "保存会话", left);
+        wait_for_store(&mut app);
+        let persisted = Config::load(&path).unwrap();
+        assert_eq!(persisted.shortcut_profiles, vec![other.id]);
+        assert_eq!(persisted.profiles.len(), 2);
+        assert!(
+            persisted
+                .profiles
+                .iter()
+                .any(|p| p.id == other.id && p.name == "edited-shortcut")
+        );
+        assert_eq!(
+            app.pinned_sessions().next().unwrap().name,
+            "edited-shortcut"
+        );
+        assert_eq!(app.tabs.len(), 1);
+
+        click(&mut app, "工具(T)", left);
+        position(&mut app, "JumpServer 堡垒机配置…");
+        #[cfg(windows)]
+        position(&mut app, "MCP 设置…");
     }
 
     #[test]
@@ -9786,6 +9817,57 @@ mod tests {
             &config,
         );
         assert_eq!(tab.pending_paste.as_deref(), Some("echo hello\n"));
+    }
+
+    #[test]
+    fn scaled_terminal_drag_copies_the_highlighted_cells() {
+        let (ctx, mut tab) = setup();
+        ctx.set_visuals(egui::Visuals::dark());
+        ctx.set_zoom_factor(0.96);
+        tab.connected = false;
+        tab.finished = true;
+        let config = Config {
+            font_size: 15.0,
+            copy_on_select: true,
+            ..Default::default()
+        };
+        frame_config(&ctx, &mut tab, vec![], true, &config);
+        let ppp = ctx.pixels_per_point();
+        assert!((ppp - 0.96).abs() < 0.001);
+        let font = egui::FontId::monospace((config.font_size * ppp).round() / ppp);
+        let w = (ctx.fonts_mut(|f| f.glyph_width(&font, 'M')) * ppp).round();
+        let h = (ctx.fonts_mut(|f| f.row_height(&font)) * ppp).ceil();
+        tab.terminal.lock().unwrap().feed(b"\x1b[23;51H[Running]");
+        // Physical pixel positions, including the panel margin and terminal padding.
+        let origin = (16.0 * ppp).round();
+        let at = |col: f32| egui::pos2((origin + col * w) / ppp, (origin + 22.5 * h) / ppp);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at(51.1)), button(at(51.1), true)],
+            vec![egui::Event::PointerMoved(at(58.1))],
+        ] {
+            frame_config(&ctx, &mut tab, events, true, &config);
+        }
+        let out = frame_config(&ctx, &mut tab, vec![button(at(58.1), false)], true, &config);
+        let snapshot = tab.terminal.lock().unwrap().cached_snapshot();
+        let selected: Vec<_> = snapshot
+            .cells
+            .iter()
+            .filter(|c| c.selected)
+            .map(|c| (c.row, c.col))
+            .collect();
+        assert_eq!(selected, (51..58).map(|col| (22, col)).collect::<Vec<_>>());
+        assert!(
+            out.platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == "Running"))
+        );
     }
 
     #[test]

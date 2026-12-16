@@ -671,7 +671,7 @@ impl TerminalWgpuRenderer {
             return;
         }
 
-        let ppp = screen.pixels_per_point.max(1.0);
+        let ppp = screen.pixels_per_point;
         let origin_x_px = (callback.inner_min.x * ppp).round() - viewport_px.left_px as f32;
         let origin_y_px = (callback.inner_min.y * ppp).round() - viewport_px.top_px as f32;
         let cell_w_px = callback.metrics.cell_width_px as f32;
