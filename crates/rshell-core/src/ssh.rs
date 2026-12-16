@@ -241,12 +241,15 @@ async fn run(
     profile: Profile,
     secret: Zeroizing<String>,
     config: Config,
-    terminal: impl Terminal,
+    mut terminal: impl Terminal,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
     published: Arc<Mutex<Weak<SharedSession>>>,
 ) -> Result<()> {
-    let (session, incoming) = authenticate(&profile, secret, config, events.clone()).await?;
+    let (session, incoming) = authenticate(&profile, secret, config, events.clone(), |line| {
+        terminal.diagnostic(line)
+    })
+    .await?;
     *published.lock().unwrap() = Arc::downgrade(&session);
     if !profile.tunnel_only && !profile.tunnels.iter().any(|r| r.enabled) {
         return run_channel(session, terminal, commands, events).await;
@@ -270,6 +273,7 @@ pub(crate) async fn authenticate(
     secret: Zeroizing<String>,
     config: Config,
     events: mpsc::Sender<Event>,
+    mut report: impl FnMut(&str) + Send,
 ) -> Result<(Arc<SharedSession>, mpsc::Receiver<crate::tunnel::Forwarded>)> {
     profile.validate()?;
     events
@@ -292,13 +296,8 @@ pub(crate) async fn authenticate(
         events: events.clone(),
         forwarded,
     };
-    let stream = tokio::time::timeout(
-        Duration::from_secs(15),
-        tokio::net::TcpStream::connect((profile.host.as_str(), profile.port)),
-    )
-    .await
-    .context("TCP 连接超时")?
-    .context("TCP / DNS 连接失败")?;
+    let stream =
+        crate::connection::connect_tcp("SSH", &profile.host, profile.port, &mut report).await?;
     socket2::SockRef::from(&stream)
         .set_keepalive(keep_alive.tcp_enabled)
         .context("设置 TCP 保持活动失败")?;
@@ -312,7 +311,9 @@ pub(crate) async fn authenticate(
         client::connect_stream(ssh_config, stream, handler),
     )
     .await
-    .context("SSH 握手或指纹确认超时")??;
+    .context("SSH 握手或指纹确认超时")?
+    .context("SSH 握手或主机密钥校验失败")?;
+    report("SSH 握手完成，正在认证");
     events.send(Event::Status("认证中".into())).await?;
     let auth = tokio::time::timeout(Duration::from_secs(30), async {
         match profile.auth {
@@ -345,7 +346,8 @@ pub(crate) async fn authenticate(
         }
     })
     .await
-    .context("认证超时")??;
+    .context("SSH 认证超时")?
+    .context("SSH 认证失败")?;
     if let client::AuthResult::Failure {
         remaining_methods,
         partial_success,
@@ -359,7 +361,8 @@ pub(crate) async fn authenticate(
                 authenticate_interactive(&mut session, &profile.username, &events),
             )
             .await
-            .context("SSH 交互式认证超时")??;
+            .context("SSH 交互式认证超时")?
+            .context("SSH 交互式认证失败")?;
         } else if partial_success {
             bail!("SSH 第一阶段认证已通过，但服务器要求其他认证方式");
         } else {

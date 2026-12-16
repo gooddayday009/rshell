@@ -281,7 +281,6 @@ const ENGLISH: &[(&str, &str)] = &[
         "拖入会话或点「快捷管理」固定到快捷栏",
         "Drag a session here or click Shortcuts to pin it",
     ),
-    ("查看信息", "View info"),
     ("从快捷栏移除", "Remove from shortcut bar"),
     ("快捷栏向左翻页", "Scroll shortcut bar left"),
     ("快捷栏向右翻页", "Scroll shortcut bar right"),

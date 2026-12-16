@@ -1313,11 +1313,27 @@ impl Tab {
     }
 }
 
+fn connection_diagnostic(terminal: &mut Terminal, message: &str) {
+    let text: String = rshell_core::cmd_history::redact_output(message)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if terminal.cursor_line_snapshot().cursor_col != 0 {
+        terminal.feed(b"\r\n");
+    }
+    terminal.feed(format!("[RShell] {text}\r\n").as_bytes());
+}
+
 struct TerminalAdapter {
     terminal: Arc<Mutex<Terminal>>,
     ctx: egui::Context,
 }
 impl ssh::Terminal for TerminalAdapter {
+    fn diagnostic(&mut self, message: &str) {
+        connection_diagnostic(&mut self.terminal.lock().unwrap(), message);
+        self.ctx.request_repaint();
+    }
+
     fn output(&mut self, data: &[u8]) -> Vec<u8> {
         let mut replies = Vec::new();
         for chunk in data.chunks(8192) {
@@ -1593,7 +1609,6 @@ pub struct App {
     shortcut_offset: f32,
     shortcut_manager: bool,
     shortcut_selection: Option<Uuid>,
-    shortcut_info: Option<Uuid>,
     filter: String,
     session_search: session_tree::Search,
     sessions_zoom: f32,
@@ -2336,7 +2351,6 @@ impl App {
             shortcut_offset: 0.0,
             shortcut_manager: smoke_shortcut_manager,
             shortcut_selection,
-            shortcut_info: None,
             filter: String::new(),
             session_search: Default::default(),
             sessions_zoom,
@@ -3519,6 +3533,7 @@ impl App {
         let mut shell_ssh_requests = Vec::new();
         for tab in &mut self.tabs {
             let mut remote_finished = false;
+            let mut connection_error = None;
             if let Some(connection) = &mut tab.connection {
                 while let Ok(event) = connection.events.try_recv() {
                     match event {
@@ -3639,7 +3654,17 @@ impl App {
                             tab.ssh_auth_pending_code = None;
                             tab.status = match result {
                                 Ok(()) => "已断开 · 按回车进入默认 Shell".into(),
-                                Err(error) => format!("{error} · 按回车进入默认 Shell"),
+                                Err(error) => {
+                                    if !tab.local && tab.profile.protocol != Protocol::Serial {
+                                        let stage = if remote_finished {
+                                            "连接中断"
+                                        } else {
+                                            "连接失败"
+                                        };
+                                        connection_error = Some(format!("{stage}：{error}"));
+                                    }
+                                    format!("{error} · 按回车进入默认 Shell")
+                                }
                             };
                             self.ai_command = None;
                         }
@@ -3650,6 +3675,9 @@ impl App {
                 *tab.terminal.lock().unwrap() =
                     Terminal::with_history(tab.size.0, tab.size.1, self.config.scrollback_lines);
                 tab.search_position = None;
+            }
+            if let Some(error) = connection_error {
+                connection_diagnostic(&mut tab.terminal.lock().unwrap(), &error);
             }
             if tab
                 .host_prompt
@@ -4070,7 +4098,11 @@ impl App {
         let dark = !config_snapshot.light_theme;
         let surface = crate::ui_appearance::modern_surface(&config_snapshot, dark);
         let palette = crate::ui_appearance::colors(&config_snapshot, dark);
-        egui::Window::new(tr("会话设置"))
+        let saved = config_snapshot
+            .profiles
+            .iter()
+            .any(|profile| profile.id == editor.profile.id);
+        egui::Window::new(if saved { tr("编辑会话") } else { tr("新建会话") })
             .id(egui::Id::unique("session_editor"))
             .open(&mut open)
             .collapsible(false)
@@ -4450,11 +4482,7 @@ impl App {
                         if ui.add(primary).clicked() {
                             action = 2;
                         }
-                        let auto_save = config_snapshot.session_options.auto_save_session
-                            && config_snapshot
-                                .profiles
-                                .iter()
-                                .any(|profile| profile.id == editor.profile.id);
+                        let auto_save = config_snapshot.session_options.auto_save_session && saved;
                         if !auto_save && ui.button(tr("仅连接")).clicked() {
                             action = 3;
                         }
@@ -7375,8 +7403,12 @@ impl App {
                                                     profile.endpoint()
                                                 ));
                                             response.context_menu(|ui| {
-                                                if ui.button(tr("查看信息")).clicked() {
-                                                    self.shortcut_info = Some(profile.id);
+                                                if ui.button(tr("编辑会话")).clicked() {
+                                                    self.open_profile_editor(
+                                                        profile.clone(),
+                                                        false,
+                                                        None,
+                                                    );
                                                     ui.close();
                                                 }
                                                 if ui.button(tr("管理快捷栏")).clicked() {
@@ -7773,7 +7805,6 @@ impl eframe::App for App {
             && !self.keys.hosts_open
             && !self.settings
             && !self.shortcut_manager
-            && self.shortcut_info.is_none()
             && self.delete.is_none()
             && self.message.is_empty()
             && !self.tabs.iter().any(|tab| {
@@ -9068,6 +9099,60 @@ mod tests {
     }
 
     #[test]
+    fn ssh_terminal_diagnostics_show_resolved_peer_and_handshake_failure() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let profile = Profile {
+            name: "diagnostic".into(),
+            host: "localhost".into(),
+            port,
+            ..Default::default()
+        };
+        app.start_connection(&ctx, profile, String::new(), None);
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.tabs[app.active].finished {
+            drop(listener.accept());
+            app.poll();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut terminal = app.tabs[app.active].terminal.lock().unwrap();
+        for needle in [
+            format!("SSH 目标 localhost:{port}"),
+            "域名解析 localhost".into(),
+            format!("TCP 已连接 127.0.0.1:{port}"),
+            "连接失败：SSH 握手".into(),
+        ] {
+            assert!(
+                terminal.find(&needle, None, false).is_some(),
+                "missing {needle}"
+            );
+        }
+        connection_diagnostic(&mut terminal, "\x1b[2Jpassword=hidden-value");
+        assert!(terminal.find("SSH 目标", None, false).is_some());
+        assert!(terminal.find("hidden-value", None, false).is_none());
+    }
+
+    #[test]
     fn remote_exit_keeps_shell_target_for_toolbar_reconnect() {
         use eframe::App as _;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
@@ -9352,11 +9437,15 @@ mod tests {
         assert_eq!(app.config.shortcut_profiles, vec![profile.id]);
 
         click(&mut app, "shortcut-test", right);
-        click(&mut app, "查看信息", left);
-        assert_eq!(app.shortcut_info, Some(profile.id));
-        position(&mut app, "root@127.0.0.1:22");
+        click(&mut app, "编辑会话", left);
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!(editor.profile.id, profile.id);
+        assert_eq!(editor.profile.endpoint(), "root@127.0.0.1:22");
+        assert!(!editor.connect_after_load);
+        assert!(editor.reconnect_tab.is_none());
         assert_eq!(app.tabs.len(), 1);
-        click(&mut app, "关闭", left);
+        click(&mut app, "取消", left);
+        assert!(app.editor.is_none());
 
         click(&mut app, "shortcut-test", right);
         click(&mut app, "管理快捷栏", left);
@@ -10555,6 +10644,7 @@ mod tab_tests {
         app.open_profile(saved);
         let _ = render(&mut app);
         let out_saved = render(&mut app);
+        assert!(has_text(&out_saved, "编辑会话"));
         assert!(has_text(&out_saved, "保存并连接"));
         assert!(has_text(&out_saved, "保存会话"));
         assert!(!has_text(&out_saved, "连接（自动保存）"));
@@ -10570,6 +10660,7 @@ mod tab_tests {
         app.open_profile(unsaved);
         let _ = render(&mut app);
         let out_unsaved = render(&mut app);
+        assert!(has_text(&out_unsaved, "新建会话"));
         assert!(has_text(&out_unsaved, "SSH"));
         assert!(!has_text(&out_unsaved, "登录设置"));
         assert!(has_text(&out_unsaved, "连接成功后自动执行命令"));

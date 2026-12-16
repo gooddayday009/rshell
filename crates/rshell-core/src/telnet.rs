@@ -7,7 +7,6 @@ use anyhow::{Context, Result, ensure};
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
     sync::{mpsc, watch},
 };
 
@@ -189,13 +188,11 @@ pub fn connect(
             profile.validate()?;
             ensure!(profile.protocol == Protocol::Telnet, "不是 Telnet 会话");
             tx.send(Event::Status("Telnet 明文连接中…".into())).await?;
-            let mut stream = tokio::time::timeout(
-                Duration::from_secs(15),
-                TcpStream::connect((profile.host.as_str(), profile.port)),
-            )
-            .await
-            .context("Telnet 连接超时")?
-            .context("Telnet 连接失败")?;
+            let mut stream =
+                crate::connection::connect_tcp("Telnet", &profile.host, profile.port, |line| {
+                    terminal.diagnostic(line)
+                })
+                .await?;
             stream.set_nodelay(true)?;
             tx.send(Event::Connected).await?;
             let mut codec = Codec::default();

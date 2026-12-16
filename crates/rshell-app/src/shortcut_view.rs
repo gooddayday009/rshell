@@ -1,4 +1,4 @@
-use super::{Action, App, Pending, Profile, Protocol, egui, settings_view};
+use super::{Action, App, Pending, Profile, egui, settings_view};
 use crate::i18n::{is_en, tr};
 
 impl App {
@@ -53,57 +53,6 @@ impl App {
         let viewport = ctx.content_rect();
         let config_snapshot = self.config.clone();
         let dark = !config_snapshot.light_theme;
-        if let Some(id) = self.shortcut_info {
-            let Some(profile) = config_snapshot
-                .profiles
-                .iter()
-                .find(|profile| profile.id == id)
-            else {
-                self.shortcut_info = None;
-                return;
-            };
-            let response = egui::Modal::new(egui::Id::unique("shortcut_info"))
-                .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
-                .show(ctx, |ui| {
-                    settings_view::dialog_style(ui, config_snapshot.ui_font_size);
-                    ui.set_width((viewport.width() - 36.0).clamp(180.0, 420.0));
-                    ui.heading(tr("会话信息"));
-                    settings_view::settings_card(ui, &config_snapshot, |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height((viewport.height() - 140.0).max(60.0))
-                            .show(ui, |ui| {
-                                let protocol = match profile.protocol {
-                                    Protocol::Ssh => "SSH",
-                                    Protocol::Telnet => "Telnet",
-                                    Protocol::Serial => tr("串口"),
-                                };
-                                for (label, value) in [
-                                    (tr("名称"), profile.name.clone()),
-                                    (tr("协议"), protocol.into()),
-                                    (tr("连接地址"), profile.endpoint()),
-                                    (
-                                        tr("所在文件夹"),
-                                        config_snapshot.folder_path(profile.folder_id),
-                                    ),
-                                ] {
-                                    ui.weak(label);
-                                    ui.add(egui::Label::new(value).wrap());
-                                }
-                            });
-                    });
-                    ui.separator();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let primary =
-                            settings_view::primary_button(&config_snapshot, dark, tr("关闭"));
-                        ui.add(primary).clicked()
-                    })
-                    .inner
-                });
-            if response.inner || response.should_close() {
-                self.shortcut_info = None;
-            }
-            return;
-        }
         if !self.shortcut_manager {
             return;
         }
@@ -279,12 +228,6 @@ impl App {
                     {
                         self.open_profile_editor(profile.clone(), false, None);
                         return self.editor.is_some();
-                    }
-                    if ui
-                        .add_enabled(selected.is_some(), egui::Button::new(tr("查看信息")))
-                        .clicked()
-                    {
-                        self.shortcut_info = selected;
                     }
                     if ui
                         .add_enabled(

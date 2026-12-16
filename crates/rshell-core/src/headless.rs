@@ -32,7 +32,7 @@ impl Session {
         keep_alive.idle_enabled = false;
         profile.keep_alive = Some(keep_alive);
         let (tx, mut events) = mpsc::channel(16);
-        let connecting = ssh::authenticate(&profile, secret, config, tx);
+        let connecting = ssh::authenticate(&profile, secret, config, tx, |_| {});
         tokio::pin!(connecting);
         loop {
             tokio::select! {

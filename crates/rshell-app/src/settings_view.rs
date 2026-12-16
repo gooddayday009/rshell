@@ -2122,20 +2122,6 @@ impl App {
             self.submit(act, Pending::Update);
         }
 
-        settings_card(ui, &config_snapshot, |ui| {
-            let mut timeout = config_snapshot.default_shell_idle_timeout;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("SSH Shell 默认空闲超时"));
-                for (label, preset) in IDLE_PRESETS {
-                    ui.selectable_value(&mut timeout, preset, tr(label));
-                }
-            });
-            ui.weak(tr("仅在开启登录命令且内容为空时填入，不修改已保存的命令。"));
-            if timeout != config_snapshot.default_shell_idle_timeout {
-                self.submit(Action::DefaultShellIdleTimeout(timeout), Pending::Update);
-            }
-        });
-
         // 卡片 3：会话生命周期与凭据选项
         settings_card(ui, &config_snapshot, |ui| {
             let _ = settings_toggle_row(
@@ -2403,6 +2389,20 @@ impl App {
         if let Some(action) = save_action {
             self.submit(action, Pending::Update);
         }
+
+        settings_card(ui, &config_snapshot, |ui| {
+            let mut timeout = config_snapshot.default_shell_idle_timeout;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("SSH Shell 默认空闲超时"));
+                for (label, preset) in IDLE_PRESETS {
+                    ui.selectable_value(&mut timeout, preset, tr(label));
+                }
+            });
+            ui.weak(tr("仅在开启登录命令且内容为空时填入，不修改已保存的命令。"));
+            if timeout != config_snapshot.default_shell_idle_timeout {
+                self.submit(Action::DefaultShellIdleTimeout(timeout), Pending::Update);
+            }
+        });
     }
 }
 
@@ -2646,7 +2646,7 @@ mod shortcut_tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(300.0, 440.0),
+                        egui::vec2(300.0, 640.0),
                     )),
                     events,
                     focused: true,
@@ -2658,7 +2658,7 @@ mod shortcut_tests {
             output
         };
         frame(&mut app, vec![]);
-        for label in ["启用 TCP 保持活动", "保存保活设置"] {
+        for label in ["启用 TCP 保持活动", "保存保活设置", "3 天"] {
             let output = frame(&mut app, vec![]);
             let bounds = output
                 .shapes
@@ -2688,7 +2688,9 @@ mod shortcut_tests {
             }
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !app.config.default_keep_alive.tcp_enabled {
+        while !app.config.default_keep_alive.tcp_enabled
+            || app.config.default_shell_idle_timeout != ShellIdleTimeout::ThreeDays
+        {
             app.poll_store(&ctx);
             assert!(Instant::now() < deadline, "{}", app.message);
             std::thread::sleep(Duration::from_millis(5));
@@ -2696,6 +2698,10 @@ mod shortcut_tests {
         let loaded = Config::load(&app.path).unwrap();
         assert!(loaded.profiles.is_empty());
         assert!(loaded.default_keep_alive.tcp_enabled);
+        assert_eq!(
+            loaded.default_shell_idle_timeout,
+            ShellIdleTimeout::ThreeDays
+        );
     }
 
     #[test]
@@ -2730,7 +2736,7 @@ mod shortcut_tests {
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            egui::vec2(500.0, 1100.0),
+                            egui::vec2(500.0, 640.0),
                         )),
                         events,
                         focused: true,
@@ -2743,16 +2749,12 @@ mod shortcut_tests {
                 output.textures_delta.clear();
                 output
             };
-            for (label, enabled) in [
-                ("启用命令行（CLI）", true),
-                ("启用命令行（CLI）", false),
-                ("3 天", false),
-            ] {
+            for enabled in [true, false] {
                 let output = frame(&mut app, vec![]);
                 let pos = output
                     .shapes
                     .iter()
-                    .find_map(|s| crate::composer_icons::find_text(&s.shape, label))
+                    .find_map(|s| crate::composer_icons::find_text(&s.shape, "启用命令行（CLI）"))
                     .unwrap()
                     .visual_bounding_rect()
                     .center();
@@ -2771,20 +2773,13 @@ mod shortcut_tests {
                     );
                 }
                 let deadline = Instant::now() + Duration::from_secs(5);
-                while app.config.cli_enabled != enabled
-                    || (label == "3 天"
-                        && app.config.default_shell_idle_timeout != ShellIdleTimeout::ThreeDays)
-                {
+                while app.config.cli_enabled != enabled {
                     app.poll_store(&ctx);
                     assert!(Instant::now() < deadline, "{}", app.message);
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 assert_eq!(Config::load(&app.path).unwrap().cli_enabled, enabled);
             }
-            assert_eq!(
-                Config::load(&app.path).unwrap().default_shell_idle_timeout,
-                ShellIdleTimeout::ThreeDays
-            );
             use rshell_core::config::DefaultShell;
             assert_eq!(
                 app.config.session_options.selected_shell(),
