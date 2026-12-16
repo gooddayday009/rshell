@@ -1339,12 +1339,24 @@ impl App {
                             state.logout_confirmation = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let primary = settings_view::primary_button(
-                                &config_snapshot,
-                                ui.visuals().dark_mode,
-                                tr("登录并同步"),
-                            );
-                            if ui.add_enabled(!busy, primary).clicked() {
+                            let logged_in = state.authenticated();
+                            let can_login = !busy && !logged_in;
+                            let login_btn = if can_login {
+                                settings_view::primary_button(
+                                    &config_snapshot,
+                                    ui.visuals().dark_mode,
+                                    tr("登录并同步"),
+                                )
+                            } else {
+                                egui::Button::new(tr("登录并同步"))
+                            };
+                            let mut login_resp = ui.add_enabled(can_login, login_btn);
+                            if logged_in {
+                                login_resp = login_resp.on_disabled_hover_text(tr(
+                                    "当前已登录，如需重新登录请先退出登录",
+                                ));
+                            }
+                            if login_resp.clicked() {
                                 action = 2;
                             }
                             if ui
@@ -1581,8 +1593,16 @@ impl App {
             }
         }
         match action {
+            2 if self.jumpserver.authenticated() => {}
             1 | 2 => match self.jumpserver.draft.validate() {
                 Err(e) => self.jumpserver.error = e.to_string(),
+                Ok(_)
+                    if action == 2
+                        && self.jumpserver.password.is_empty()
+                        && !self.jumpserver.draft.remember_password =>
+                {
+                    self.jumpserver.error = "请输入登录密码".into();
+                }
                 Ok(_) => {
                     let password = std::mem::replace(
                         &mut self.jumpserver.password,
@@ -2445,5 +2465,87 @@ mod tests {
             port_label.pos.x > host_label.pos.x + 120.0,
             "port column should sit to the right of host column"
         );
+    }
+
+    #[test]
+    fn login_and_sync_button_is_disabled_while_authenticated_until_logout() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"id":"u1","username":"alice","workbench_orgs":[{"id":"00000000-0000-0000-0000-000000000002","name":"DEFAULT"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (_temp, ctx, mut app) = app();
+        let url = format!("http://{addr}");
+        let settings = Settings {
+            name: "JumpServer".into(),
+            url: url.clone(),
+            ssh_host: "127.0.0.1".into(),
+            ssh_port: 2222,
+            allow_http: true,
+            username: "alice".into(),
+            ..Default::default()
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let saved_token = serde_json::json!({
+            "token": "test-bearer-token",
+            "expires_at": now + 3600,
+            "authenticated_at": now,
+            "url": url,
+            "username": "alice",
+            "ssh_host": "127.0.0.1",
+            "ssh_port": 2222
+        })
+        .to_string();
+
+        let mut client = Client::new(settings.clone()).unwrap();
+        app.runtime
+            .block_on(client.restore(Zeroizing::new(saved_token)))
+            .unwrap();
+        let _ = server.join();
+        assert!(client.logged_in());
+
+        app.jumpserver.settings = settings.clone();
+        app.jumpserver.draft = settings;
+        app.jumpserver.client = Some(client);
+        app.jumpserver.open = true;
+
+        for _ in 0..4 {
+            frame(&mut app, &ctx);
+        }
+        assert!(app.jumpserver.authenticated());
+
+        // Clicking "登录并同步" while authenticated must be ignored and keep session intact.
+        click_text(&mut app, &ctx, "登录并同步");
+        frame(&mut app, &ctx);
+        assert!(app.jumpserver.authenticated());
+        assert!(app.jumpserver.client.is_some());
+        assert!(!app.jumpserver.busy());
+        assert!(app.jumpserver.error.is_empty());
+
+        // After signing out, "登录并同步" becomes enabled again.
+        click_text(&mut app, &ctx, "退出并清除登录…");
+        frame(&mut app, &ctx);
+        click_text(&mut app, &ctx, "退出并清除");
+        frame(&mut app, &ctx);
+        assert!(!app.jumpserver.authenticated());
+
+        click_text(&mut app, &ctx, "登录并同步");
+        frame(&mut app, &ctx);
+        assert_eq!(app.jumpserver.error, "请输入登录密码");
     }
 }

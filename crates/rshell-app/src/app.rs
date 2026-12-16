@@ -3586,7 +3586,7 @@ impl App {
                         } => {
                             tab.ssh_auth_waiting = false;
                             tab.ssh_auth_pending_code = None;
-                            tab.status = "正在保存首次连接的主机密钥…".into();
+                            tab.status = "正在保存主机密钥…".into();
                             tab.host_prompt = Some(HostPrompt {
                                 fingerprint,
                                 public_key,
@@ -4239,7 +4239,8 @@ impl App {
                                             ui.text_edit_singleline(&mut editor.profile.host);
                                             ui.end_row();
                                             ui.label(tr("端口"));
-                                            ui.add(
+                                            ui.add_sized(
+                                                [160.0, ui.spacing().interact_size.y],
                                                 egui::DragValue::new(&mut editor.profile.port)
                                                     .range(1..=65535),
                                             );
@@ -4419,10 +4420,19 @@ impl App {
                                             &mut editor.profile.remember_secret,
                                             tr("记住密码 / 口令，下次连接自动登录"),
                                         );
+                                        let auto_save = config_snapshot
+                                            .session_options
+                                            .auto_save_session
+                                            && config_snapshot
+                                                .profiles
+                                                .iter()
+                                                .any(|profile| profile.id == editor.profile.id);
                                         ui.label(
-                                            RichText::new(tr(
-                                                "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件；「仅连接」不保存。",
-                                            ))
+                                            RichText::new(tr(if auto_save {
+                                                "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件。"
+                                            } else {
+                                                "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件；「仅连接」不保存。"
+                                            }))
                                             .small()
                                             .weak(),
                                         );
@@ -4451,14 +4461,7 @@ impl App {
                                 .profiles
                                 .iter()
                                 .any(|profile| profile.id == editor.profile.id);
-                        if ui
-                            .button(if auto_save {
-                                tr("连接（自动保存）")
-                            } else {
-                                tr("仅连接")
-                            })
-                            .clicked()
-                        {
+                        if !auto_save && ui.button(tr("仅连接")).clicked() {
                             action = 3;
                         }
                         if ui.button(tr("保存会话")).clicked() {
@@ -5154,6 +5157,7 @@ impl App {
 
         let mut pending_tab_action: Option<(usize, TabAction)> = None;
         let mut pending_reconnect: Option<usize> = None;
+        let mut pending_edit_tab: Option<usize> = None;
         let mut pending_disconnect: Option<usize> = None;
         let mut pending_split: Option<(Uuid, DropSide)> = None;
         let mut pending_close_empty: Option<Uuid> = None;
@@ -5420,6 +5424,19 @@ impl App {
                                                                 .clicked()
                                                             {
                                                                 pending_disconnect = Some(tab_idx);
+                                                                ui.close();
+                                                            }
+                                                            if ui
+                                                                .add_enabled(
+                                                                    !tab.local
+                                                                        && tab.jumpserver.is_none(),
+                                                                    egui::Button::new(tr(
+                                                                        "修改会话",
+                                                                    )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                pending_edit_tab = Some(tab_idx);
                                                                 ui.close();
                                                             }
                                                             ui.separator();
@@ -6152,6 +6169,15 @@ impl App {
                                                     {
                                                         pending_reconnect = Some(idx);
                                                     }
+                                                    if !tab.local
+                                                        && tab.jumpserver.is_none()
+                                                        && ui
+                                                            .small_button(tr("修改会话"))
+                                                            .on_hover_text(tr("修改当前会话设置"))
+                                                            .clicked()
+                                                    {
+                                                        pending_edit_tab = Some(idx);
+                                                    }
                                                 });
                                             });
                                     }
@@ -6204,6 +6230,21 @@ impl App {
         if let Some(idx) = pending_disconnect {
             self.active = idx;
             self.chrome_action(3, ctx);
+        }
+        if let Some(idx) = pending_edit_tab
+            && let Some(tab) = self.tabs.get(idx)
+            && !tab.local
+            && tab.jumpserver.is_none()
+        {
+            let tab_id = tab.id;
+            let profile = self
+                .config
+                .profiles
+                .iter()
+                .find(|p| p.id == tab.profile.id)
+                .cloned()
+                .unwrap_or_else(|| tab.profile.clone());
+            self.open_profile_editor(profile, false, Some(tab_id));
         }
         if let Some((leaf_id, side)) = pending_split {
             self.dock.split_leaf_with_empty_terminal(leaf_id, side);
@@ -10237,6 +10278,80 @@ mod tab_tests {
             app.current_component_view_mode(),
             Some(ComponentViewMode::Default)
         );
+    }
+
+    #[test]
+    fn session_editor_hides_duplicate_auto_save_connect_button() {
+        use eframe::App as _;
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        let render = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let has_text = |out: &egui::FullOutput, needle: &str| {
+            out.shapes
+                .iter()
+                .any(|s| crate::composer_icons::find_text(&s.shape, needle).is_some())
+        };
+
+        // 1. Existing saved profile with auto_save_session enabled (default):
+        //    only "保存会话" and "保存并连接", no duplicate "连接（自动保存）".
+        let saved = Profile {
+            name: "prod".into(),
+            host: "10.0.0.1".into(),
+            username: "root".into(),
+            ..Default::default()
+        };
+        app.config.profiles.push(saved.clone());
+        app.config.session_options.auto_save_session = true;
+        app.open_profile(saved);
+        let _ = render(&mut app);
+        let out_saved = render(&mut app);
+        assert!(has_text(&out_saved, "保存并连接"));
+        assert!(has_text(&out_saved, "保存会话"));
+        assert!(!has_text(&out_saved, "连接（自动保存）"));
+        assert!(!has_text(&out_saved, "仅连接"));
+
+        // 2. New unsaved profile: "仅连接" is available alongside "保存并连接".
+        let unsaved = Profile {
+            name: "temp".into(),
+            host: "10.0.0.2".into(),
+            username: "root".into(),
+            ..Default::default()
+        };
+        app.open_profile(unsaved);
+        let _ = render(&mut app);
+        let out_unsaved = render(&mut app);
+        assert!(has_text(&out_unsaved, "保存并连接"));
+        assert!(has_text(&out_unsaved, "仅连接"));
+        assert!(!has_text(&out_unsaved, "连接（自动保存）"));
     }
 }
 fn login_command_fields(ui: &mut egui::Ui, profile: &mut Profile) {

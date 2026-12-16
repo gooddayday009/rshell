@@ -62,8 +62,24 @@ impl Session {
                             let before = Config::load(&path)?;
                             let mut config = before.clone();
                             match config.trust(&host.host, host.port, &host.fingerprint) {
-                                Trust::Changed => bail!("主机密钥已变化，已阻断连接"),
                                 Trust::Unknown => config.known_hosts.push(host),
+                                Trust::Changed => {
+                                    let position = config
+                                        .known_hosts
+                                        .iter()
+                                        .position(|entry| {
+                                            entry.host.eq_ignore_ascii_case(&host.host)
+                                                && entry.port == host.port
+                                        })
+                                        .unwrap_or(config.known_hosts.len());
+                                    config.known_hosts.retain(|entry| {
+                                        !(entry.host.eq_ignore_ascii_case(&host.host)
+                                            && entry.port == host.port)
+                                    });
+                                    config
+                                        .known_hosts
+                                        .insert(position.min(config.known_hosts.len()), host);
+                                }
                                 Trust::Trusted => { let _ = reply.send(true); return Ok(()); }
                             }
                             config.save(&path)?;

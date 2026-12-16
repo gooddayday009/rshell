@@ -103,17 +103,34 @@ async fn host_key_changes_and_locked_first_trust_fail_before_authentication() {
     drop(lock);
     config.known_hosts[0].fingerprint = "SHA256:changed".into();
     config.save(&path).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("instance.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
     let calls = server.state.auth_calls.load(Ordering::SeqCst);
     assert!(
         Session::connect(
             server.profile.clone(),
             Zeroizing::new("test-only-secret".into()),
-            path
+            path.clone()
         )
         .await
         .is_err()
     );
     assert_eq!(server.state.auth_calls.load(Ordering::SeqCst), calls);
+    drop(lock);
+    let session = Session::connect(
+        server.profile.clone(),
+        Zeroizing::new("test-only-secret".into()),
+        path.clone(),
+    )
+    .await
+    .unwrap();
+    session.disconnect().await;
+    let updated = Config::load(&path).unwrap();
+    assert_eq!(updated.known_hosts.len(), 1);
+    assert_ne!(updated.known_hosts[0].fingerprint, "SHA256:changed");
 }
 
 #[tokio::test]

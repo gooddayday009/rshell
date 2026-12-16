@@ -433,7 +433,12 @@ impl Client {
             })
     }
 
-    async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+    async fn request_raw(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(reqwest::StatusCode, Value)> {
         ensure!(!self.expired(), "登录保持时间已到，请重新登录并完成 MFA");
         ensure!(
             path.starts_with("api/v1/") && !path.contains(".."),
@@ -485,49 +490,86 @@ impl Client {
                 anyhow::anyhow!("JumpServer 返回非预期 JSON（HTTP {}）", status.as_u16())
             })?
         };
+        Ok((status, value))
+    }
+
+    fn api_error(status: reqwest::StatusCode, value: &Value) -> anyhow::Error {
+        // Never expose arbitrary server bodies: they can echo credentials.
+        let code = value
+            .get("code")
+            .or_else(|| value.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let hint = match code {
+            "acl_review" => "需要资产连接审批，请先在 JumpServer 完成审批",
+            "acl_reject" => "资产连接被服务端 ACL 拒绝",
+            "acl_face_verify" | "acl_face_online_not_supported" => {
+                "此资产要求网页人脸验证，请使用 JumpServer 网页流程"
+            }
+            "perm_expired" | "perm_account_invalid" => "资产账号权限已失效",
+            "session_empty" => "认证挑战已过期，请重新登录",
+            "password_failed" | "password_invalid" | "username_password_failed" => {
+                "用户名或密码错误"
+            }
+            "block_login" | "ip_block_login" => {
+                "登录失败次数过多，账号或来源 IP 已被临时锁定，请稍后再试"
+            }
+            "user_invalid" => "账号已禁用、过期或无效，请联系管理员",
+            "mfa_unset" => "服务端要求启用 MFA，请先在 JumpServer 网页端绑定 MFA",
+            "mfa_failed" | "mfa_code_invalid" | "verify_code_invalid" => "MFA 验证码错误，请重试",
+            "need_update_password" | "password_expired" => {
+                "账号需要修改密码，请先在 JumpServer 网页端完成改密"
+            }
+            "login_ip_limit" => "当前来源 IP 不在允许登录范围内",
+            "only_allow_auth_from_source" => "当前账号仅允许通过指定认证源登录",
+            _ if status.as_u16() == 401 => "登录已失效或验证码错误，请重新认证",
+            _ if status.as_u16() == 403 => "服务端拒绝此操作，请检查当前用户权限",
+            _ => "请求未通过，请检查账号、验证码或服务端配置",
+        };
+        anyhow::anyhow!("{hint}（HTTP {}）", status.as_u16())
+    }
+
+    async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        let (status, value) = self.request_raw(method, path, body).await?;
         if !status.is_success() {
-            // Never expose arbitrary server bodies: they can echo credentials.
-            let code = value
-                .get("code")
-                .or_else(|| value.get("error"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let hint = match code {
-                "acl_review" => "需要资产连接审批，请先在 JumpServer 完成审批",
-                "acl_reject" => "资产连接被服务端 ACL 拒绝",
-                "acl_face_verify" | "acl_face_online_not_supported" => {
-                    "此资产要求网页人脸验证，请使用 JumpServer 网页流程"
-                }
-                "perm_expired" | "perm_account_invalid" => "资产账号权限已失效",
-                "session_empty" => "认证挑战已过期，请重新登录",
-                _ if status.as_u16() == 401 => "登录已失效或验证码错误，请重新认证",
-                _ if status.as_u16() == 403 => "服务端拒绝此操作，请检查当前用户权限",
-                _ => "请求未通过，请检查账号、验证码或服务端配置",
-            };
-            bail!("{hint}（HTTP {}）", status.as_u16());
+            return Err(Self::api_error(status, &value));
         }
         Ok(value)
     }
 
+    async fn auth_request(&self, body: Value) -> Result<Value> {
+        let (status, value) = self
+            .request_raw(Method::POST, "api/v1/authentication/auth/", Some(body))
+            .await?;
+        if status.is_success() {
+            return Ok(value);
+        }
+        // JumpServer deployments may return HTTP 400 for MFA / login-confirm challenges.
+        if status.as_u16() == 400
+            && matches!(
+                value.get("error").and_then(Value::as_str),
+                Some("mfa_required" | "login_confirm_wait")
+            )
+        {
+            return Ok(value);
+        }
+        Err(Self::api_error(status, &value))
+    }
+
     pub async fn login(&mut self, password: &str) -> Result<AuthStep> {
+        ensure!(!password.is_empty(), "请输入登录密码");
         self.token = None;
         self.expires_at = 0;
         let response = self
-            .request(
-                Method::POST,
-                "api/v1/authentication/auth/",
-                Some(json!({
-                    "username": self.settings.username, "password": password
-                })),
-            )
+            .auth_request(json!({
+                "username": self.settings.username, "password": password
+            }))
             .await?;
         self.accept_auth(response).await
     }
 
     pub async fn continue_login(&mut self) -> Result<AuthStep> {
-        let response = self
-            .request(Method::POST, "api/v1/authentication/auth/", Some(json!({})))
-            .await?;
+        let response = self.auth_request(json!({})).await?;
         self.accept_auth(response).await
     }
 

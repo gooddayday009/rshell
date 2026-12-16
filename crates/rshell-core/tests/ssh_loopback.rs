@@ -642,27 +642,60 @@ async fn unknown_host_rejection_prevents_authentication() {
 }
 
 #[tokio::test]
-async fn changed_host_key_is_rejected_without_prompt_or_authentication() {
+async fn changed_host_key_requests_replacement_and_replaces_existing_trust() {
     let (profile, mut config, state, server) = server().await;
     config.known_hosts[0].fingerprint = "SHA256:changed".into();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.json");
+    config.save(&path).unwrap();
+    let store = rshell_core::store::Store::start(
+        path.clone(),
+        config.clone(),
+        rshell_core::credentials::EncryptedCredentials(temp.path().join("credentials")),
+        || {},
+    )
+    .unwrap();
     let mut connection = ssh::connect(
         &tokio::runtime::Handle::current(),
-        profile,
+        profile.clone(),
         "test-only-secret".into(),
         config,
         Sink(Arc::default()),
     );
+    let mut replaced = false;
     loop {
         match next(&mut connection).await {
-            Event::HostKey { .. } | Event::Connected => panic!("must reject changed host key"),
-            Event::Finished(result) => {
-                assert!(result.unwrap_err().contains("主机密钥已变化"));
+            Event::HostKey {
+                fingerprint,
+                public_key,
+                reply,
+                ..
+            } => {
+                assert_eq!(state.auth_calls.load(Ordering::SeqCst), 0);
+                let host = KnownHost::verified(
+                    profile.host.clone(),
+                    profile.port,
+                    &public_key,
+                    &fingerprint,
+                )
+                .unwrap();
+                store
+                    .submit(rshell_core::store::Action::TrustHost { host, reply })
+                    .unwrap();
+                replaced = true;
+            }
+            Event::Connected => {
+                assert!(replaced);
+                let stored = Config::load(&path).unwrap();
+                assert_eq!(stored.known_hosts.len(), 1);
+                assert_ne!(stored.known_hosts[0].fingerprint, "SHA256:changed");
+                connection.disconnect();
                 break;
             }
+            Event::Finished(result) => panic!("unexpected finish before connected: {result:?}"),
             _ => {}
         }
     }
-    assert_eq!(state.auth_calls.load(Ordering::SeqCst), 0);
     server.abort();
 }
 

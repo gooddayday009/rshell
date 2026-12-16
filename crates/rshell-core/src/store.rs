@@ -764,7 +764,23 @@ impl<C: Credentials> State<C> {
                 match candidate.trust(&host.host, host.port, &host.fingerprint) {
                     Trust::Unknown => candidate.known_hosts.push(host),
                     Trust::Trusted => {}
-                    Trust::Changed => bail!("该主机已保存了不同指纹，本次连接被拒绝"),
+                    Trust::Changed => {
+                        let position = candidate
+                            .known_hosts
+                            .iter()
+                            .position(|entry| {
+                                entry.host.eq_ignore_ascii_case(&host.host)
+                                    && entry.port == host.port
+                            })
+                            .unwrap_or(candidate.known_hosts.len());
+                        candidate.known_hosts.retain(|entry| {
+                            !(entry.host.eq_ignore_ascii_case(&host.host)
+                                && entry.port == host.port)
+                        });
+                        candidate
+                            .known_hosts
+                            .insert(position.min(candidate.known_hosts.len()), host);
+                    }
                 }
                 candidate.save(&self.path)?;
                 if reply.send(true).is_err() {
@@ -1571,24 +1587,43 @@ mod tests {
             })
             .unwrap();
         assert!(receiver.try_recv().unwrap());
+        let (reply, mut receiver) = tokio::sync::oneshot::channel();
+        let auto_replaced = host();
+        state
+            .apply(Action::TrustHost {
+                host: auto_replaced.clone(),
+                reply,
+            })
+            .unwrap();
+        assert!(receiver.try_recv().unwrap());
+        let disk = Config::load(&state.path).unwrap();
+        assert_eq!(disk.known_hosts.len(), 1);
+        assert_eq!(disk.trust("server", 22, &old.fingerprint), Trust::Changed);
+        assert_eq!(
+            disk.trust("server", 22, &auto_replaced.fingerprint),
+            Trust::Trusted
+        );
         state
             .apply(Action::ReplaceHost {
-                expected: old.clone(),
+                expected: auto_replaced.clone(),
                 replacement: new.clone(),
             })
             .unwrap();
         let disk = Config::load(&state.path).unwrap();
-        assert_eq!(disk.trust("server", 22, &old.fingerprint), Trust::Changed);
+        assert_eq!(
+            disk.trust("server", 22, &auto_replaced.fingerprint),
+            Trust::Changed
+        );
         assert_eq!(disk.trust("server", 22, &new.fingerprint), Trust::Trusted);
         assert!(
             state
                 .apply(Action::ReplaceHost {
-                    expected: old.clone(),
+                    expected: auto_replaced.clone(),
                     replacement: host()
                 })
                 .is_err()
         );
-        assert!(state.apply(Action::RemoveHost(old)).is_err());
+        assert!(state.apply(Action::RemoveHost(auto_replaced)).is_err());
         state
             .apply(Action::RemoveHost(state.config.known_hosts[0].clone()))
             .unwrap();

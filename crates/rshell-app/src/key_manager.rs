@@ -962,6 +962,7 @@ impl App {
 
         let config_snapshot = self.config.clone();
         let mut selected = self.keys.selected_host.clone();
+        let mut remove_host: Option<KnownHost> = None;
         settings_view::settings_card(ui, &config_snapshot, |ui| {
             let width = ui.available_width();
             let table_height = (ui.ctx().content_rect().height() - 220.0).clamp(100.0, 360.0);
@@ -969,11 +970,12 @@ impl App {
                 .id_salt("trusted_host_table")
                 .striped(true)
                 .sense(egui::Sense::click())
-                .column(Column::initial((width * 0.26).clamp(100.0, 208.0)).clip(true))
-                .column(Column::exact(56.0))
+                .column(Column::initial((width * 0.24).clamp(100.0, 196.0)).clip(true))
+                .column(Column::exact(54.0))
                 .column(Column::initial(92.0).clip(true))
                 .column(Column::remainder().at_least(72.0).clip(true))
-                .column(Column::initial(114.0).clip(true))
+                .column(Column::initial(80.0).clip(true))
+                .column(Column::exact(56.0))
                 .min_scrolled_height(0.0)
                 .max_scroll_height(table_height)
                 .header(28.0, |mut row| {
@@ -983,6 +985,7 @@ impl App {
                         tr("算法"),
                         tr("SHA-256 指纹"),
                         tr("记录时间"),
+                        tr("操作"),
                     ] {
                         row.col(|ui| {
                             ui.strong(title);
@@ -1064,6 +1067,18 @@ impl App {
                                 );
                             });
                         }
+                        row.col(|ui| {
+                            ui.centered_and_justified(|ui| {
+                                let btn = egui::Button::new(
+                                    RichText::new(tr("删除"))
+                                        .small()
+                                        .color(ui.visuals().error_fg_color),
+                                );
+                                if ui.add(btn).clicked() {
+                                    remove_host = Some(host.clone());
+                                }
+                            });
+                        });
                         if row.response().clicked() {
                             selected = Some(key);
                         }
@@ -1073,6 +1088,21 @@ impl App {
                 ui.weak(tr("尚无已信任的主机"));
             }
         });
+
+        if let Some(target) = remove_host {
+            let target_key = (target.host.clone(), target.port);
+            if selected.as_ref() == Some(&target_key) {
+                selected = None;
+            }
+            if self
+                .host_editor
+                .as_ref()
+                .is_some_and(|e| e.original.host == target.host && e.original.port == target.port)
+            {
+                self.host_editor = None;
+            }
+            self.submit(Action::RemoveHost(target), Pending::Update);
+        }
 
         let host = selected.as_ref().and_then(|(name, port)| {
             self.config
@@ -1212,6 +1242,32 @@ mod tests {
         assert_eq!(editor.original.fingerprint, "SHA256:second");
         assert!(!editor.verified);
         assert_eq!(app.config.known_hosts.len(), 2);
+    }
+
+    #[test]
+    fn host_table_row_delete_button_removes_trusted_host() {
+        let host = |port, fingerprint: &str| KnownHost {
+            host: "host.example.invalid".into(),
+            port,
+            fingerprint: fingerprint.into(),
+            algorithm: "ssh-ed25519".into(),
+            public_key: String::new(),
+            confirmed_at: None,
+        };
+        let config = Config {
+            known_hosts: vec![host(22, "SHA256:first")],
+            ..Default::default()
+        };
+        let (_temp, ctx, mut app) = app(config);
+        app.keys.hosts_open = true;
+        click(&mut app, &ctx, "删除");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.pending.is_empty() {
+            app.poll_store(&ctx);
+            assert!(Instant::now() < deadline, "{}", app.message);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.config.known_hosts.is_empty());
     }
 
     #[test]

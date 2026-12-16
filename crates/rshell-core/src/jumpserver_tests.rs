@@ -598,3 +598,81 @@ fn password_opt_in_is_disabled_for_legacy_settings() {
     let settings: Settings = serde_json::from_value(value).unwrap();
     assert!(!settings.remember_password);
 }
+
+#[tokio::test]
+async fn login_accepts_http_400_mfa_required_and_completes_mfa_flow() {
+    let mut login = Step::post(
+        "api/v1/authentication/auth/",
+        json!({"username":"alice","password":"synthetic-password"}),
+        json!({"error":"mfa_required","msg":"MFA required","data":{"choices":["otp","sms"]}}),
+    );
+    login.status = 400;
+    login.headers = "Set-Cookie: sessionid=test-mfa-session; Path=/; HttpOnly\r\n";
+    let mut verify = Step::post(
+        "api/v1/authentication/mfa/challenge/",
+        json!({"type":"otp","code":"123456"}),
+        json!({"msg":"ok"}),
+    );
+    verify.cookie = true;
+    let mut finish = Step::post("api/v1/authentication/auth/", json!({}), login_response());
+    finish.cookie = true;
+    let (settings, worker) = server(vec![
+        login,
+        verify,
+        finish,
+        Step::get("api/v1/users/profile/permissions/", permissions()),
+    ]);
+    let mut client = Client::new(settings).unwrap();
+    assert!(matches!(
+        client.login("synthetic-password").await.unwrap(),
+        AuthStep::Mfa(choices) if choices == ["otp", "sms"]
+    ));
+    assert!(matches!(
+        client.verify_mfa("otp", "123456").await.unwrap(),
+        AuthStep::LoggedIn
+    ));
+    worker.join().unwrap();
+}
+
+#[tokio::test]
+async fn login_rejects_empty_password_and_maps_common_400_auth_errors() {
+    let cases = [
+        ("password_failed", "用户名或密码错误"),
+        ("block_login", "临时锁定"),
+        ("mfa_unset", "绑定 MFA"),
+        ("mfa_failed", "MFA 验证码错误"),
+    ];
+    let steps = cases
+        .iter()
+        .map(|(code, _)| {
+            let mut step = Step::post(
+                "api/v1/authentication/auth/",
+                json!({"username":"alice","password":"synthetic-password"}),
+                json!({"error":code,"msg":"do-not-echo-secret"}),
+            );
+            step.status = 400;
+            step
+        })
+        .collect();
+    let (settings, worker) = server(steps);
+    let mut client = Client::new(settings).unwrap();
+    assert!(
+        client
+            .login("")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("请输入登录密码")
+    );
+    for (_, expected) in cases {
+        let err = client
+            .login("synthetic-password")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "unexpected error: {err}");
+        assert!(err.contains("HTTP 400"), "missing status: {err}");
+        assert!(!err.contains("do-not-echo-secret"));
+    }
+    worker.join().unwrap();
+}

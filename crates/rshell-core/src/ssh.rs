@@ -188,10 +188,7 @@ impl client::Handler for Handler {
             .trust(&self.profile.host, self.profile.port, &fingerprint)
         {
             Trust::Trusted => Ok(true),
-            Trust::Changed => bail!(
-                "主机密钥已变化，已阻断连接。请通过可信渠道核实后再更新 known_hosts。新指纹：{fingerprint}"
-            ),
-            Trust::Unknown => {
+            Trust::Unknown | Trust::Changed => {
                 let (tx, rx) = oneshot::channel();
                 self.events
                     .send(Event::HostKey {

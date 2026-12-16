@@ -218,6 +218,8 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     ("+ 打开默认 Shell", "+ Open default shell"),
     ("重新连接当前会话", "Reconnect the current session"),
+    ("修改会话", "Edit session"),
+    ("修改当前会话设置", "Edit current session settings"),
     (
         "拖放回工作区以重新停靠",
         "Drag back into the workspace to dock again",
@@ -389,6 +391,7 @@ const ENGLISH: &[(&str, &str)] = &[
         "正在保存首次连接的主机密钥…",
         "Saving host key for first connection…",
     ),
+    ("正在保存主机密钥…", "Saving host key…"),
     (
         "等待 SSH 交互式认证",
         "Waiting for SSH interactive authentication",
@@ -585,6 +588,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "Remember password / passphrase for automatic login",
     ),
     (
+        "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件。",
+        "Press Enter or \"Save & connect\" to save encrypted credentials.",
+    ),
+    (
         "勾选后按 Enter 或「保存并连接」保存到 RShell 加密文件；「仅连接」不保存。",
         "Press Enter or \"Save & connect\" to save encrypted credentials; \"Connect only\" does not save.",
     ),
@@ -775,6 +782,7 @@ const ENGLISH: &[(&str, &str)] = &[
     ("主机", "Host"),
     ("算法", "Algorithm"),
     ("记录时间", "Trusted"),
+    ("操作", "Action"),
     ("尚无已信任的主机", "No trusted hosts yet"),
     ("复制指纹", "Copy fingerprint"),
     ("核验 / 更新 / 移除…", "Verify / Update / Remove…"),
@@ -1632,6 +1640,10 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     ("退出并清除登录…", "Sign out & clear…"),
     ("登录并同步", "Sign in & sync"),
+    (
+        "当前已登录，如需重新登录请先退出登录",
+        "Already signed in. Sign out first to sign in again.",
+    ),
     ("退出 JumpServer 登录？", "Sign out of JumpServer?"),
     (
         "此操作会清除本机保存的登录状态和密码。已连接的终端可继续使用。",

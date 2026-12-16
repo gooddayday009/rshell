@@ -585,6 +585,10 @@ async fn authentication_and_changed_host_key_never_open_listeners() {
         let mut connection = fixture.connect();
         loop {
             match next(&mut connection).await {
+                Event::HostKey { reply, .. } => {
+                    assert!(changed_key);
+                    let _ = reply.send(false);
+                }
                 Event::Connected | Event::Tunnels(_) => {
                     panic!("must not start tunnels before authentication")
                 }

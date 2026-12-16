@@ -152,7 +152,10 @@ fn endpoint(ui: &mut egui::Ui, host: &mut String, port: &mut u16) {
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(host).desired_width(190.0));
         ui.label(tr("端口"));
-        ui.add(egui::DragValue::new(port).range(1..=65535));
+        ui.add_sized(
+            [88.0, ui.spacing().interact_size.y],
+            egui::DragValue::new(port).range(1..=65535),
+        );
     });
 }
 
