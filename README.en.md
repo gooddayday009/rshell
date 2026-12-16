@@ -21,7 +21,7 @@ RShell is a native terminal and SSH client for Windows x64, built with Rust. It 
 - **Switchable local shells**: in "Settings → Session → Default shell", switch to local **Git Bash** (fast startup; requires Git for Windows) or **local PowerShell**, with auto-detection and custom paths.
 - **Seamless local fallback after disconnect**: after a remote session ends, the scrollback is kept by default; press Enter to switch the tab back to the default local shell, or click "Reconnect" to restore the remote connection.
 - **Command-line CLI (`rshell-cli.exe`)**: for local scripts and automation — saved-session commands, SFTP transfer, content-based directory sync, and JumpServer login with second-factor codes and asset operations. Missing login information prompts the caller to ask the user; explicit IP/user/password connections are rejected with a suggestion to use system `ssh`. Disabled by default; enable it explicitly in "Settings → Session". See the [CLI guide](docs/CLI.md).
-- **Local external MCP and audit**: in "Options → MCP settings", external AI clients can attach to bound terminals, with connection and session authorization, command allow/deny lists, a configurable approval switch and local call records. See the [MCP guide](docs/MCP连接方案.md).
+- **Local external MCP and audit**: in "Tools → MCP settings", external AI clients can attach to bound terminals, with connection and session authorization, command allow/deny lists, a configurable approval switch and local call records. See the [MCP guide](docs/MCP连接方案.md).
 - **Local cross-host command history and troubleshooting**: independent of remote server history, locally records executed commands and output excerpts across terminals, CLI, MCP and AI. Automatically ignores edits inside full-screen editors (`vim`, `less`, `htop`), skips password prompts and masks common credentials; press `Ctrl+Shift+H` to open a standalone window for cross-host search, error-only filtering, incident timeline, on-demand row details, safe draft insertion without auto-running, and one-click AI troubleshooting.
 
 ## Other features
@@ -49,7 +49,7 @@ RShell provides two ways to integrate with AI coding and operations tools such a
 | Integration | Best for | Security & permission boundary |
 | --- | --- | --- |
 | **`rshell-cli` + Agent Skill** | Headless remote commands (`exec`), SFTP transfers, SHA-256 directory sync, and JumpServer asset lookup/operations | Must be enabled explicitly in "Settings → Session"; rejects direct IP/password connections; blocks changed host keys; no GUI confirmation dialog per command |
-| **Local external MCP** | Reading the viewport and submitting commands to **already-open** interactive terminal tabs in RShell | Must be enabled and bound to a tab in "Options → MCP settings"; supports read-only/read-write permissions, allow/deny command rules, per-command approval, and audit logs |
+| **Local external MCP** | Reading the viewport and submitting commands to **already-open** interactive terminal tabs in RShell | Must be enabled and bound to a tab in "Tools → MCP settings"; supports read-only/read-write permissions, allow/deny command rules, per-command approval, and audit logs |
 
 ### Option 1: Use `rshell-cli` with an Agent Skill (Codex / Claude Code / Qoder)
 
@@ -107,7 +107,7 @@ RShell provides two ways to integrate with AI coding and operations tools such a
 
 ### Option 2: Connect via local external MCP (Codex / Claude Code / Qoder)
 
-1. In RShell GUI, open **Options → MCP settings**, enable the local service, create a client connection, and configure session permissions and command allow/deny rules.
+1. In RShell GUI, open **Tools → MCP settings**, enable the local service, create a client connection, and configure session permissions and command allow/deny rules.
 2. Switch to the target open terminal tab, return to **Access**, and click **Bind current tab** and **Copy MCP config** (the copied snippet contains absolute paths to `rshell.exe` and the config directory plus the connection UUID).
 3. Add the configuration to your AI tool:
    - **Claude Code**: add the stdio server via CLI (replace the paths and connection UUID with the values copied from RShell):

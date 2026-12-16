@@ -6968,12 +6968,10 @@ impl App {
                                             (tr("重新连接"), 2),
                                             (tr("断开连接"), 3),
                                             (tr("SFTP 文件传输…"), 12),
+                                            (tr("JumpServer 堡垒机配置…"), 15),
                                         ],
                                     ),
-                                    (
-                                        tr("选项(O)"),
-                                        vec![(tr("设置…"), 9), (tr("JumpServer 堡垒机配置…"), 15)],
-                                    ),
+                                    (tr("选项(O)"), vec![(tr("设置…"), 9)]),
                                 ] {
                                     ui.menu_button(title, |ui| {
                                         if title == tr("查看(V)") {
@@ -7056,7 +7054,7 @@ impl App {
                                             }
                                         }
                                         #[cfg(windows)]
-                                        if title == tr("选项(O)")
+                                        if title == tr("工具(T)")
                                             && ui.button(tr("MCP 设置…")).clicked()
                                         {
                                             self.settings = true;
