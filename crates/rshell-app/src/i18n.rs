@@ -424,7 +424,16 @@ const ENGLISH: &[(&str, &str)] = &[
     ("文件夹设置", "Folder settings"),
     ("文件夹名称", "Folder name"),
     ("父文件夹", "Parent folder"),
+    (
+        "连接已取消 · 按回车重新连接",
+        "Connection canceled · Press Enter to reconnect",
+    ),
+    ("按回车重新连接", "Press Enter to reconnect"),
     ("SSH 交互式认证", "SSH interactive authentication"),
+    (
+        "认证未通过，请重新验证。",
+        "Authentication failed. Please try again.",
+    ),
     ("取消连接", "Cancel connection"),
     (
         "默认使用身份验证器（OTP），输入 6 位数字后自动验证。",

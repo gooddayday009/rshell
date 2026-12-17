@@ -15,6 +15,7 @@ enum TestAuth {
     #[default]
     SingleFactor,
     PasswordThenInteractive,
+    Koko,
     KeyThenInteractive,
     InteractiveOnly,
 }
@@ -60,7 +61,7 @@ impl server::Handler for Echo {
         Ok(if user == "tester" && password == "test-only-secret" {
             match self.state.auth {
                 TestAuth::SingleFactor => server::Auth::Accept,
-                TestAuth::PasswordThenInteractive => interactive_required(true),
+                TestAuth::PasswordThenInteractive | TestAuth::Koko => interactive_required(true),
                 TestAuth::InteractiveOnly => interactive_required(false),
                 TestAuth::KeyThenInteractive => server::Auth::reject(),
             }
@@ -95,6 +96,22 @@ impl server::Handler for Echo {
             return Ok(server::Auth::reject());
         }
         let received: Option<Vec<_>> = response.map(Iterator::collect);
+        if matches!(self.state.auth, TestAuth::Koko) {
+            return Ok(match received.as_deref() {
+                None => Partial {
+                    name: "".into(),
+                    instructions: "Please Select MFA Option".into(),
+                    prompts: Cow::Borrowed(&[(Cow::Borrowed("1. OTP\nOption> "), true)]),
+                },
+                Some([option]) if option.as_ref() == b"1" => Partial {
+                    name: "".into(),
+                    instructions: "Please Enter MFA Code.".into(),
+                    prompts: Cow::Borrowed(&[(Cow::Borrowed("[OTP Code]: "), true)]),
+                },
+                Some([code]) if code.as_ref() == b"012345" => Accept,
+                _ => interactive_required(false),
+            });
+        }
         let action = match (self.interactive_round, received.as_deref()) {
             (0, None) => Partial {
                 name: "SSH verification".into(),
@@ -361,6 +378,7 @@ async fn interactive_prompt(
                 instructions,
                 prompts,
                 reply,
+                ..
             } => {
                 return (name, instructions, prompts, reply);
             }
@@ -430,6 +448,43 @@ async fn ssh_interactive_auth_accepts_password_key_and_keyboard_only() {
         drop(connection);
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn ssh_interactive_auth_koko_reopens_after_rejection() {
+    let (profile, config, state, server) = server_with_auth(TestAuth::Koko).await;
+    let output = Arc::new(Mutex::new(vec![]));
+    let mut connection = ssh::connect(
+        &tokio::runtime::Handle::current(),
+        profile,
+        "test-only-secret".into(),
+        config,
+        Sink(output.clone()),
+    );
+    for (index, answer) in ["1", "000000", "1", "012345"].into_iter().enumerate() {
+        loop {
+            match next(&mut connection).await {
+                Event::Status(_) => continue,
+                Event::AuthChallenge {
+                    retry,
+                    instructions,
+                    reply,
+                    ..
+                } => {
+                    assert_eq!(retry, index == 2);
+                    assert_eq!(instructions == "Please Select MFA Option", index % 2 == 0);
+                    assert!(output.lock().unwrap().is_empty());
+                    reply.send(vec![Zeroizing::new(answer.into())]).unwrap();
+                    break;
+                }
+                _ => panic!("expected fresh MFA challenge"),
+            }
+        }
+    }
+    connected(&mut connection).await;
+    assert_eq!(state.auth_calls.load(Ordering::SeqCst), 1);
+    drop(connection);
+    server.abort();
 }
 
 #[tokio::test]

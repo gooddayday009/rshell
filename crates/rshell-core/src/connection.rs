@@ -18,6 +18,7 @@ pub enum Event {
         reply: oneshot::Sender<bool>,
     },
     AuthChallenge {
+        retry: bool,
         name: String,
         instructions: String,
         prompts: Vec<russh::client::Prompt>,

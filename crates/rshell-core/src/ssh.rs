@@ -389,17 +389,23 @@ async fn authenticate_interactive(
 ) -> Result<()> {
     use client::KeyboardInteractiveAuthResponse::{Failure, InfoRequest, Success};
     let network_timeout = Duration::from_secs(30);
-    let mut response = tokio::time::timeout(
-        network_timeout,
-        session.authenticate_keyboard_interactive_start(username, None::<String>),
-    )
-    .await
-    .context("等待 SSH 认证挑战超时")?
-    .context("无法开始 SSH 交互式认证")?;
+    let mut response = None;
+    let mut retry = false;
+    let mut code_submitted = false;
     let mut answered_rounds = 0;
     let mut empty_rounds = 0u8;
     loop {
-        let (name, instructions, prompts) = match response {
+        let challenge = match response.take() {
+            Some(response) => response,
+            None => tokio::time::timeout(
+                network_timeout,
+                session.authenticate_keyboard_interactive_start(username, None::<String>),
+            )
+            .await
+            .context("等待 SSH 认证挑战超时")?
+            .context("无法开始 SSH 交互式认证")?,
+        };
+        let (name, instructions, prompts) = match challenge {
             Success => return Ok(()),
             Failure {
                 partial_success: true,
@@ -407,8 +413,17 @@ async fn authenticate_interactive(
             } => {
                 bail!("SSH 交互式验证已通过，但服务器要求继续认证")
             }
+            Failure {
+                remaining_methods, ..
+            } if code_submitted && remaining_methods.contains(&MethodKind::KeyboardInteractive) => {
+                // Request a fresh challenge only after a user-supplied MFA code.
+                // The enclosing timeout covers all attempts, including retries.
+                code_submitted = false;
+                retry = true;
+                continue;
+            }
             Failure { .. } => {
-                bail!("SSH 交互式认证失败：服务器拒绝认证，已提交 {answered_rounds} 轮应答")
+                bail!("服务器拒绝认证，已提交 {answered_rounds} 轮应答")
             }
             InfoRequest {
                 name,
@@ -424,9 +439,16 @@ async fn authenticate_interactive(
             Vec::new()
         } else {
             empty_rounds = 0;
+            if count > 0 {
+                code_submitted = instructions.trim() == "Please Enter MFA Code."
+                    && count == 1
+                    && prompts[0].prompt.trim().starts_with('[')
+                    && prompts[0].prompt.trim().ends_with(" Code]:");
+            }
             let (reply, answers) = oneshot::channel();
             events
                 .send(Event::AuthChallenge {
+                    retry: std::mem::take(&mut retry),
                     name,
                     instructions,
                     prompts,
@@ -452,13 +474,15 @@ async fn authenticate_interactive(
         events
             .send(Event::Status("等待服务器确认 SSH 认证".into()))
             .await?;
-        response = tokio::time::timeout(
-            network_timeout,
-            session.authenticate_keyboard_interactive_respond(responses),
-        )
-        .await
-        .with_context(|| format!("等待 SSH 认证结果超时，已提交 {answered_rounds} 轮应答"))?
-        .with_context(|| format!("读取 SSH 认证结果失败，已提交 {answered_rounds} 轮应答"))?;
+        response = Some(
+            tokio::time::timeout(
+                network_timeout,
+                session.authenticate_keyboard_interactive_respond(responses),
+            )
+            .await
+            .with_context(|| format!("等待 SSH 认证结果超时，已提交 {answered_rounds} 轮应答"))?
+            .with_context(|| format!("读取 SSH 认证结果失败，已提交 {answered_rounds} 轮应答"))?,
+        );
     }
 }
 

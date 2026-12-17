@@ -505,6 +505,7 @@ pub struct HostPrompt {
 }
 
 struct SshAuthPrompt {
+    retry: bool,
     name: String,
     instructions: String,
     prompts: Vec<(String, bool)>,
@@ -529,6 +530,7 @@ impl SshAuthPrompt {
     ) -> Self {
         let count = prompts.len();
         let mut prompt = Self {
+            retry: false,
             name,
             instructions,
             prompts,
@@ -693,7 +695,8 @@ pub struct Tab {
     pub local: bool,
     local_shell: rshell_core::local::Shell,
     remote_target: Option<(Profile, Option<jumpserver_view::SessionRef>)>,
-    return_to_shell: bool,
+    enter_requested: bool,
+    retry_on_enter: bool,
     pub font_size_override: Option<f32>,
     pub id: Uuid,
     pub profile: Profile,
@@ -735,6 +738,7 @@ fn receive_ssh_auth_challenge(
     prompt: SshAuthPrompt,
 ) {
     if let Some(pending) = ssh_auth_pending_code.take()
+        && !prompt.retry
         && let SshAuthKind::KokoCode(method) = classify_ssh_auth(&prompt)
         && method.eq_ignore_ascii_case(&pending.method)
     {
@@ -749,6 +753,18 @@ fn receive_ssh_auth_challenge(
 }
 
 impl Tab {
+    fn can_disconnect(&self) -> bool {
+        !self.local && !self.finished && self.connection.is_some()
+    }
+
+    fn disconnect_label(&self) -> &'static str {
+        if self.can_disconnect() && !self.connected {
+            tr("取消连接")
+        } else {
+            tr("断开连接")
+        }
+    }
+
     fn connection_icon(&self, dark: bool) -> egui::Image<'static> {
         use crate::composer_icons::{Icon, image};
         let (icon, light_color, dark_color) = if self.connected {
@@ -897,6 +913,9 @@ impl Tab {
             });
             ui.separator();
 
+            if prompt.retry {
+                ui.colored_label(ui.visuals().warn_fg_color, tr("认证未通过，请重新验证。"));
+            }
             let mut enter = false;
             let mut otp_inline_mode = false;
             let mut otp_changed = false;
@@ -1199,6 +1218,9 @@ impl Tab {
                 && modal.is_top_modal
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
         {
+            if let Some(connection) = &self.connection {
+                connection.disconnect();
+            }
             self.ssh_auth_prompt = None;
             self.ssh_auth_waiting = false;
             self.ssh_auth_pending_code = None;
@@ -1305,7 +1327,7 @@ impl Tab {
     pub fn input(&mut self, bytes: Vec<u8>) {
         if self.finished && !self.connected {
             if bytes == b"\r" {
-                self.return_to_shell = true;
+                self.enter_requested = true;
             }
             return;
         }
@@ -3019,7 +3041,8 @@ impl App {
             local: false,
             local_shell: rshell_core::local::Shell::System,
             remote_target: None,
-            return_to_shell: false,
+            enter_requested: false,
+            retry_on_enter: false,
             font_size_override: None,
             id: Uuid::new_v4(),
             title: profile.name.clone(),
@@ -3415,10 +3438,19 @@ impl App {
         let actions: Vec<_> = self
             .tabs
             .iter_mut()
-            .filter_map(|tab| std::mem::take(&mut tab.return_to_shell).then_some(tab.id))
+            .filter_map(|tab| std::mem::take(&mut tab.enter_requested).then_some(tab.id))
             .collect();
         for id in actions {
-            self.start_shell(ctx, Some(id));
+            if let Some(index) = self
+                .tabs
+                .iter()
+                .position(|tab| tab.id == id && tab.retry_on_enter)
+            {
+                self.active = index;
+                self.chrome_action(2, ctx);
+            } else {
+                self.start_shell(ctx, Some(id));
+            }
         }
     }
 
@@ -3623,26 +3655,29 @@ impl App {
                             });
                         }
                         ssh::Event::AuthChallenge {
+                            retry,
                             name,
                             instructions,
                             prompts,
                             reply,
                         } => {
+                            let mut prompt = SshAuthPrompt::new(
+                                ssh_auth_text(&name),
+                                ssh_auth_text(&instructions),
+                                prompts
+                                    .into_iter()
+                                    .map(|p| (ssh_auth_text(&p.prompt), p.echo))
+                                    .collect(),
+                                reply,
+                            );
+                            prompt.retry = retry;
                             receive_ssh_auth_challenge(
                                 &mut tab.status,
                                 &mut tab.ssh_auth_prompt,
                                 &mut tab.ssh_auth_waiting,
                                 &mut tab.ssh_auth_pending_code,
                                 true,
-                                SshAuthPrompt::new(
-                                    ssh_auth_text(&name),
-                                    ssh_auth_text(&instructions),
-                                    prompts
-                                        .into_iter()
-                                        .map(|p| (ssh_auth_text(&p.prompt), p.echo))
-                                        .collect(),
-                                    reply,
-                                ),
+                                prompt,
                             );
                         }
                         ssh::Event::Finished(result) => {
@@ -3655,12 +3690,16 @@ impl App {
                                 jump_reconnects.push(reference);
                             }
                             tab.connected = false;
+                            tab.retry_on_enter = !tab.local && !remote_finished;
                             tab.finished = true;
                             tab.host_prompt = None;
                             tab.ssh_auth_prompt = None;
                             tab.ssh_auth_waiting = false;
                             tab.ssh_auth_pending_code = None;
                             tab.status = match result {
+                                Ok(()) if tab.retry_on_enter => {
+                                    "连接已取消 · 按回车重新连接".into()
+                                }
                                 Ok(()) => "已断开 · 按回车进入默认 Shell".into(),
                                 Err(error) => {
                                     if !tab.local && tab.profile.protocol != Protocol::Serial {
@@ -3671,7 +3710,11 @@ impl App {
                                         };
                                         connection_error = Some(format!("{stage}：{error}"));
                                     }
-                                    format!("{error} · 按回车进入默认 Shell")
+                                    if tab.retry_on_enter {
+                                        format!("{error} · {}", tr("按回车重新连接"))
+                                    } else {
+                                        format!("{error} · 按回车进入默认 Shell")
+                                    }
                                 }
                             };
                             self.ai_command = None;
@@ -5461,10 +5504,10 @@ impl App {
                                                             }
                                                             if ui
                                                                 .add_enabled(
-                                                                    !tab.local && tab.connected,
-                                                                    egui::Button::new(tr(
-                                                                        "断开连接",
-                                                                    )),
+                                                                    tab.can_disconnect(),
+                                                                    egui::Button::new(
+                                                                        tab.disconnect_label(),
+                                                                    ),
                                                                 )
                                                                 .clicked()
                                                             {
@@ -7002,7 +7045,12 @@ impl App {
                                         tr("工具(T)"),
                                         vec![
                                             (tr("重新连接"), 2),
-                                            (tr("断开连接"), 3),
+                                            (
+                                                self.tabs
+                                                    .get(self.active)
+                                                    .map_or(tr("断开连接"), Tab::disconnect_label),
+                                                3,
+                                            ),
                                             (tr("SFTP 文件传输…"), 12),
                                             (tr("JumpServer 堡垒机配置…"), 15),
                                         ],
@@ -7195,10 +7243,10 @@ impl App {
                             egui::pos2(row1_rect.right() - controls_w - 4.0, row1_rect.bottom()),
                         );
                         let can_reconnect = self.tabs.get(self.active).is_some_and(|t| !t.local);
-                        let can_disconnect = self
-                            .tabs
-                            .get(self.active)
-                            .is_some_and(|t| !t.local && t.connected);
+                        let active_tab = self.tabs.get(self.active);
+                        let can_disconnect = active_tab.is_some_and(Tab::can_disconnect);
+                        let disconnect_label =
+                            active_tab.map_or(tr("断开连接"), Tab::disconnect_label);
                         ui.scope_builder(
                             egui::UiBuilder::new()
                                 .id_salt("modern_header_right")
@@ -7263,7 +7311,7 @@ impl App {
                                 if ui
                                     .add_enabled_ui(can_disconnect, |ui| {
                                         icon_button(ui, Icon::Disconnect, 0.92)
-                                            .on_hover_text(tr("断开连接"))
+                                            .on_hover_text(disconnect_label)
                                     })
                                     .inner
                                     .clicked()
@@ -8304,7 +8352,13 @@ mod tests {
             Err(oneshot::error::TryRecvError::Empty)
         ));
         draw(&mut tab, vec![]);
-        draw(&mut tab, vec![egui::Event::Text("01234".into())]);
+        tab.ssh_auth_prompt.as_mut().unwrap().retry = true;
+        let retry = draw(&mut tab, vec![egui::Event::Text("01234".into())]);
+        assert!(
+            collect_labels(&retry)
+                .iter()
+                .any(|text| text == "认证未通过，请重新验证。")
+        );
         assert!(matches!(
             answers_retry.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
@@ -9092,9 +9146,9 @@ mod tests {
         tab.terminal.lock().unwrap().feed(b"old-output");
         tab.input(b"ignored".to_vec());
         tab.input(b"\rwhoami\r".to_vec());
-        assert!(!tab.return_to_shell);
+        assert!(!tab.enter_requested);
         tab.input(b"\r".to_vec());
-        assert!(tab.return_to_shell);
+        assert!(tab.enter_requested);
         assert!(
             tab.terminal
                 .lock()
@@ -9115,7 +9169,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_terminal_diagnostics_show_resolved_peer_and_handshake_failure() {
+    fn ssh_terminal_diagnostics_show_handshake_failure_and_allow_cancel_on_retry() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
         let temp = tempfile::tempdir_in(root).unwrap();
         let ctx = egui::Context::default();
@@ -9166,6 +9220,45 @@ mod tests {
         connection_diagnostic(&mut terminal, "\x1b[2Jpassword=hidden-value");
         assert!(terminal.find("SSH 目标", None, false).is_some());
         assert!(terminal.find("hidden-value", None, false).is_none());
+        drop(terminal);
+        let tab = &mut app.tabs[app.active];
+        let id = tab.id;
+        assert!(tab.status.contains("按回车重新连接"));
+        tab.input(b"\r".to_vec());
+        app.poll_shell_actions(&ctx);
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!(editor.reconnect_tab, Some(id));
+        assert_eq!(editor.profile.port, port);
+        assert!(editor.connect_after_load);
+        assert!(!app.tabs[app.active].local);
+        assert!(!app.tabs[app.active].can_disconnect());
+
+        // Keep the TCP peer open without sending an SSH banner.
+        let profile = app.editor.take().unwrap().profile.clone();
+        app.config.session_options.confirm_disconnect = true;
+        app.start_connection(&ctx, profile, String::new(), Some(id));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (_peer, _) = loop {
+            if let Ok(peer) = listener.accept() {
+                break peer;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        app.poll();
+        let tab = &app.tabs[app.active];
+        assert!(tab.can_disconnect() && !tab.connected);
+        assert_eq!(tab.disconnect_label(), "取消连接");
+        app.chrome_action(3, &ctx);
+        assert!(app.pending_disconnect.is_none());
+        while !app.tabs[app.active].finished {
+            app.poll();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let tab = &app.tabs[app.active];
+        assert!(!tab.can_disconnect());
+        assert!(tab.retry_on_enter && tab.status.contains("连接已取消"));
     }
 
     #[test]
