@@ -642,7 +642,7 @@ fn ssh_mfa_option_title(raw: &str) -> String {
 
 fn ssh_mfa_select_notice(raw: &str) -> &'static str {
     if is_koko_otp_method(raw) {
-        tr("默认使用身份验证器（OTP），请打开验证器 App 查看动态验证码并直接输入。")
+        tr("默认使用身份验证器（OTP），输入 6 位数字后自动验证。")
     } else if is_koko_email_method(raw) {
         tr("选择邮件验证后将向绑定邮箱发送验证码，点击「发送邮件验证码」后请前往邮箱查收邮件。")
     } else if is_koko_sms_method(raw) {
@@ -654,7 +654,7 @@ fn ssh_mfa_select_notice(raw: &str) -> &'static str {
 
 fn ssh_mfa_code_notice(raw: &str) -> &'static str {
     if is_koko_otp_method(raw) {
-        tr("请打开验证器 App 查看动态验证码并在下方输入。")
+        tr("请输入验证器 App 中的动态验证码，输满 6 位数字后自动验证。")
     } else if is_koko_email_method(raw) {
         tr("验证码已发送，请前往绑定邮箱查收邮件，并在下方输入邮件验证码。")
     } else if is_koko_sms_method(raw) {
@@ -899,6 +899,7 @@ impl Tab {
 
             let mut enter = false;
             let mut otp_inline_mode = false;
+            let mut otp_changed = false;
             let mut combo_open = false;
             let mut submit_label = tr("继续");
 
@@ -968,6 +969,7 @@ impl Tab {
                                 .show(ui);
                             // egui records plaintext undo snapshots even for password inputs.
                             input.state.clear_undoer();
+                            otp_changed = input.response.changed();
                             if std::mem::take(&mut prompt.needs_focus) {
                                 input.response.request_focus();
                             }
@@ -1049,6 +1051,7 @@ impl Tab {
                             .show(ui);
                         // egui records plaintext undo snapshots even for password inputs.
                         input.state.clear_undoer();
+                        otp_changed = is_koko_otp_method(method) && input.response.changed();
                         if std::mem::take(&mut prompt.needs_focus) {
                             input.response.request_focus();
                         }
@@ -1155,6 +1158,11 @@ impl Tab {
                     });
             }
 
+            let auto_submit = otp_changed
+                && prompt.answers.first().is_some_and(|answer| {
+                    let code = answer.trim();
+                    code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
+                });
             let can_submit = if koko_options.is_some() && !otp_inline_mode {
                 true
             } else {
@@ -1175,8 +1183,8 @@ impl Tab {
                     let primary = egui::Button::new(RichText::new(submit_label).strong().color(fg))
                         .fill(accent)
                         .stroke(egui::Stroke::new(1.0, accent));
-                    let submit =
-                        ui.add_enabled(can_submit, primary).clicked() || (can_submit && enter);
+                    let submit = ui.add_enabled(can_submit, primary).clicked()
+                        || (can_submit && (enter || auto_submit));
                     let cancel = ui.button(tr("取消连接")).clicked();
                     (submit, cancel, otp_inline_mode, combo_open)
                 })
@@ -8268,7 +8276,6 @@ mod tests {
                 .iter()
                 .all(|text| !text.contains("012345"))
         );
-        draw(&mut tab, vec![key(egui::Key::Enter)]);
         assert_eq!(answers1.try_recv().unwrap()[0].as_str(), "2");
         assert!(tab.ssh_auth_prompt.is_none());
 
@@ -8296,7 +8303,15 @@ mod tests {
             answers_retry.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        tab.ssh_auth_prompt = None;
+        draw(&mut tab, vec![]);
+        draw(&mut tab, vec![egui::Event::Text("01234".into())]);
+        assert!(matches!(
+            answers_retry.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        draw(&mut tab, vec![egui::Event::Text("5".into())]);
+        assert_eq!(answers_retry.try_recv().unwrap()[0].as_str(), "012345");
+        assert!(tab.ssh_auth_prompt.is_none());
 
         // Round 2 for EMAIL/custom types & generic SSH prompts preserve expected behavior.
         for (instructions, label, echo, pasted, expected, masked, expected_hint) in [
@@ -8359,6 +8374,7 @@ mod tests {
             }
             assert!(labels.iter().any(|text| text == "SSH 交互式认证"));
             assert!(labels.iter().any(|text| text == "取消连接"));
+            assert!(tab.ssh_auth_prompt.is_some());
             draw(&mut tab, vec![key(egui::Key::Enter)]);
             assert_eq!(answers.try_recv().unwrap()[0].as_str(), expected);
             assert!(tab.ssh_auth_prompt.is_none());

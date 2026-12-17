@@ -427,8 +427,8 @@ const ENGLISH: &[(&str, &str)] = &[
     ("SSH 交互式认证", "SSH interactive authentication"),
     ("取消连接", "Cancel connection"),
     (
-        "默认使用身份验证器（OTP），请打开验证器 App 查看动态验证码并直接输入。",
-        "Authenticator (OTP) is selected by default. Open your authenticator app and enter the code below.",
+        "默认使用身份验证器（OTP），输入 6 位数字后自动验证。",
+        "Authenticator (OTP) is selected by default. The code is submitted automatically after 6 digits.",
     ),
     (
         "选择邮件验证后将向绑定邮箱发送验证码，点击「发送邮件验证码」后请前往邮箱查收邮件。",
@@ -443,8 +443,8 @@ const ENGLISH: &[(&str, &str)] = &[
         "After selecting this method, follow the next prompt from the server to finish MFA.",
     ),
     (
-        "请打开验证器 App 查看动态验证码并在下方输入。",
-        "Open your authenticator app and enter the code below.",
+        "请输入验证器 App 中的动态验证码，输满 6 位数字后自动验证。",
+        "Enter the code from your authenticator app. It is submitted automatically after 6 digits.",
     ),
     (
         "验证码已发送，请前往绑定邮箱查收邮件，并在下方输入邮件验证码。",
