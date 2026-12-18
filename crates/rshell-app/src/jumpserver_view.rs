@@ -137,6 +137,11 @@ impl State {
     pub fn modal_open(&self) -> bool {
         self.open || self.logout_confirmation || self.choice.is_some() || !self.mfa.is_empty()
     }
+    pub fn wipe_secrets(&mut self) {
+        self.password.zeroize();
+        self.code.zeroize();
+        self.input_secret.zeroize();
+    }
     fn authenticated(&self) -> bool {
         self.client.as_ref().is_some_and(Client::logged_in)
     }
@@ -1045,7 +1050,7 @@ impl App {
                                                                 &mut state.draft.ssh_port,
                                                             )
                                                             .range(1..=65535),
-                                                        );
+                                                        ).on_hover_cursor(egui::CursorIcon::Text);
                                                     },
                                                 );
                                             });
@@ -1116,6 +1121,7 @@ impl App {
                                                             .password(true)
                                                             .hint_text(hint),
                                                         );
+                                                        settings_view::password_length(ui, &state.password);
                                                     },
                                                 );
                                             });
@@ -1537,6 +1543,7 @@ impl App {
                                 action = 7;
                             }
                         });
+                        settings_view::password_length(ui, &state.code);
                     });
 
                     if busy || state.status == "验证码已发送" {
@@ -1806,6 +1813,7 @@ impl App {
                                     egui::TextEdit::singleline(&mut *self.jumpserver.input_secret)
                                         .password(true),
                                 );
+                                settings_view::password_length(ui, &self.jumpserver.input_secret);
                             }
                         }
                     });

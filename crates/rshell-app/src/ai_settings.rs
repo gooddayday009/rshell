@@ -8,6 +8,12 @@ pub(super) struct AiEditor {
     error: String,
 }
 
+impl AiEditor {
+    pub(super) fn wipe(&mut self) {
+        self.key.zeroize();
+    }
+}
+
 pub(super) struct AiCommand {
     tab_id: Uuid,
     workspace_tab: Option<Uuid>,
@@ -1602,6 +1608,7 @@ impl App {
                                         .hint_text(tr("留空保留已保存的密钥")),
                                 );
                                 ui.end_row();
+                                settings_view::password_length_row(ui, &editor.key);
                             });
                         ui.add_space(4.0);
                         ui.checkbox(

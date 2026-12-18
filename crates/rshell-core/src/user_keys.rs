@@ -39,7 +39,42 @@ fn is_managed_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V2)
 }
 
-fn read_managed_raw(bytes: &[u8]) -> Result<(Uuid, String, PrivateKey)> {
+#[cfg(windows)]
+fn vault_for_keys_dir(keys_dir: &Path) -> std::sync::Arc<crate::vault::Vault> {
+    if keys_dir.join(crate::vault::MASTER_KEY_FILE).exists()
+        || keys_dir.join("config.json").exists()
+    {
+        return crate::vault::Vault::for_dir(keys_dir);
+    }
+    if let Some(parent) = keys_dir.parent().filter(|p| !p.as_os_str().is_empty())
+        && (parent.join(crate::vault::MASTER_KEY_FILE).exists()
+            || parent.join("config.json").exists()
+            || keys_dir.file_name().is_some_and(|n| n == "keys"))
+    {
+        return crate::vault::Vault::for_dir(parent);
+    }
+    crate::vault::Vault::for_dir(keys_dir)
+}
+
+#[cfg(windows)]
+fn open_managed_payload(keys_dir: &Path, id: Uuid, stored: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    if crate::vault::is_pq2(stored) {
+        let local_vault = vault_for_keys_dir(keys_dir);
+        if let Some(env_kid) = crate::vault::pq2_key_id(stored)
+            && local_vault.current_key_id().ok() != Some(env_kid)
+            && let Some(matched) = crate::vault::Vault::find_by_key_id(&env_kid)
+        {
+            return matched.open_pq2(id.as_bytes(), stored);
+        }
+        return local_vault.open_pq2(id.as_bytes(), stored);
+    }
+    if stored.starts_with(crate::credentials::windows_password_encryption::MAGIC) {
+        return crate::credentials::windows_password_encryption::open(id.as_bytes(), stored);
+    }
+    crate::credentials::crypt(id, stored, false)
+}
+
+fn read_managed_raw(key_path: &Path, bytes: &[u8]) -> Result<(Uuid, String, PrivateKey)> {
     let (v2, rest) = if let Some(rest) = bytes.strip_prefix(MAGIC_V2) {
         (true, rest)
     } else if let Some(rest) = bytes.strip_prefix(MAGIC) {
@@ -52,12 +87,14 @@ fn read_managed_raw(bytes: &[u8]) -> Result<(Uuid, String, PrivateKey)> {
     }
     let id = Uuid::from_slice(&rest[..16])?;
     let stored = &rest[16..];
+    let keys_dir = key_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     #[cfg(windows)]
-    let plain = if stored.starts_with(crate::credentials::windows_password_encryption::MAGIC) {
-        crate::credentials::windows_password_encryption::open(id.as_bytes(), stored)?
-    } else {
-        crate::credentials::crypt(id, stored, false)?
-    };
+    let plain = open_managed_payload(keys_dir, id, stored)?;
+    #[cfg(not(windows))]
+    let _ = keys_dir;
     #[cfg(not(windows))]
     let plain = crate::credentials::crypt(id, stored, false)?;
     if v2 {
@@ -80,7 +117,7 @@ fn read_managed_raw(bytes: &[u8]) -> Result<(Uuid, String, PrivateKey)> {
     }
 }
 
-fn encode_managed_v2(id: Uuid, name: &str, key: &PrivateKey) -> Result<Vec<u8>> {
+fn encode_managed_v2(keys_dir: &Path, id: Uuid, name: &str, key: &PrivateKey) -> Result<Vec<u8>> {
     let plain_pem = key.to_openssh(ssh_key::LineEnding::LF)?;
     let name_bytes = name.as_bytes();
     let name_len = u16::try_from(name_bytes.len()).context("密钥名称过长")?;
@@ -89,7 +126,9 @@ fn encode_managed_v2(id: Uuid, name: &str, key: &PrivateKey) -> Result<Vec<u8>> 
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(plain_pem.as_bytes());
     #[cfg(windows)]
-    let encrypted = crate::credentials::windows_password_encryption::seal(id.as_bytes(), &payload)?;
+    let encrypted = vault_for_keys_dir(keys_dir).seal_pq2(id.as_bytes(), &payload)?;
+    #[cfg(not(windows))]
+    let _ = keys_dir;
     #[cfg(not(windows))]
     let encrypted = crate::credentials::crypt(id, &payload, true)?;
     let mut out = Vec::with_capacity(MAGIC_V2.len() + 16 + encrypted.len());
@@ -110,9 +149,10 @@ fn decrypt_if_needed(key: PrivateKey, password: Option<&str>) -> Result<PrivateK
 }
 
 pub fn load(path: impl AsRef<Path>, password: Option<&str>) -> Result<PrivateKey> {
-    let bytes = read_bounded(path.as_ref())?;
+    let path = path.as_ref();
+    let bytes = read_bounded(path)?;
     if is_managed_bytes(&bytes) {
-        let (_, _, key) = read_managed_raw(&bytes)?;
+        let (_, _, key) = read_managed_raw(path, &bytes)?;
         return decrypt_if_needed(key, password);
     }
     let text = std::str::from_utf8(&bytes).context("私钥必须是 OpenSSH 或 PEM 文本格式")?;
@@ -159,7 +199,7 @@ pub fn save_with_password(
         key = key.encrypt(&mut rand::rng(), password)?;
     }
     let id = Uuid::new_v4();
-    let encoded = encode_managed_v2(id, trimmed, &key)?;
+    let encoded = encode_managed_v2(directory, id, trimmed, &key)?;
     fs::create_dir_all(directory)?;
     let path = directory.join(format!("{id}.rkey"));
     let result = (|| -> Result<()> {
@@ -184,7 +224,7 @@ pub fn change_password(
     new_password: Option<&str>,
 ) -> Result<()> {
     let bytes = read_bounded(path)?;
-    let (id, name, raw_key) = read_managed_raw(&bytes)?;
+    let (id, name, raw_key) = read_managed_raw(path, &bytes)?;
     let mut key = decrypt_if_needed(raw_key, current_password)?;
     if !name.is_empty() {
         key.set_comment(name.as_str());
@@ -192,7 +232,11 @@ pub fn change_password(
     if let Some(password) = new_password.filter(|p| !p.is_empty()) {
         key = key.encrypt(&mut rand::rng(), password)?;
     }
-    let encoded = encode_managed_v2(id, &name, &key)?;
+    let keys_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let encoded = encode_managed_v2(keys_dir, id, &name, &key)?;
     let tmp = path.with_extension(format!("rkey.{}.tmp", Uuid::new_v4()));
     let write_tmp = (|| -> Result<()> {
         let mut file = fs::OpenOptions::new()
@@ -230,7 +274,7 @@ pub fn list(directory: &Path) -> Result<Vec<KeyInfo>> {
         let Ok(bytes) = read_bounded(&path) else {
             continue;
         };
-        let Ok((_, name, key)) = read_managed_raw(&bytes) else {
+        let Ok((_, name, key)) = read_managed_raw(&path, &bytes) else {
             continue;
         };
         let bits = match key.public_key().key_data() {
@@ -275,6 +319,53 @@ pub fn export_private(
     file.write_all(pem.as_bytes())?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn migrate_directory_to_pq2(
+    keys_dir: &Path,
+    current_key_id: &[u8; 16],
+) -> Result<usize> {
+    if !keys_dir.exists() {
+        return Ok(0);
+    }
+    let mut migrated = 0usize;
+    for entry in fs::read_dir(keys_dir)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "rkey") {
+            continue;
+        }
+        let bytes = read_bounded(&path)?;
+        if !is_managed_bytes(&bytes) {
+            continue;
+        }
+        if let Some(rest) = bytes.strip_prefix(MAGIC_V2)
+            && rest.len() >= 16
+            && crate::vault::pq2_key_id(&rest[16..]) == Some(*current_key_id)
+        {
+            continue;
+        }
+        let (id, name, raw_key) = read_managed_raw(&path, &bytes)?;
+        let encoded = encode_managed_v2(keys_dir, id, &name, &raw_key)?;
+        let tmp = path.with_extension(format!("rkey.{}.tmp", Uuid::new_v4()));
+        let write_res = (|| -> Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            file.write_all(&encoded)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &path)?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        migrated += 1;
+    }
+    Ok(migrated)
 }
 
 #[cfg(test)]
@@ -333,10 +424,7 @@ mod tests {
         {
             let raw = fs::read(&path).unwrap();
             assert!(raw.starts_with(MAGIC_V2));
-            assert!(
-                raw[MAGIC_V2.len() + 16..]
-                    .starts_with(crate::credentials::windows_password_encryption::MAGIC)
-            );
+            assert!(raw[MAGIC_V2.len() + 16..].starts_with(crate::vault::PQ2_MAGIC));
             let mut tampered_id = raw.clone();
             tampered_id[MAGIC_V2.len()] ^= 1;
             let tampered_path = dir.path().join("tampered-id.rkey");
@@ -385,10 +473,7 @@ mod tests {
         #[cfg(windows)]
         {
             let raw = fs::read(&path).unwrap();
-            assert!(
-                raw[MAGIC_V2.len() + 16..]
-                    .starts_with(crate::credentials::windows_password_encryption::MAGIC)
-            );
+            assert!(raw[MAGIC_V2.len() + 16..].starts_with(crate::vault::PQ2_MAGIC));
         }
         assert!(list(dir.path()).unwrap()[0].encrypted);
         assert!(load(&path, None).is_err());
@@ -429,5 +514,30 @@ mod tests {
             plain_key.public_key()
         );
         assert!(list(dir.path()).unwrap()[0].encrypted);
+
+        // Verify legacy RSHELL-PQ-1 key also loads and migrates to RSHELL-PQ-2 without user passphrase.
+        let pq1_encrypted =
+            crate::credentials::windows_password_encryption::seal(id.as_bytes(), &payload).unwrap();
+        let mut pq1_raw = Vec::new();
+        pq1_raw.extend_from_slice(MAGIC_V2);
+        pq1_raw.extend_from_slice(id.as_bytes());
+        pq1_raw.extend_from_slice(&pq1_encrypted);
+        fs::write(&path, &pq1_raw).unwrap();
+        assert_eq!(
+            load(&path, Some("legacy-pass")).unwrap().public_key(),
+            plain_key.public_key()
+        );
+
+        let vault = vault_for_keys_dir(dir.path());
+        let key_id = vault.current_key_id().unwrap();
+        assert_eq!(migrate_directory_to_pq2(dir.path(), &key_id).unwrap(), 1);
+        assert_eq!(migrate_directory_to_pq2(dir.path(), &key_id).unwrap(), 0);
+        assert!(
+            fs::read(&path).unwrap()[MAGIC_V2.len() + 16..].starts_with(crate::vault::PQ2_MAGIC)
+        );
+        assert_eq!(
+            load(&path, Some("legacy-pass")).unwrap().public_key(),
+            plain_key.public_key()
+        );
     }
 }

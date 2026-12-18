@@ -484,12 +484,12 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     ("设置导出主密码", "Set export master password"),
     (
-        "导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。",
-        "The export file contains session configs and saved SSH passwords. This master password is required to import.",
+        "导出文件包含目录、会话配置和已保存的 SSH 密码。导入时需要此主密码。",
+        "The export file contains folders, session configs and saved SSH passwords. This master password is required to import.",
     ),
     (
-        "至少 16 个字符，最多 1024 字节。",
-        "At least 16 characters, up to 1024 bytes.",
+        "至少 8 个字符，最多 1024 字节。",
+        "At least 8 characters, up to 1024 bytes.",
     ),
     ("输入导出时设置的主密码", "Enter the export master password"),
     ("主密码", "Master password"),
@@ -1826,6 +1826,98 @@ const ENGLISH: &[(&str, &str)] = &[
     ("搜索主机、IP…", "Search host, IP…"),
     ("未连接", "Disconnected"),
     ("终端演示 · 无远程连接", "Terminal demo · offline"),
+    // Settings: Data Encryption & Vault Unlock
+    ("安全与加密", "Security & Encryption"),
+    ("数据加密", "Encryption"),
+    ("数据加密与解锁…", "Data encryption & unlock…"),
+    (
+        "设置 · 数据加密与解锁方式",
+        "Settings · Data Encryption & Unlock Modes",
+    ),
+    (
+        "底层均采用 ML-KEM-1024 + AES-256-GCM，切换保护方式仅重封装 pqc_master.key，无需重加密数据库",
+        "Backed by ML-KEM-1024 + AES-256-GCM; switching modes only rewraps pqc_master.key without re-encrypting databases",
+    ),
+    ("导出密钥到其他电脑...", "Export key to another PC..."),
+    ("从备份导入密钥...", "Import key from backup..."),
+    ("当前启用", "Active"),
+    (
+        "① 系统默认保护（Windows DPAPI）",
+        "① System Default Protection (Windows DPAPI)",
+    ),
+    (
+        "主密钥绑定当前 Windows 用户凭据与系统盘序列号，登录系统后无感使用，无需输入主密码或插入 U 盘。",
+        "Binds the master key to your Windows user credentials and system disk serial; unlocks seamlessly after Windows sign-in without a master password or USB key.",
+    ),
+    ("切回系统默认保护...", "Switch back to Windows DPAPI..."),
+    (
+        "② 主密码加密（锁屏 / 注销 / 重启后需验证主密码）",
+        "② Master Password (Required after Win+L lock / logoff / reboot)",
+    ),
+    (
+        "采用 Argon2id + DPAPI 加密主密钥；会话令牌仅驻留内核易失内存（绑定 Logon LUID），按下 Win+L 锁屏、注销或重启电脑时自动清除令牌并锁定。",
+        "Wraps the master key with Argon2id + DPAPI; the session token lives only in LSA volatile memory (bound to Logon LUID) and automatically clears and locks on Win+L screen lock, logoff, or reboot.",
+    ),
+    ("启用主密码加密...", "Enable master password..."),
+    ("修改主密码...", "Change master password..."),
+    ("立即锁定会话", "Lock session now"),
+    (
+        "③ U 盘隐藏分区加密（插入 U 盘才能读 · 拔出即锁）",
+        "③ USB Hidden Volume Key (Plug to Read · Unplug to Lock)",
+    ),
+    (
+        "类 1Password 双因子：将 256-bit 随机密钥写入 U 盘 16MB 无盘符隐藏卷（此电脑不可见，免 UAC 读取），与本机 DPAPI 联合解封。",
+        "1Password-style two-factor protection: stores a 256-bit random key in a 16 MB driveless USB hidden volume (invisible in Explorer, UAC-free read), unsealing jointly with local DPAPI.",
+    ),
+    ("写入并启用 U 盘钥匙...", "Provision & enable USB key..."),
+    ("更换 U 盘钥匙...", "Replace USB key..."),
+    ("数据保险库已锁定", "Data Vault Locked"),
+    ("解锁保险库", "Unlock Vault"),
+    (
+        "正在验证并解封主密钥…",
+        "Verifying and unsealing master key…",
+    ),
+    (
+        "当前启用主密码保护（绑定 Windows 登录会话 LUID）。请输入主密码解封本机后量子主密钥。",
+        "Master password protection is active (bound to Windows Logon LUID). Enter your master password to unseal the local post-quantum master key.",
+    ),
+    (
+        "未检测到绑定的 U 盘隐藏钥匙，保险库已自动锁定并擦除内存主密钥。插入原 U 盘后将自动恢复解锁。",
+        "Bound USB key not detected — the vault locked automatically and wiped the master key from RAM. Plug the USB key back in to unlock automatically.",
+    ),
+    ("立即检测 U 盘", "Check USB now"),
+    (
+        "导出跨设备主密钥备份 (.rkm)",
+        "Export Portable Master Key (.rkm)",
+    ),
+    (
+        "从备份导入主密钥 (.rkm)",
+        "Import Portable Master Key (.rkm)",
+    ),
+    ("设置传输保护口令", "Transfer passphrase"),
+    ("确认传输保护口令", "Confirm transfer passphrase"),
+    ("输入传输保护口令", "Enter transfer passphrase"),
+    (
+        "两次输入的传输口令不一致",
+        "Transfer passphrases do not match",
+    ),
+    ("当前主密码", "Current master password"),
+    ("设置新主密码", "New master password"),
+    ("确认新主密码", "Confirm new master password"),
+    ("选择位置并导出...", "Choose location & export..."),
+    ("导入并重绑本机密钥", "Import & bind to this PC"),
+    (
+        "我已知晓导入将覆盖本机当前的 pqc_master.key",
+        "I understand importing will replace the current local pqc_master.key",
+    ),
+    ("配置 U 盘隐藏分区钥匙", "Provision USB Hidden Volume Key"),
+    ("刷新 U 盘列表", "Refresh USB drives"),
+    ("正在扫描可移动 U 盘…", "Scanning removable USB drives…"),
+    (
+        "未检测到可移动 U 盘（已自动排除系统盘与固定硬盘）。请插入 U 盘后点击刷新。",
+        "No removable USB drives detected (system and fixed disks are excluded). Insert a USB drive and click Refresh.",
+    ),
+    ("写入钥匙并启用", "Write key & enable"),
 ];
 
 #[cfg(test)]

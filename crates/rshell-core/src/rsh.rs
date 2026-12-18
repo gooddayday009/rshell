@@ -6,8 +6,8 @@ pub use encrypted::{
     valid_master_password,
 };
 
-use crate::config::{AuthMethod, KeepAlive, Profile, Protocol, SerialSettings};
-use anyhow::{Result, bail, ensure};
+use crate::config::{AuthMethod, Folder, KeepAlive, Profile, Protocol, SerialSettings};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
@@ -17,6 +17,8 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SessionFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder_id: Option<Uuid>,
     format: String,
     version: u32,
     protocol: Protocol,
@@ -50,6 +52,7 @@ fn session_file(profile: &Profile) -> Result<SessionFile> {
     profile.validate_portable()?;
     // A private-key session must select its key again after import.
     let file = SessionFile {
+        folder_id: profile.folder_id,
         format: "RShell session".into(),
         version: if profile.tunnels.is_empty() && !profile.tunnel_only {
             1
@@ -77,19 +80,70 @@ fn session_file(profile: &Profile) -> Result<SessionFile> {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SessionCollection {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folders: Vec<Folder>,
     format: String,
     version: u32,
     sessions: Vec<SessionFile>,
 }
 
-fn collection(profiles: &[Profile]) -> Result<SessionCollection> {
+fn collection(profiles: &[Profile], folders: &[Folder]) -> Result<SessionCollection> {
+    ensure!(folders.len() <= 4096, "文件夹超过 4096 个");
     ensure!(!profiles.is_empty(), "暂无可导出的会话");
     ensure!(profiles.len() <= 4096, "会话超过 4096 个");
     Ok(SessionCollection {
         format: "RShell sessions".into(),
-        version: 2,
+        version: if folders.is_empty() { 2 } else { 3 },
+        folders: folders.to_vec(),
         sessions: profiles.iter().map(session_file).collect::<Result<_>>()?,
     })
+}
+
+impl SessionCollection {
+    fn restore_folders(&mut self, target: &mut Vec<Folder>) -> Result<()> {
+        ensure!(self.folders.len() <= 4096, "文件夹超过 4096 个");
+        let source = crate::config::Config {
+            folders: std::mem::take(&mut self.folders),
+            ..Default::default()
+        };
+        source.validate_folders()?;
+        // A child may precede its parent in the saved configuration.
+        let mut mapped = std::collections::HashMap::new();
+        while mapped.len() < source.folders.len() {
+            for folder in &source.folders {
+                if mapped.contains_key(&folder.id) {
+                    continue;
+                }
+                let parent_id = match folder.parent_id {
+                    Some(id) => match mapped.get(&id) {
+                        Some(&parent) => Some(parent),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let id = target
+                    .iter()
+                    .find(|f| f.parent_id == parent_id && f.name == folder.name)
+                    .map(|f| f.id)
+                    .unwrap_or_else(|| {
+                        let id = Uuid::new_v4();
+                        target.push(Folder {
+                            id,
+                            parent_id,
+                            name: folder.name.clone(),
+                        });
+                        id
+                    });
+                mapped.insert(folder.id, id);
+            }
+        }
+        for session in &mut self.sessions {
+            if let Some(id) = session.folder_id {
+                session.folder_id = Some(*mapped.get(&id).context("会话所属文件夹不存在")?);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn into_profile(file: SessionFile) -> Result<Profile> {
@@ -112,7 +166,7 @@ fn into_profile(file: SessionFile) -> Result<Profile> {
         tunnel_only: file.tunnel_only,
         key_path: String::new(),
         remember_secret: false,
-        folder_id: None,
+        folder_id: file.folder_id,
         group: String::new(),
     };
     profile.validate_portable()?;
@@ -166,7 +220,7 @@ mod tests {
             ..ssh.clone()
         };
         let profiles = vec![ssh, serial, telnet];
-        let collection = collection(&profiles).unwrap();
+        let collection = collection(&profiles, &[]).unwrap();
         let json = serde_json::to_string(&collection).unwrap();
         for item in [
             "private.key",
@@ -191,6 +245,37 @@ mod tests {
             assert!(!after.remember_secret);
         }
         assert_eq!(imported[0].auth, AuthMethod::Password);
+    }
+
+    #[test]
+    fn master_password_length_limits() {
+        assert!(!valid_master_password("测试用七个字符"));
+        assert!(valid_master_password("测试用八个字符啊"));
+        assert!(valid_master_password("12345678"));
+        assert!(!valid_master_password("        "));
+        assert!(valid_master_password(&"a".repeat(1024)));
+        assert!(!valid_master_password(&"密".repeat(342)));
+    }
+
+    #[test]
+    fn legacy_collection_keeps_sessions_at_root_and_rejects_unknown_folders() {
+        let profile = Profile {
+            host: "example.test".into(),
+            ..Profile::default()
+        };
+        let json = serde_json::to_string(&collection(&[profile], &[]).unwrap()).unwrap();
+        assert!(!json.contains("folders"));
+        let mut legacy: SessionCollection = serde_json::from_str(&json).unwrap();
+        assert_eq!(legacy.version, 2);
+        let mut target = vec![Folder {
+            id: Uuid::new_v4(),
+            name: "existing".into(),
+            parent_id: None,
+        }];
+        legacy.restore_folders(&mut target).unwrap();
+        assert_eq!(legacy.sessions[0].folder_id, None);
+        legacy.sessions[0].folder_id = Some(target[0].id);
+        assert!(legacy.restore_folders(&mut target).is_err());
     }
 
     #[test]

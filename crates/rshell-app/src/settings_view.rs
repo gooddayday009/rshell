@@ -4,6 +4,22 @@ use rshell_core::{
     store::UiAppearancePatch,
 };
 
+pub(super) fn password_length(ui: &mut egui::Ui, password: &str) {
+    let count = password.chars().count();
+    let label = if crate::i18n::is_en() {
+        format!("Characters: {count}")
+    } else {
+        format!("已输入 {count} 位")
+    };
+    ui.label(egui::RichText::new(label).small().weak());
+}
+
+pub(super) fn password_length_row(ui: &mut egui::Ui, password: &str) {
+    ui.label("");
+    password_length(ui, password);
+    ui.end_row();
+}
+
 pub(super) fn shortcut_label(binding: &rshell_core::config::KeyBinding) -> String {
     let mut parts = Vec::new();
     if binding.ctrl {
@@ -48,6 +64,7 @@ pub(super) enum SettingsPage {
     Appearance,
     Terminal,
     Shortcuts,
+    Encryption,
     Session,
     Connection,
     History,
@@ -932,14 +949,17 @@ impl App {
             .corner_radius(surface.corners.window)
             .inner_margin(egui::Margin::same(12));
 
+        let max_win_w = (ctx.content_rect().width() - 24.0).max(680.0);
+        let default_width = default_width.min(max_win_w);
         let window = egui::Window::new(tr("设置"))
             .id(egui::Id::unique("app_settings"))
             .open(&mut open)
             .collapsible(false)
             .frame(window_frame)
             .default_size([default_width, content_height])
+            .max_width(max_win_w)
             .max_height(ctx.content_rect().height() - 16.0)
-            .min_width(680.0)
+            .min_width(680.0_f32.min(max_win_w))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 dialog_style(ui, self.config.ui_font_size);
@@ -974,77 +994,106 @@ impl App {
                                 };
 
                                 use crate::composer_icons::Icon;
-                                group_title(ui, tr("显示与交互"), 2.0);
-                                for (page, icon, title) in [
-                                    (SettingsPage::Appearance, Icon::Palette, tr("界面外观")),
-                                    (SettingsPage::Terminal, Icon::Terminal, tr("终端显示")),
-                                    (SettingsPage::Shortcuts, Icon::Keyboard, tr("快捷键")),
-                                ] {
-                                    if draw_nav_item(
-                                        ui,
-                                        &self.config,
-                                        icon,
-                                        title,
-                                        self.settings_page == page,
-                                        nav_width,
-                                    ) {
-                                        self.settings_page = page;
-                                    }
-                                }
+                                egui::ScrollArea::vertical()
+                                    .id_salt("settings_nav_scroll")
+                                    .max_height(content_height - 16.0)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        group_title(ui, tr("显示与交互"), 2.0);
+                                        for (page, icon, title) in [
+                                            (
+                                                SettingsPage::Appearance,
+                                                Icon::Palette,
+                                                tr("界面外观"),
+                                            ),
+                                            (
+                                                SettingsPage::Terminal,
+                                                Icon::Terminal,
+                                                tr("终端显示"),
+                                            ),
+                                            (SettingsPage::Shortcuts, Icon::Keyboard, tr("快捷键")),
+                                        ] {
+                                            if draw_nav_item(
+                                                ui,
+                                                &self.config,
+                                                icon,
+                                                title,
+                                                self.settings_page == page,
+                                                nav_width,
+                                            ) {
+                                                self.settings_page = page;
+                                            }
+                                        }
 
-                                group_title(ui, tr("连接与工作流"), 10.0);
-                                for (page, icon, title) in [
-                                    (SettingsPage::Session, Icon::Server, tr("会话")),
-                                    (SettingsPage::Connection, Icon::Network, tr("连接与保活")),
-                                    (SettingsPage::History, Icon::History, tr("命令历史")),
-                                ] {
-                                    if draw_nav_item(
-                                        ui,
-                                        &self.config,
-                                        icon,
-                                        title,
-                                        self.settings_page == page,
-                                        nav_width,
-                                    ) {
-                                        self.settings_page = page;
-                                    }
-                                }
+                                        group_title(ui, tr("安全与加密"), 8.0);
+                                        if draw_nav_item(
+                                            ui,
+                                            &self.config,
+                                            Icon::ShieldCheck,
+                                            tr("数据加密"),
+                                            self.settings_page == SettingsPage::Encryption,
+                                            nav_width,
+                                        ) {
+                                            self.settings_page = SettingsPage::Encryption;
+                                        }
 
-                                group_title(ui, tr("智能辅助"), 10.0);
-                                if draw_nav_item(
-                                    ui,
-                                    &self.config,
-                                    Icon::Agent,
-                                    "AI",
-                                    self.settings_page == SettingsPage::Ai,
-                                    nav_width,
-                                ) {
-                                    self.settings_page = SettingsPage::Ai;
-                                }
-                                #[cfg(windows)]
-                                if draw_nav_item(
-                                    ui,
-                                    &self.config,
-                                    Icon::Model,
-                                    "MCP",
-                                    self.settings_page == SettingsPage::Mcp,
-                                    nav_width,
-                                ) {
-                                    self.settings_page = SettingsPage::Mcp;
-                                }
+                                        group_title(ui, tr("连接与工作流"), 8.0);
+                                        for (page, icon, title) in [
+                                            (SettingsPage::Session, Icon::Server, tr("会话")),
+                                            (
+                                                SettingsPage::Connection,
+                                                Icon::Network,
+                                                tr("连接与保活"),
+                                            ),
+                                            (SettingsPage::History, Icon::History, tr("命令历史")),
+                                        ] {
+                                            if draw_nav_item(
+                                                ui,
+                                                &self.config,
+                                                icon,
+                                                title,
+                                                self.settings_page == page,
+                                                nav_width,
+                                            ) {
+                                                self.settings_page = page;
+                                            }
+                                        }
+
+                                        group_title(ui, tr("智能辅助"), 8.0);
+                                        if draw_nav_item(
+                                            ui,
+                                            &self.config,
+                                            Icon::Agent,
+                                            "AI",
+                                            self.settings_page == SettingsPage::Ai,
+                                            nav_width,
+                                        ) {
+                                            self.settings_page = SettingsPage::Ai;
+                                        }
+                                        #[cfg(windows)]
+                                        if draw_nav_item(
+                                            ui,
+                                            &self.config,
+                                            Icon::Model,
+                                            "MCP",
+                                            self.settings_page == SettingsPage::Mcp,
+                                            nav_width,
+                                        ) {
+                                            self.settings_page = SettingsPage::Mcp;
+                                        }
+                                    });
                             });
                         });
 
                     ui.add_space(12.0);
+                    let pane_w = ui.available_width().max(460.0);
                     ui.vertical(|ui| {
+                        ui.set_max_width(pane_w);
                         #[cfg(windows)]
                         if self.settings_page == SettingsPage::Mcp {
-                            ui.allocate_ui(
-                                egui::vec2(ui.available_width().max(480.0), content_height),
-                                |ui| {
-                                    self.draw_mcp_settings(ui);
-                                },
-                            );
+                            ui.allocate_ui(egui::vec2(pane_w, content_height), |ui| {
+                                self.draw_mcp_settings(ui);
+                            });
                             return;
                         }
                         egui::ScrollArea::vertical()
@@ -1052,11 +1101,13 @@ impl App {
                             .max_height(content_height)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.set_min_width(480.0);
+                                ui.set_width(pane_w);
+                                ui.set_max_width(pane_w);
                                 ui.spacing_mut().item_spacing.y = 10.0 * surface.density.scale;
                                 match self.settings_page {
                                     SettingsPage::Appearance => self.draw_appearance_settings(ui),
                                     SettingsPage::Terminal => self.draw_terminal_settings(ui),
+                                    SettingsPage::Encryption => self.draw_encryption_settings(ui),
                                     SettingsPage::Connection => self.draw_connection_settings(ui),
                                     SettingsPage::Shortcuts => self.draw_shortcut_settings(ui),
                                     SettingsPage::Session => self.draw_session_settings(ui),
@@ -1118,6 +1169,7 @@ impl App {
                 || self.cmd_history.confirm_clear
                 || self.ai_editor.is_some()
                 || self.ai_delete.is_some()
+                || self.encryption.modal_open()
                 || !self.pending.is_empty();
             let outside_click = ctx.input(|i| {
                 i.pointer.any_pressed()

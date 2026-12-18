@@ -155,7 +155,8 @@ fn endpoint(ui: &mut egui::Ui, host: &mut String, port: &mut u16) {
         ui.add_sized(
             [88.0, ui.spacing().interact_size.y],
             egui::DragValue::new(port).range(1..=65535),
-        );
+        )
+        .on_hover_cursor(egui::CursorIcon::Text);
     });
 }
 

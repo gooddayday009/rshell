@@ -1,10 +1,11 @@
 use super::dpapi;
 use anyhow::{Context, Result, ensure};
-use ml_kem::{B32, Ciphertext, Decapsulate, MlKem1024, Seed, ml_kem_1024::DecapsulationKey};
-use ring::{
-    aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
-    rand::{SecureRandom, SystemRandom},
-};
+#[cfg(test)]
+use ml_kem::B32;
+use ml_kem::{Ciphertext, Decapsulate, MlKem1024, Seed, ml_kem_1024::DecapsulationKey};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+#[cfg(test)]
+use ring::rand::{SecureRandom, SystemRandom};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CStr,
@@ -24,6 +25,7 @@ use zeroize::Zeroizing;
 pub(crate) const MAGIC: &[u8] = b"\xffRSHELL-PQ-1\0";
 const KEM_CT_LEN: usize = size_of::<Ciphertext<MlKem1024>>();
 
+#[cfg(test)]
 pub(crate) fn seal(identity: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     seal_bound(&binding(identity, &system_disk_serial()?), plaintext)
 }
@@ -32,6 +34,7 @@ pub(crate) fn open(identity: &[u8], envelope: &[u8]) -> Result<Zeroizing<Vec<u8>
     open_bound(&binding(identity, &system_disk_serial()?), envelope)
 }
 
+#[cfg(test)]
 fn seal_bound(binding: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     let rng = SystemRandom::new();
     let mut seed = Zeroizing::new(Seed::default());
@@ -118,7 +121,7 @@ fn binding(identity: &[u8], serial: &[u8]) -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn system_disk_serial() -> Result<Vec<u8>> {
+pub(crate) fn system_disk_serial() -> Result<Vec<u8>> {
     let mut directory = [0u16; 260];
     let len = unsafe { GetSystemWindowsDirectoryW(directory.as_mut_ptr(), directory.len() as u32) };
     ensure!(

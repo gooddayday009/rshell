@@ -1,6 +1,6 @@
 use super::{MAX_FILE, SessionCollection, check_extension, collection, into_profile};
 use crate::{
-    config::{AuthMethod, Profile, Protocol},
+    config::{AuthMethod, Folder, Profile, Protocol},
     store::Credentials,
 };
 use anyhow::{Context, Result, ensure};
@@ -28,7 +28,7 @@ pub struct ImportedSession {
 }
 
 pub fn valid_master_password(password: &str) -> bool {
-    password.len() <= 1024 && password.chars().count() >= 16 && !password.trim().is_empty()
+    password.len() <= 1024 && password.chars().count() >= 8 && !password.trim().is_empty()
 }
 
 pub fn check_encrypted_file(path: &Path) -> Result<()> {
@@ -41,15 +41,16 @@ pub fn check_encrypted_file(path: &Path) -> Result<()> {
 pub fn export_encrypted(
     path: &Path,
     profiles: &[Profile],
+    folders: &[Folder],
     credentials: &mut impl Credentials,
     password: &str,
 ) -> Result<()> {
     check_extension(path)?;
     ensure!(
         valid_master_password(password),
-        "主密码须至少 16 个字符且不超过 1024 字节"
+        "主密码须至少 8 个字符且不超过 1024 字节"
     );
-    let config = serde_json::to_vec(&collection(profiles)?)?;
+    let config = serde_json::to_vec(&collection(profiles, folders)?)?;
     let mut size = 4 + config.len() + profiles.len() * 2;
     ensure!(size as u64 <= MAX_FILE, "会话文件过大");
     let mut secrets = Vec::with_capacity(profiles.len());
@@ -114,11 +115,15 @@ pub fn export_encrypted(
     Ok(())
 }
 
-pub fn import_encrypted(path: &Path, password: &str) -> Result<Vec<ImportedSession>> {
+pub fn import_encrypted(
+    path: &Path,
+    password: &str,
+    folders: &[Folder],
+) -> Result<(Vec<ImportedSession>, Vec<Folder>)> {
     check_extension(path)?;
     ensure!(
         valid_master_password(password),
-        "主密码须至少 16 个字符且不超过 1024 字节"
+        "主密码须至少 8 个字符且不超过 1024 字节"
     );
     let mut file = File::open(path).context("无法打开 .rsh 文件")?;
     let header = read_header(&mut file)?;
@@ -139,13 +144,17 @@ pub fn import_encrypted(path: &Path, password: &str) -> Result<Vec<ImportedSessi
     let (config, mut records) = payload
         .split_at_checked(u32::from_le_bytes(*config_len) as usize)
         .context("会话配置长度无效")?;
-    let collection: SessionCollection = serde_json::from_slice(config).context("会话配置无效")?;
+    let mut collection: SessionCollection =
+        serde_json::from_slice(config).context("会话配置无效")?;
     ensure!(
         collection.format == "RShell sessions"
-            && collection.version == 2
+            && (collection.version == 3
+                || (collection.version == 2 && collection.folders.is_empty()))
             && (1..=4096).contains(&collection.sessions.len()),
         "不支持的会话配置格式或数量"
     );
+    let mut merged = folders.to_vec();
+    collection.restore_folders(&mut merged)?;
     let mut result = Vec::with_capacity(collection.sessions.len());
     for session in collection.sessions {
         let mut profile = into_profile(session)?;
@@ -173,7 +182,7 @@ pub fn import_encrypted(path: &Path, password: &str) -> Result<Vec<ImportedSessi
         result.push(ImportedSession { profile, secret });
     }
     ensure!(records.is_empty(), "会话文件包含多余的密码记录");
-    Ok(result)
+    Ok((result, merged))
 }
 
 fn read_header(file: &mut File) -> Result<[u8; HEADER_LEN]> {

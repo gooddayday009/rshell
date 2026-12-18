@@ -40,6 +40,23 @@ pub(super) struct KeyManager {
     properties: bool,
 }
 
+impl KeyManager {
+    pub(super) fn wipe_secrets(&mut self) {
+        self.password.zeroize();
+        self.password_confirm.zeroize();
+        self.export_current_password.zeroize();
+        self.export_password.zeroize();
+        self.current_password.zeroize();
+        self.new_password.zeroize();
+        self.new_password_confirm.zeroize();
+        self.create_open = false;
+        self.export_private = false;
+        self.change_password = false;
+        self.items.clear();
+        self.loaded = false;
+    }
+}
+
 impl App {
     fn key_task(
         &mut self,
@@ -591,6 +608,7 @@ impl App {
                                             .desired_width(290.0),
                                     );
                                     ui.end_row();
+                                    settings_view::password_length_row(ui, &self.keys.password);
                                     ui.label(tr("确认密码"));
                                     ui.add(
                                         egui::TextEdit::singleline(
@@ -601,6 +619,7 @@ impl App {
                                         .desired_width(290.0),
                                     );
                                     ui.end_row();
+                                    settings_view::password_length_row(ui, &self.keys.password_confirm);
                                 });
                             let password_mismatch =
                                 *self.keys.password != *self.keys.password_confirm;
@@ -656,6 +675,7 @@ impl App {
                                             .desired_width(290.0),
                                     );
                                     ui.end_row();
+                                    settings_view::password_length_row(ui, &self.keys.password);
                                 });
                             if !self.keys.password.is_empty() {
                                 ui.checkbox(
@@ -774,6 +794,7 @@ impl App {
                                         .desired_width(270.0),
                                 );
                                 ui.end_row();
+                                settings_view::password_length_row(ui, &self.keys.current_password);
                             }
                             ui.label(tr("新密码"));
                             ui.add(
@@ -787,6 +808,7 @@ impl App {
                                     .desired_width(270.0),
                             );
                             ui.end_row();
+                            settings_view::password_length_row(ui, &self.keys.new_password);
                             ui.label(tr("确认新密码"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut *self.keys.new_password_confirm)
@@ -795,6 +817,7 @@ impl App {
                                     .desired_width(270.0),
                             );
                             ui.end_row();
+                            settings_view::password_length_row(ui, &self.keys.new_password_confirm);
                         });
                 });
                 let mismatch = *self.keys.new_password != *self.keys.new_password_confirm;
@@ -888,6 +911,10 @@ impl App {
                                     .desired_width(270.0),
                                 );
                                 ui.end_row();
+                                settings_view::password_length_row(
+                                    ui,
+                                    &self.keys.export_current_password,
+                                );
                             }
                             ui.label(tr("导出保护口令"));
                             ui.add(
@@ -897,6 +924,7 @@ impl App {
                                     .desired_width(270.0),
                             );
                             ui.end_row();
+                            settings_view::password_length_row(ui, &self.keys.export_password);
                         });
                 });
                 ui.weak(tr(
@@ -1343,6 +1371,16 @@ mod tests {
         click(&mut app, &ctx, "导入私钥");
         assert!(app.keys.create_mode == CreateKeyMode::Import);
         app.keys.password = Zeroizing::new("secret-pass".into());
+        let counted = render(&mut app, &ctx, vec![]);
+        assert!(
+            counted
+                .shapes
+                .iter()
+                .any(
+                    |shape| crate::composer_icons::find_text(&shape.shape, "已输入 11 位")
+                        .is_some()
+                )
+        );
         click(&mut app, &ctx, "取消");
         assert!(!app.keys.create_open);
         assert!(app.keys.password.is_empty());

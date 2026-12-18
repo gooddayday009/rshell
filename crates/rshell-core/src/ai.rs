@@ -54,6 +54,39 @@ const HISTORY_ENTROPY: Uuid = Uuid::from_bytes([
 #[cfg(any(windows, target_os = "macos"))]
 const MAX_HISTORY_FILE: u64 = 8 * 1024 * 1024;
 
+#[cfg(windows)]
+fn history_vault(path: &std::path::Path) -> std::sync::Arc<crate::vault::Vault> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    crate::vault::Vault::for_dir(dir)
+}
+
+#[cfg(windows)]
+pub(crate) fn migrate_history_to_pq2(
+    path: &std::path::Path,
+    current_key_id: &[u8; 16],
+) -> Result<bool> {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mut prefix = Vec::new();
+    file.take((HISTORY_MAGIC.len() + crate::vault::PQ2_MAGIC.len() + 16) as u64)
+        .read_to_end(&mut prefix)?;
+    if let Some(rest) = prefix.strip_prefix(HISTORY_MAGIC)
+        && crate::vault::pq2_key_id(rest) == Some(*current_key_id)
+    {
+        return Ok(false);
+    }
+    let history = load_history(path)?;
+    save_history(path, &history)?;
+    Ok(true)
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 pub fn load_history(path: &std::path::Path) -> Result<ChatHistory> {
     use std::io::Read;
@@ -69,8 +102,17 @@ pub fn load_history(path: &std::path::Path) -> Result<ChatHistory> {
     if bytes.len() as u64 > MAX_HISTORY_FILE || !bytes.starts_with(HISTORY_MAGIC) {
         bail!("AI 对话历史文件格式无效");
     }
-    let plaintext =
-        crate::credentials::crypt(HISTORY_ENTROPY, &bytes[HISTORY_MAGIC.len()..], false)?;
+    let stored = &bytes[HISTORY_MAGIC.len()..];
+    #[cfg(windows)]
+    let plaintext = if crate::vault::is_pq2(stored) {
+        history_vault(path).open_pq2(HISTORY_ENTROPY.as_bytes(), stored)?
+    } else if stored.starts_with(crate::credentials::windows_password_encryption::MAGIC) {
+        crate::credentials::windows_password_encryption::open(HISTORY_ENTROPY.as_bytes(), stored)?
+    } else {
+        crate::credentials::crypt(HISTORY_ENTROPY, stored, false)?
+    };
+    #[cfg(target_os = "macos")]
+    let plaintext = crate::credentials::crypt(HISTORY_ENTROPY, stored, false)?;
     let history: ChatHistory = serde_json::from_slice(&plaintext)?;
     history.validate()?;
     Ok(history)
@@ -98,6 +140,9 @@ pub fn save_history(path: &std::path::Path, history: &ChatHistory) -> Result<()>
         }
         plaintext = Zeroizing::new(serde_json::to_vec(&trimmed)?);
     }
+    #[cfg(windows)]
+    let encrypted = history_vault(path).seal_pq2(HISTORY_ENTROPY.as_bytes(), &plaintext)?;
+    #[cfg(target_os = "macos")]
     let encrypted = crate::credentials::crypt(HISTORY_ENTROPY, &plaintext, true)?;
     let parent = path
         .parent()

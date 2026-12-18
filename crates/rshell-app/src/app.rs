@@ -2,6 +2,8 @@
 mod agent_view;
 #[path = "ai_settings.rs"]
 mod ai_settings;
+#[path = "encryption_view.rs"]
+mod encryption_view;
 #[path = "history_view.rs"]
 mod history_view;
 #[path = "jumpserver_view.rs"]
@@ -1018,6 +1020,7 @@ impl Tab {
                                 input.response.request_focus();
                             }
                         });
+                        settings_view::password_length(ui, answer);
                     }
                 } else {
                     submit_label = if is_koko_email_method(&selected.label) {
@@ -1100,6 +1103,7 @@ impl Tab {
                             input.response.request_focus();
                         }
                     });
+                    settings_view::password_length(ui, answer);
                 }
             } else {
                 egui::ScrollArea::vertical()
@@ -1173,6 +1177,9 @@ impl Tab {
                                     }
                                 }
                             });
+                            if secret {
+                                settings_view::password_length(ui, answer);
+                            }
                         }
                     });
             }
@@ -1692,6 +1699,7 @@ pub struct App {
     terminal_focus_blocked: bool,
     updates: update_view::UpdateState,
     cli_skill: settings_view::CliSkillState,
+    encryption: encryption_view::EncryptionUiState,
 }
 
 struct HostEditor {
@@ -1732,6 +1740,16 @@ enum Pending {
     Update,
     HostEdit(Box<HostEditor>),
     Folder(Folder),
+    VaultStatusQuery,
+    VaultUnlockGate,
+    VaultPasswordModal,
+    VaultSwitchDpapi,
+    VaultUsbDisks,
+    VaultUsbProvision,
+    VaultExportRkm,
+    VaultImportRkm,
+    VaultHotplugPoll,
+    VaultLock,
 }
 
 enum SessionFilePick {
@@ -1861,9 +1879,9 @@ impl App {
                 if dialog.export {
                     ui.heading(tr("设置导出主密码"));
                     ui.label(tr(
-                        "导出文件包含会话配置和已保存的 SSH 密码。导入时需要此主密码。",
+                        "导出文件包含目录、会话配置和已保存的 SSH 密码。导入时需要此主密码。",
                     ));
-                    ui.weak(tr("至少 16 个字符，最多 1024 字节。"));
+                    ui.weak(tr("至少 8 个字符，最多 1024 字节。"));
                 } else {
                     ui.heading(tr("输入导出时设置的主密码"));
                 }
@@ -1878,6 +1896,7 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .show(ui);
                     input.state.clear_undoer();
+                    settings_view::password_length(ui, &dialog.password);
                     if std::mem::take(&mut dialog.needs_focus) {
                         input.response.request_focus();
                     }
@@ -1890,6 +1909,7 @@ impl App {
                                 .desired_width(f32::INFINITY)
                                 .show(ui);
                         confirmation.state.clear_undoer();
+                        settings_view::password_length(ui, &dialog.confirmation);
                         if !dialog.confirmation.is_empty() && dialog.password != dialog.confirmation
                         {
                             ui.colored_label(
@@ -2336,6 +2356,19 @@ impl App {
             ),
             move || notify.request_repaint(),
         )?;
+        let config_dir_for_vault = path.parent().unwrap().to_path_buf();
+        let smoke_encryption = smoke
+            && std::env::args()
+                .any(|a| a == "--smoke-encryption-settings" || a == "--smoke-encryption-narrow");
+        let initial_vault = rshell_core::vault::Vault::for_dir(&config_dir_for_vault);
+        let initial_vault_status = if smoke_encryption {
+            initial_vault
+                .ensure_initialized()
+                .unwrap_or_else(|_| initial_vault.status())
+        } else {
+            initial_vault.status()
+        };
+        let initial_vault_loaded = initial_vault_status.initialized;
         let sessions_zoom = config.sidebar_zoom;
         let jumpserver = jumpserver_view::State::new(config.jumpserver.as_ref());
         let dock = config
@@ -2393,6 +2426,7 @@ impl App {
                 || (cfg!(windows)
                     && smoke
                     && std::env::args().any(|a| a == "--smoke-mcp-settings"))
+                || smoke_encryption
                 || (smoke && std::env::args().any(|a| a == "--smoke-history-settings"))
                 || (smoke && std::env::args().any(|a| a == "--smoke-appearance"))
                 || (smoke && std::env::args().any(|a| a == "--smoke-shortcuts"))
@@ -2402,6 +2436,8 @@ impl App {
                 && std::env::args().any(|a| a == "--smoke-mcp-settings")
             {
                 settings_view::SettingsPage::Mcp
+            } else if smoke_encryption {
+                settings_view::SettingsPage::Encryption
             } else if std::env::args().any(|a| a == "--ai-settings") {
                 settings_view::SettingsPage::Ai
             } else if smoke && std::env::args().any(|a| a == "--smoke-shortcuts") {
@@ -2462,6 +2498,11 @@ impl App {
             terminal_focus_blocked: false,
             updates: update_view::UpdateState::default(),
             cli_skill: settings_view::CliSkillState::default(),
+            encryption: encryption_view::EncryptionUiState::new(
+                initial_vault,
+                initial_vault_status,
+                initial_vault_loaded,
+            ),
         };
         if demo {
             let tab = app.configured_tab(Profile {
@@ -2669,6 +2710,7 @@ impl App {
         if smoke && std::env::args().any(|arg| arg == "--smoke-mcp-permissions") {
             app.mcp.open_permissions();
         }
+        let _ = app.submit(Action::QueryVaultStatus, Pending::VaultStatusQuery);
         app.submit(Action::DetectShellPaths { replace: false }, Pending::Update);
         if !app.submit(Action::ReadAiHistory, Pending::AiHistoryLoad) {
             app.ai_history_loaded = true;
@@ -3300,7 +3342,138 @@ impl App {
                     }
                 }
                 Ok(Outcome::AiHistorySaved | Outcome::JumpServerTokenSaved) => {}
+                Ok(Outcome::VaultStatus(status)) => {
+                    if !status.unlocked
+                        && self.encryption.status.unlocked
+                        && self.encryption.status_loaded
+                    {
+                        self.wipe_cached_secrets_on_lock();
+                    }
+                    self.encryption.status = status;
+                    self.encryption.status_loaded = true;
+                }
+                Ok(Outcome::VaultUnlocked(status)) => {
+                    self.on_vault_unlocked(ctx, status);
+                }
+                Ok(Outcome::VaultUsbPolled(outcome)) => {
+                    self.handle_vault_usb_polled(ctx, outcome);
+                }
+                Ok(Outcome::VaultModeChanged(status)) => {
+                    self.encryption.password_modal = None;
+                    self.encryption.usb_modal = None;
+                    self.encryption.error.clear();
+                    self.encryption.notice = match status.mode {
+                        rshell_core::vault::ProtectionMode::WindowsDpapi => {
+                            if crate::i18n::is_en() {
+                                "Switched to System Default Protection (Windows DPAPI). pqc_master.key rewrapped.".into()
+                            } else {
+                                "已切回系统默认保护（Windows DPAPI），pqc_master.key 已重封装。"
+                                    .into()
+                            }
+                        }
+                        rshell_core::vault::ProtectionMode::MasterPassword => {
+                            if crate::i18n::is_en() {
+                                "Master password protection enabled and bound to current Logon LUID session.".into()
+                            } else {
+                                "主密码保护已生效（pqc_master.key 已重封装并写入当前登录会话 LUID 令牌）。".into()
+                            }
+                        }
+                        rshell_core::vault::ProtectionMode::UsbHiddenVolume => {
+                            if crate::i18n::is_en() {
+                                "USB hidden volume key provisioned and enabled (1s hotplug auto-lock active).".into()
+                            } else {
+                                "U 盘隐藏分区钥匙已写入并启用（拔出即自动锁定工作区）。".into()
+                            }
+                        }
+                    };
+                    self.on_vault_unlocked(ctx, status);
+                }
+                Ok(Outcome::UsbKeyDisks(disks)) => {
+                    if let Some(modal) = self.encryption.usb_modal.as_mut() {
+                        modal.scanning = false;
+                        if modal
+                            .selected_disk
+                            .is_none_or(|sel| !disks.iter().any(|d| d.disk_number == sel))
+                        {
+                            modal.selected_disk = disks.first().map(|d| d.disk_number);
+                            modal.confirm_full_reinit = false;
+                        }
+                        modal.disks = disks;
+                    }
+                }
+                Ok(Outcome::VaultKeyExported(path)) => {
+                    self.encryption.export_modal = None;
+                    self.encryption.error.clear();
+                    self.encryption.notice = if crate::i18n::is_en() {
+                        format!("Master key backup exported: {}", path.display())
+                    } else {
+                        format!("主密钥备份已导出：{}", path.display())
+                    };
+                }
+                Ok(Outcome::VaultKeyImported(status)) => {
+                    self.encryption.import_modal = None;
+                    self.encryption.error.clear();
+                    self.encryption.notice = if crate::i18n::is_en() {
+                        "Master key imported from backup and bound to this PC.".into()
+                    } else {
+                        "已从备份导入主密钥并重新绑定到本机 Windows DPAPI 与系统盘硬件标识。".into()
+                    };
+                    self.on_vault_unlocked(ctx, status);
+                    self.cmd_history.trigger_load();
+                    let _ = self.submit(Action::ReadAiHistory, Pending::AiHistoryLoad);
+                    if self.keys.open {
+                        self.refresh_user_keys(ctx.clone());
+                    }
+                }
                 Err(error) => {
+                    match pending {
+                        Pending::VaultHotplugPoll | Pending::VaultStatusQuery => {
+                            continue;
+                        }
+                        Pending::VaultUnlockGate => {
+                            self.encryption.lock_error = error;
+                            self.encryption.lock_needs_focus = true;
+                            continue;
+                        }
+                        Pending::VaultPasswordModal | Pending::VaultSwitchDpapi => {
+                            if let Some(modal) = self.encryption.password_modal.as_mut() {
+                                modal.error = error;
+                            } else {
+                                self.encryption.error = error;
+                            }
+                            continue;
+                        }
+                        Pending::VaultUsbDisks | Pending::VaultUsbProvision => {
+                            if let Some(modal) = self.encryption.usb_modal.as_mut() {
+                                modal.scanning = false;
+                                modal.error = error;
+                            } else {
+                                self.encryption.error = error;
+                            }
+                            continue;
+                        }
+                        Pending::VaultExportRkm => {
+                            if let Some(modal) = self.encryption.export_modal.as_mut() {
+                                modal.error = error;
+                            } else {
+                                self.encryption.error = error;
+                            }
+                            continue;
+                        }
+                        Pending::VaultImportRkm => {
+                            if let Some(modal) = self.encryption.import_modal.as_mut() {
+                                modal.error = error;
+                            } else {
+                                self.encryption.error = error;
+                            }
+                            continue;
+                        }
+                        Pending::VaultLock => {
+                            self.encryption.error = error;
+                            continue;
+                        }
+                        _ => {}
+                    }
                     self.close_when_idle = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     self.message = format!("后台保存或读取失败：{error}");
@@ -4320,7 +4493,7 @@ impl App {
                                                 [160.0, ui.spacing().interact_size.y],
                                                 egui::DragValue::new(&mut editor.profile.port)
                                                     .range(1..=65535),
-                                            );
+                                            ).on_hover_cursor(egui::CursorIcon::Text);
                                             ui.end_row();
                                             ui.label(tr("用户名"));
                                             ui.text_edit_singleline(&mut editor.profile.username);
@@ -4488,6 +4661,7 @@ impl App {
                                                 }
                                             });
                                             ui.end_row();
+                                            settings_view::password_length_row(ui, &editor.secret);
                                         });
                                     if editor.profile.protocol == Protocol::Ssh {
                                         settings_view::settings_card_divider(ui, &config_snapshot);
@@ -4520,27 +4694,26 @@ impl App {
                 });
                 ui.add_space(6.0);
                 ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(tr("取消")).clicked() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = settings_view::primary_button(
+                        &config_snapshot,
+                        dark,
+                        tr("保存并连接"),
+                    );
+                    if ui.add(primary).clicked() {
+                        action = 2;
+                    }
+                    let auto_save = config_snapshot.session_options.auto_save_session && saved;
+                    if !auto_save && ui.button(tr("仅连接")).clicked() {
+                        action = 3;
+                    }
+                    if ui.button(tr("保存会话")).clicked() {
+                        action = 1;
+                    }
+                    let cancel = RichText::new(tr("取消")).color(ui.visuals().error_fg_color);
+                    if ui.button(cancel).clicked() {
                         action = 4;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let primary = settings_view::primary_button(
-                            &config_snapshot,
-                            dark,
-                            tr("保存并连接"),
-                        );
-                        if ui.add(primary).clicked() {
-                            action = 2;
-                        }
-                        let auto_save = config_snapshot.session_options.auto_save_session && saved;
-                        if !auto_save && ui.button(tr("仅连接")).clicked() {
-                            action = 3;
-                        }
-                        if ui.button(tr("保存会话")).clicked() {
-                            action = 1;
-                        }
-                    });
                 });
             });
         if editor
@@ -7137,13 +7310,20 @@ impl App {
                                                 });
                                             }
                                         }
-                                        #[cfg(windows)]
-                                        if title == tr("工具(T)")
-                                            && ui.button(tr("MCP 设置…")).clicked()
-                                        {
-                                            self.settings = true;
-                                            self.settings_page = settings_view::SettingsPage::Mcp;
-                                            ui.close();
+                                        if title == tr("工具(T)") {
+                                            if ui.button(tr("数据加密与解锁…")).clicked() {
+                                                self.settings = true;
+                                                self.settings_page =
+                                                    settings_view::SettingsPage::Encryption;
+                                                ui.close();
+                                            }
+                                            #[cfg(windows)]
+                                            if ui.button(tr("MCP 设置…")).clicked() {
+                                                self.settings = true;
+                                                self.settings_page =
+                                                    settings_view::SettingsPage::Mcp;
+                                                ui.close();
+                                            }
                                         }
                                         if title == tr("文件(F)") {
                                             ui.menu_button(tr("最近连接"), |ui| {
@@ -7744,6 +7924,8 @@ impl eframe::App for App {
         self.poll_shell_actions(ctx);
         #[cfg(windows)]
         self.poll_mcp(ctx);
+        self.sync_live_vault_lock_transition(ctx);
+        self.tick_vault_hotplug(ctx);
         self.tick_command_history(ctx);
         if ctx.input(|input| input.viewport().close_requested()) {
             if !self.exit_approved
@@ -7785,6 +7967,7 @@ impl eframe::App for App {
             }
         }
         let ctx = ui.ctx().clone();
+        self.sync_live_vault_lock_transition(&ctx);
         if consume_menu_visibility_shortcut(&ctx) {
             let mut chrome = self.config.chrome;
             chrome.menu = !chrome.menu;
@@ -7861,6 +8044,8 @@ impl eframe::App for App {
             && !self.keys.hosts_open
             && !self.settings
             && !self.shortcut_manager
+            && !self.encryption.is_locked()
+            && !self.encryption.modal_open()
             && self.delete.is_none()
             && self.message.is_empty()
             && !self.tabs.iter().any(|tab| {
@@ -8007,6 +8192,7 @@ impl eframe::App for App {
         self.draw_mcp_confirmation(&ctx);
         self.draw_updates(&ctx);
         self.host_editor(&ctx);
+        self.draw_encryption_modals(&ctx);
         if !self.message.is_empty() {
             let dark = !self.config.light_theme;
             egui::Window::new(tr("提示"))
@@ -8033,6 +8219,7 @@ impl eframe::App for App {
         {
             tab.show_ssh_auth(&ctx, self.config.ui_font_size);
         }
+        self.draw_vault_lock_overlay(&ctx);
     }
 }
 
@@ -8220,7 +8407,7 @@ mod tests {
         .unwrap();
         ctx.set_visuals(egui::Visuals::dark());
         let mut dialog = SessionFilePassword::new(temp.path().join("test.rsh"), true, None);
-        dialog.password = Zeroizing::new("synthetic master password".into());
+        dialog.password = Zeroizing::new("synthetic master password密".into());
         dialog.confirmation = Zeroizing::new("different synthetic confirmation".into());
         app.session_file_password = Some(dialog);
         let draw = |app: &mut App, events| {
@@ -8248,12 +8435,25 @@ mod tests {
             })
             .collect();
         assert!(labels.contains(&"设置导出主密码"));
+        assert!(labels.contains(&"至少 8 个字符，最多 1024 字节。"));
+        assert!(labels.contains(&"已输入 26 位"));
+        assert!(labels.contains(&"已输入 32 位"));
         assert!(labels.contains(&"两次输入的主密码不同"));
         assert!(labels.contains(&"导出") && labels.contains(&"取消"));
         assert!(labels.iter().all(|text| !text.contains("synthetic")));
         draw(&mut app, vec![key(egui::Key::Escape)]);
         assert!(app.session_file_password.is_none());
         assert!(!temp.path().join("test.rsh").exists());
+        app.session_file_password = Some(SessionFilePassword::new(
+            temp.path().join("test.rsh"),
+            false,
+            None,
+        ));
+        draw(&mut app, vec![]);
+        let output = draw(&mut app, vec![egui::Event::Text("密a".into())]);
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.job.text == "已输入 2 位"
+        )));
     }
 
     #[test]
@@ -10719,6 +10919,7 @@ mod tab_tests {
             false,
         )
         .unwrap();
+        let pointer = std::cell::Cell::new(None);
         let render = |app: &mut App| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -10726,6 +10927,11 @@ mod tab_tests {
                         egui::Pos2::ZERO,
                         egui::vec2(1280.0, 800.0),
                     )),
+                    events: pointer
+                        .get()
+                        .map(egui::Event::PointerMoved)
+                        .into_iter()
+                        .collect(),
                     focused: true,
                     ..Default::default()
                 },
@@ -10752,7 +10958,10 @@ mod tab_tests {
         app.config.session_options.auto_save_session = true;
         app.open_profile(saved);
         let _ = render(&mut app);
+        // Let the centered window settle after the grid measures its columns.
+        let _ = render(&mut app);
         let out_saved = render(&mut app);
+        assert!(has_text(&out_saved, "已输入 0 位"));
         assert!(has_text(&out_saved, "编辑会话"));
         assert!(has_text(&out_saved, "保存并连接"));
         assert!(has_text(&out_saved, "保存会话"));
@@ -10768,7 +10977,28 @@ mod tab_tests {
         };
         app.open_profile(unsaved);
         let _ = render(&mut app);
+        let _ = render(&mut app);
         let out_unsaved = render(&mut app);
+        let button_pos = |label: &str| {
+            out_unsaved
+                .shapes
+                .iter()
+                .find_map(|s| crate::composer_icons::find_text(&s.shape, label))
+                .unwrap()
+                .pos
+        };
+        let cancel = button_pos("取消");
+        let save = button_pos("保存会话");
+        assert!(cancel.x < save.x && save.x - cancel.x < 120.0);
+        assert!((cancel.y - save.y).abs() < 2.0);
+        let port = out_unsaved
+            .shapes
+            .iter()
+            .find_map(|s| crate::composer_icons::find_text(&s.shape, "22"))
+            .unwrap();
+        pointer.set(Some(port.pos + port.galley.size() * 0.5));
+        let hovered = render(&mut app);
+        assert_eq!(hovered.platform_output.cursor_icon, egui::CursorIcon::Text);
         assert!(has_text(&out_unsaved, "新建会话"));
         assert!(has_text(&out_unsaved, "SSH"));
         assert!(!has_text(&out_unsaved, "登录设置"));

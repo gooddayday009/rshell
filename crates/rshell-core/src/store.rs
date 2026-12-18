@@ -133,6 +133,37 @@ pub enum Action {
         replacement: KnownHost,
     },
     RemoveHost(KnownHost),
+    QueryVaultStatus,
+    UnlockVaultWithPassword {
+        password: Zeroizing<String>,
+    },
+    UnlockVaultWithUsb,
+    PollVaultUsb,
+    LockVault {
+        clear_session_token: bool,
+    },
+    SwitchVaultToDpapi {
+        current_password: Option<Zeroizing<String>>,
+    },
+    SwitchVaultToMasterPassword {
+        new_password: Zeroizing<String>,
+        current_password: Option<Zeroizing<String>>,
+    },
+    ListUsbKeyDisks,
+    ProvisionAndSwitchVaultToUsbKey {
+        disk_number: u32,
+        allow_destructive_reinit: bool,
+        current_password: Option<Zeroizing<String>>,
+    },
+    ExportVaultKey {
+        path: PathBuf,
+        transfer_password: Zeroizing<String>,
+        current_master_password: Option<Zeroizing<String>>,
+    },
+    ImportVaultKey {
+        path: PathBuf,
+        transfer_password: Zeroizing<String>,
+    },
 }
 
 pub enum Outcome {
@@ -146,6 +177,13 @@ pub enum Outcome {
     AiHistory(crate::ai::ChatHistory),
     AiHistorySaved,
     JumpServerTokenSaved,
+    VaultStatus(crate::vault::VaultStatus),
+    VaultUnlocked(crate::vault::VaultStatus),
+    VaultUsbPolled(crate::vault::UsbPollOutcome),
+    VaultModeChanged(crate::vault::VaultStatus),
+    UsbKeyDisks(Vec<crate::windows_usb_key::UsbDiskCandidate>),
+    VaultKeyExported(PathBuf),
+    VaultKeyImported(crate::vault::VaultStatus),
 }
 
 #[derive(Clone, Copy)]
@@ -172,6 +210,7 @@ pub struct Store {
     sender: Option<mpsc::SyncSender<Request>>,
     receiver: Option<mpsc::Receiver<Completion>>,
     worker: Option<thread::JoinHandle<()>>,
+    lock_listener_id: Option<crate::vault::LockListenerId>,
 }
 
 pub trait Credentials: Send + 'static {
@@ -187,6 +226,18 @@ impl Store {
         credentials: impl Credentials,
         notify: impl Fn() + Send + 'static,
     ) -> Result<Self> {
+        let config_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let _ = crate::vault::Vault::init_global(config_dir);
+        let shared_notify = std::sync::Arc::new(std::sync::Mutex::new(notify));
+        let lock_notify = shared_notify.clone();
+        let lock_listener_id = crate::vault::Vault::register_lock_listener(move || {
+            if let Ok(cb) = lock_notify.lock() {
+                cb();
+            }
+        });
         let (sender, requests) = mpsc::sync_channel::<Request>(32);
         let (results, receiver) = mpsc::sync_channel(64);
         let worker = thread::Builder::new()
@@ -210,13 +261,16 @@ impl Store {
                     {
                         break;
                     }
-                    notify();
+                    if let Ok(cb) = shared_notify.lock() {
+                        cb();
+                    }
                 }
             })?;
         Ok(Self {
             sender: Some(sender),
             receiver: Some(receiver),
             worker: Some(worker),
+            lock_listener_id: Some(lock_listener_id),
         })
     }
 
@@ -237,6 +291,9 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
+        if let Some(id) = self.lock_listener_id.take() {
+            crate::vault::Vault::unregister_lock_listener(id);
+        }
         self.sender.take();
         self.receiver.take(); // Unblock a worker whose completion queue is full.
         if let Some(worker) = self.worker.take() {
@@ -251,6 +308,17 @@ struct State<C> {
     credentials: C,
 }
 impl<C: Credentials> State<C> {
+    fn config_dir(&self) -> &std::path::Path {
+        self.path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+    }
+
+    fn vault(&self) -> std::sync::Arc<crate::vault::Vault> {
+        crate::vault::Vault::for_dir(self.config_dir())
+    }
+
     fn apply(&mut self, action: Action) -> Result<Outcome> {
         let mut candidate = self.config.clone();
         match action {
@@ -278,7 +346,9 @@ impl<C: Credentials> State<C> {
                 return Ok(Outcome::JumpServerTokenSaved);
             }
             Action::ImportRsh { path, password } => {
-                let sessions = crate::rsh::import_encrypted(&path, &password)?;
+                let (sessions, folders) =
+                    crate::rsh::import_encrypted(&path, &password, &candidate.folders)?;
+                candidate.folders = folders;
                 let count = sessions.len();
                 let mut written = Vec::new();
                 let result = (|| -> Result<()> {
@@ -315,7 +385,13 @@ impl<C: Credentials> State<C> {
                         profile.keep_alive = Some(self.config.default_keep_alive.clone());
                     }
                 }
-                crate::rsh::export_encrypted(&path, &profiles, &mut self.credentials, &password)?;
+                crate::rsh::export_encrypted(
+                    &path,
+                    &profiles,
+                    &self.config.folders,
+                    &mut self.credentials,
+                    &password,
+                )?;
                 return Ok(Outcome::ExportedRsh(path));
             }
             Action::ExportXts { path } => {
@@ -834,6 +910,82 @@ impl<C: Credentials> State<C> {
                         && entry.port == expected.port)
                 });
             }
+            Action::QueryVaultStatus => {
+                let vault = self.vault();
+                let status = vault.ensure_initialized()?;
+                return Ok(Outcome::VaultStatus(status));
+            }
+            Action::UnlockVaultWithPassword { password } => {
+                let status = self.vault().unlock_with_password(&password)?;
+                return Ok(Outcome::VaultUnlocked(status));
+            }
+            Action::UnlockVaultWithUsb => {
+                let status = self.vault().unlock_with_usb()?;
+                return Ok(Outcome::VaultUnlocked(status));
+            }
+            Action::PollVaultUsb => {
+                let polled = self.vault().poll_usb_hotplug()?;
+                return Ok(Outcome::VaultUsbPolled(polled));
+            }
+            Action::LockVault {
+                clear_session_token,
+            } => {
+                let status = self.vault().lock_with_options(clear_session_token)?;
+                return Ok(Outcome::VaultStatus(status));
+            }
+            Action::SwitchVaultToDpapi { current_password } => {
+                let status = self
+                    .vault()
+                    .switch_to_dpapi(current_password.as_deref().map(String::as_str))?;
+                return Ok(Outcome::VaultModeChanged(status));
+            }
+            Action::SwitchVaultToMasterPassword {
+                new_password,
+                current_password,
+            } => {
+                let status = self.vault().switch_to_master_password(
+                    &new_password,
+                    current_password.as_deref().map(String::as_str),
+                )?;
+                return Ok(Outcome::VaultModeChanged(status));
+            }
+            Action::ListUsbKeyDisks => {
+                let disks = crate::windows_usb_key::list_usb_disks()?;
+                return Ok(Outcome::UsbKeyDisks(disks));
+            }
+            Action::ProvisionAndSwitchVaultToUsbKey {
+                disk_number,
+                allow_destructive_reinit,
+                current_password,
+            } => {
+                let status = self.vault().provision_and_switch_to_usb_key(
+                    disk_number,
+                    allow_destructive_reinit,
+                    current_password.as_deref().map(String::as_str),
+                )?;
+                return Ok(Outcome::VaultModeChanged(status));
+            }
+            Action::ExportVaultKey {
+                path,
+                transfer_password,
+                current_master_password,
+            } => {
+                self.vault().export_portable_key(
+                    &path,
+                    &transfer_password,
+                    current_master_password.as_deref().map(String::as_str),
+                )?;
+                return Ok(Outcome::VaultKeyExported(path));
+            }
+            Action::ImportVaultKey {
+                path,
+                transfer_password,
+            } => {
+                let status = self
+                    .vault()
+                    .import_portable_key(&path, &transfer_password)?;
+                return Ok(Outcome::VaultKeyImported(status));
+            }
         }
         candidate.save(&self.path)?;
         self.config = candidate;
@@ -905,7 +1057,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let temp = tempfile::tempdir_in(root).unwrap();
         let path = temp.path().join("sessions.rsh");
-        let password = "synthetic backup master password";
+        let password = "test八位密码";
         let recorded = "synthetic ssh credential";
         let profile = valid_profile();
         let mut source = State {
@@ -914,7 +1066,24 @@ mod tests {
             credentials: FakeCredentials::default(),
         };
         source.config.default_keep_alive.ssh_interval_secs = 85;
+        let parent = Folder {
+            id: Uuid::new_v4(),
+            name: "生产".into(),
+            parent_id: None,
+        };
+        let child = Folder {
+            id: Uuid::new_v4(),
+            name: "应用".into(),
+            parent_id: Some(parent.id),
+        };
+        let empty = Folder {
+            id: Uuid::new_v4(),
+            name: "空目录".into(),
+            parent_id: None,
+        };
+        source.config.folders = vec![child.clone(), parent.clone(), empty];
         source.config.profiles.push(profile.clone());
+        source.config.profiles[0].folder_id = Some(child.id);
         source.credentials.write(profile.id, recorded).unwrap();
         let private_key = Profile {
             id: Uuid::new_v4(),
@@ -952,6 +1121,11 @@ mod tests {
             config: Config::default(),
             credentials: FakeCredentials::default(),
         };
+        let existing = Uuid::new_v4();
+        target.config.folders.push(Folder {
+            id: existing,
+            ..parent
+        });
         let import = |file: &std::path::Path, master: &str| Action::ImportRsh {
             path: file.to_owned(),
             password: Zeroizing::new(master.into()),
@@ -978,6 +1152,7 @@ mod tests {
         target.path = path.join("invalid-parent.json");
         assert!(target.apply(import(&path, password)).is_err());
         assert!(target.config.profiles.is_empty());
+        assert_eq!(target.config.folders.len(), 1);
         assert!(target.credentials.0.lock().unwrap().is_empty());
         target.path = destination.clone();
         assert!(matches!(
@@ -986,6 +1161,13 @@ mod tests {
         ));
         let config = Config::load(&destination).unwrap();
         let restored = &config.profiles[0];
+        assert_eq!(config.folders.len(), 3);
+        let restored_child = config.folders.iter().find(|f| f.name == "应用").unwrap();
+        assert_eq!(restored_child.parent_id, Some(existing));
+        assert_ne!(restored_child.id, child.id);
+        assert_eq!(restored.folder_id, Some(restored_child.id));
+        assert_eq!(config.profiles[1].folder_id, None);
+        assert!(config.folders.iter().any(|f| f.name == "空目录"));
         assert_ne!(restored.id, profile.id);
         assert_eq!(config.effective_keep_alive(restored).ssh_interval_secs, 85);
         assert!(restored.remember_secret);

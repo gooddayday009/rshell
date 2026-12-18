@@ -37,6 +37,12 @@ pub enum Icon {
     Keyboard,
     Check,
     Reset,
+    ShieldCheck,
+    KeyRound,
+    Lock,
+    Usb,
+    HardDriveDownload,
+    HardDriveUpload,
 }
 
 #[cfg(test)]
@@ -84,6 +90,12 @@ pub fn image_sized(icon: Icon, size: f32, color: egui::Color32) -> egui::Image<'
         Icon::Keyboard => egui::include_image!("../assets/lucide/keyboard.svg"),
         Icon::Check => egui::include_image!("../assets/lucide/check.svg"),
         Icon::Reset => egui::include_image!("../assets/lucide/rotate-ccw.svg"),
+        Icon::ShieldCheck => egui::include_image!("../assets/lucide/shield-check.svg"),
+        Icon::KeyRound => egui::include_image!("../assets/lucide/key-round.svg"),
+        Icon::Lock => egui::include_image!("../assets/lucide/lock.svg"),
+        Icon::Usb => egui::include_image!("../assets/lucide/usb.svg"),
+        Icon::HardDriveDownload => egui::include_image!("../assets/lucide/hard-drive-download.svg"),
+        Icon::HardDriveUpload => egui::include_image!("../assets/lucide/hard-drive-upload.svg"),
     };
     egui::Image::new(source)
         .fit_to_exact_size(egui::vec2(size, size))

@@ -98,6 +98,12 @@ async fn run(options: Options) -> Result<u32> {
             "CLI 不支持通过普通 IP、账号、密码直接连接 SSH；建议使用系统 ssh 命令：ssh -p <端口> <账号>@<IP>（密码由 ssh 提示输入）；文件传输请使用系统 sftp 或 scp。未读取凭据、未连接服务器"
         );
     }
+    ensure_cli_vault_ready(
+        &directory,
+        options.password_stdin,
+        matches!(options.action, Action::Search(_)) && config.jumpserver.is_none(),
+    )
+    .await?;
     if matches!(options.action, Action::JumpServerLogin) {
         jumpserver::login_command(&config, path, &options).await?;
         return Ok(0);
@@ -381,6 +387,127 @@ async fn stdin_secret() -> Result<Zeroizing<String>> {
     read_secret(tokio::io::stdin()).await
 }
 
+async fn ensure_cli_vault_ready(
+    directory: &std::path::Path,
+    password_stdin: bool,
+    local_metadata_only: bool,
+) -> Result<()> {
+    let dir = directory.to_path_buf();
+    let status = tokio::task::spawn_blocking(move || -> Result<rshell_core::vault::VaultStatus> {
+        let vault = rshell_core::vault::Vault::init_global(&dir);
+        vault.ensure_initialized()
+    })
+    .await??;
+
+    if status.unlocked || local_metadata_only {
+        return Ok(());
+    }
+
+    match status.mode {
+        rshell_core::vault::ProtectionMode::WindowsDpapi => {
+            bail!(
+                "无法通过 Windows DPAPI 解封主密钥 pqc_master.key，请在 RShell 数据加密设置中检查或从 .rkm 备份恢复"
+            )
+        }
+        rshell_core::vault::ProtectionMode::UsbHiddenVolume => {
+            let dir = directory.to_path_buf();
+            let unlocked = tokio::task::spawn_blocking(move || {
+                rshell_core::vault::Vault::for_dir(&dir).unlock_with_usb()
+            })
+            .await?;
+            match unlocked {
+                Ok(_) => Ok(()),
+                Err(_) => bail!(
+                    "数据保险库已锁定（U 盘隐藏分区加密）：未检测到绑定的钥匙 U 盘，请插入钥匙 U 盘后重试"
+                ),
+            }
+        }
+        rshell_core::vault::ProtectionMode::MasterPassword => {
+            let interactive = !password_stdin
+                && std::io::stdin().is_terminal()
+                && std::io::stderr().is_terminal();
+            if !interactive {
+                bail!(
+                    "数据保险库已锁定（主密码加密）：当前 Windows 登录会话尚未解锁，请先打开 RShell 或在交互式终端运行 rshell-cli 输入主密码"
+                );
+            }
+            let dir = directory.to_path_buf();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let password = prompt_console_master_password(
+                    "RShell 数据保险库已锁定，请输入主密码解锁当前登录会话: ",
+                )?;
+                rshell_core::vault::Vault::for_dir(&dir)
+                    .unlock_with_password(&password)
+                    .context("主密码验证未通过")?;
+                Ok(())
+            })
+            .await??;
+            Ok(())
+        }
+    }
+}
+
+fn prompt_console_master_password(prompt: &str) -> Result<Zeroizing<String>> {
+    use std::io::{BufRead, Write};
+    let mut stderr = std::io::stderr();
+    stderr.write_all(prompt.as_bytes())?;
+    stderr.flush()?;
+
+    #[cfg(windows)]
+    struct EchoRestoreGuard {
+        handle: *mut std::ffi::c_void,
+        original_mode: u32,
+    }
+    #[cfg(windows)]
+    impl Drop for EchoRestoreGuard {
+        fn drop(&mut self) {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn SetConsoleMode(handle: *mut std::ffi::c_void, mode: u32) -> i32;
+            }
+            unsafe {
+                let _ = SetConsoleMode(self.handle, self.original_mode);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    let _guard = {
+        const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+        const ENABLE_ECHO_INPUT: u32 = 0x0004;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetStdHandle(std_handle: u32) -> *mut std::ffi::c_void;
+            fn GetConsoleMode(handle: *mut std::ffi::c_void, mode: *mut u32) -> i32;
+            fn SetConsoleMode(handle: *mut std::ffi::c_void, mode: u32) -> i32;
+        }
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut mode = 0u32;
+        if !handle.is_null() && unsafe { GetConsoleMode(handle, &mut mode) } != 0 {
+            let _ = unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) };
+            Some(EchoRestoreGuard {
+                handle,
+                original_mode: mode,
+            })
+        } else {
+            None
+        }
+    };
+
+    let mut line = Zeroizing::new(String::new());
+    let read_res = std::io::stdin().lock().read_line(&mut line);
+    let _ = stderr.write_all(b"\n");
+    let _ = stderr.flush();
+    read_res?;
+    while line.ends_with('\n') || line.ends_with('\r') {
+        line.pop();
+    }
+    if line.is_empty() {
+        bail!("未输入主密码，已取消解锁");
+    }
+    Ok(line)
+}
+
 async fn saved_secret(directory: PathBuf, profile: Profile) -> Result<Zeroizing<String>> {
     #[cfg(windows)]
     if profile.remember_secret {
@@ -608,5 +735,37 @@ mod tests {
         assert_eq!(options.profile(&config).unwrap().id, first.id);
         config.profiles[0].protocol = Protocol::Telnet;
         assert!(options.profile(&config).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cli_vault_gate_allows_dpapi_and_reports_clear_error_when_master_password_locked() {
+        let root =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/cli-vault-gate-tests");
+        std::fs::create_dir_all(&root).unwrap();
+        let temp = tempfile::tempdir_in(root).unwrap();
+        ensure_cli_vault_ready(temp.path(), true, false)
+            .await
+            .expect("Mode 1 DPAPI should auto-initialize and unlock in CLI");
+
+        let vault = rshell_core::vault::Vault::for_dir(temp.path());
+        vault
+            .switch_to_master_password("StrongMaster#2026", None)
+            .unwrap();
+        vault.lock_with_options(true).unwrap();
+
+        // With password_stdin=true (non-interactive for master password prompt), returns clear actionable message.
+        let err = ensure_cli_vault_ready(temp.path(), true, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("数据保险库已锁定"),
+            "unexpected error message: {err}"
+        );
+        // Metadata-only local search remains allowed even while locked.
+        ensure_cli_vault_ready(temp.path(), true, true)
+            .await
+            .expect("local metadata-only search should succeed while locked");
     }
 }

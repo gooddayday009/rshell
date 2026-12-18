@@ -24,9 +24,12 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("RShell: {error:#}");
         #[cfg(windows)]
-        if !std::env::args_os()
-            .any(|arg| arg == "--smoke-test" || arg == "--agent-mcp" || arg == "--mcp-server")
-        {
+        if !std::env::args_os().any(|arg| {
+            arg == "--smoke-test"
+                || arg == "--agent-mcp"
+                || arg == "--mcp-server"
+                || arg == rshell_core::windows_usb_key::PROVISION_CLI_FLAG
+        }) {
             show_error(&format!("RShell 启动失败\n\n{error:#}"));
         }
         std::process::exit(1);
@@ -55,6 +58,13 @@ fn run() -> Result<()> {
         }
         #[cfg(not(windows))]
         anyhow::bail!("外部 MCP 当前支持 Windows x64");
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == rshell_core::windows_usb_key::PROVISION_CLI_FLAG)
+    {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        return rshell_core::windows_usb_key::run_elevated_usb_provision_cli(&args);
     }
     if std::env::args_os()
         .nth(1)
@@ -99,7 +109,10 @@ fn run() -> Result<()> {
     let demo = std::env::args().any(|arg| arg == "--demo");
     let smoke = std::env::args().any(|arg| arg == "--smoke-test");
     let full_hd_capture = smoke && std::env::var_os("RSHELL_SCREENSHOT").is_some();
-    let initial_size = if smoke && std::env::args().any(|arg| arg == "--smoke-mcp-settings") {
+    let initial_size = if smoke
+        && std::env::args()
+            .any(|arg| arg == "--smoke-mcp-settings" || arg == "--smoke-encryption-narrow")
+    {
         [800.0, 520.0]
     } else if full_hd_capture {
         [1920.0, 1080.0]

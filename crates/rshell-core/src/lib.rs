@@ -27,6 +27,10 @@ pub mod sftp_sync;
 pub mod transfer;
 pub mod tunnel;
 pub mod update;
+pub mod vault;
+#[cfg(windows)]
+pub mod windows_luid_session;
+pub mod windows_usb_key;
 mod zmodem;
 
 #[cfg(any(windows, target_os = "macos"))]

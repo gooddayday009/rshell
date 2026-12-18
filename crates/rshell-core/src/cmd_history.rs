@@ -750,12 +750,20 @@ impl BoundedLineCollector {
 
 pub type JournalStamp = Option<i64>;
 
+pub const ENC_FIELD_PREFIX: &str = "\x01RSENC1:";
+
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS history_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     revision INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO history_meta (id, revision) VALUES (1, 0);
+
+CREATE TABLE IF NOT EXISTS vault_encryption_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    key_id BLOB NOT NULL,
+    wrapped_dek BLOB NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS command_history (
     id TEXT PRIMARY KEY NOT NULL,
@@ -814,6 +822,10 @@ impl HistoryJournal {
 
     fn migrate_legacy_jsonl(&self, conn: &mut Connection) -> Result<()> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        #[cfg(windows)]
+        let dek = self.get_or_init_db_dek(&tx).ok();
+        #[cfg(not(windows))]
+        let dek: Option<zeroize::Zeroizing<[u8; 32]>> = None;
         let mut imported = 0usize;
         for age in (0..=2).rev() {
             let file = match File::open(self.legacy_jsonl_path(age)) {
@@ -827,7 +839,7 @@ impl HistoryJournal {
                 if line.ends_with(b"\n")
                     && let Ok(rec) = serde_json::from_slice::<CommandRecord>(&line)
                 {
-                    upsert_row(&tx, &rec)?;
+                    upsert_row(&tx, &rec, dek.as_deref())?;
                     imported += 1;
                 }
                 line.clear();
@@ -842,6 +854,151 @@ impl HistoryJournal {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn get_or_init_db_dek(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        let vault = crate::vault::Vault::for_dir(&self.0);
+        if let Some(wrapped) = tx
+            .query_row(
+                "SELECT wrapped_dek FROM vault_encryption_meta WHERE id = 1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+        {
+            return vault.unseal_or_cache_db_dek(&wrapped);
+        }
+        let mut dek = zeroize::Zeroizing::new([0u8; 32]);
+        SystemRandom::new()
+            .fill(dek.as_mut())
+            .map_err(|_| anyhow::anyhow!("生成命令历史数据库密钥 (DB_DEK) 失败"))?;
+        let key_id = vault.current_key_id()?;
+        let wrapped = vault.seal_pq2(b"rshell/cmd-history/db-dek/v1", dek.as_ref())?;
+        tx.execute(
+            "INSERT INTO vault_encryption_meta (id, key_id, wrapped_dek) VALUES (1, ?1, ?2)",
+            params![key_id.as_slice(), wrapped.as_slice()],
+        )?;
+        vault.unseal_or_cache_db_dek(&wrapped)
+    }
+
+    #[cfg(windows)]
+    fn load_existing_db_dek(
+        &self,
+        conn: &Connection,
+    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>> {
+        let Some(wrapped) = conn
+            .query_row(
+                "SELECT wrapped_dek FROM vault_encryption_meta WHERE id = 1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let vault = crate::vault::Vault::for_dir(&self.0);
+        Ok(Some(vault.unseal_or_cache_db_dek(&wrapped)?))
+    }
+
+    /// Upgrade any legacy plaintext rows in `command-history.db` to `DB_DEK` (`\x01RSENC1:`) encryption.
+    /// If the database does not exist or already has 0 plaintext rows under the current `key_id`,
+    /// performs NO write transaction (0 bytes modified on disk).
+    pub fn migrate_plaintext_to_encrypted(&self) -> Result<usize> {
+        #[cfg(windows)]
+        {
+            let db_path = self.db_path();
+            if !db_path.exists() && !self.legacy_jsonl_path(0).exists() {
+                return Ok(0);
+            }
+            let mut conn = self.open_rw()?;
+            let vault = crate::vault::Vault::for_dir(&self.0);
+            let current_kid = vault.current_key_id()?;
+
+            let meta_kid: Option<Vec<u8>> = conn
+                .query_row(
+                    "SELECT key_id FROM vault_encryption_meta WHERE id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let total_rows: i64 =
+                conn.query_row("SELECT COUNT(*) FROM command_history", [], |r| r.get(0))?;
+            let plain_rows: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM command_history
+                 WHERE substr(command, 1, 8) != ?1
+                    OR substr(output_excerpt, 1, 8) != ?1
+                    OR (cwd_hint IS NOT NULL AND substr(cwd_hint, 1, 8) != ?1)",
+                params![ENC_FIELD_PREFIX],
+                |r| r.get(0),
+            )?;
+
+            if (meta_kid.as_deref() == Some(current_kid.as_slice()) && plain_rows == 0)
+                || (meta_kid.is_none() && total_rows == 0)
+            {
+                return Ok(0);
+            }
+
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let dek = self.get_or_init_db_dek(&tx)?;
+            let pending: Vec<(String, Option<String>, String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, cwd_hint, command, output_excerpt
+                     FROM command_history
+                     WHERE substr(command, 1, 8) != ?1
+                        OR substr(output_excerpt, 1, 8) != ?1
+                        OR (cwd_hint IS NOT NULL AND substr(cwd_hint, 1, 8) != ?1)",
+                )?;
+                let rows = stmt.query_map(params![ENC_FIELD_PREFIX], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?;
+                let mut list = Vec::new();
+                for item in rows {
+                    list.push(item?);
+                }
+                list
+            };
+
+            let mut migrated = 0usize;
+            for (id_str, cwd, cmd, out) in pending {
+                let enc_cwd = match cwd {
+                    Some(s) if s.starts_with(ENC_FIELD_PREFIX) => Some(s),
+                    Some(s) => Some(encrypt_history_field(&dek, &id_str, "cwd_hint", &s)?),
+                    None => None,
+                };
+                let enc_cmd = if cmd.starts_with(ENC_FIELD_PREFIX) {
+                    cmd
+                } else {
+                    encrypt_history_field(&dek, &id_str, "command", &redact_command(&cmd))?
+                };
+                let enc_out = if out.starts_with(ENC_FIELD_PREFIX) {
+                    out
+                } else {
+                    encrypt_history_field(&dek, &id_str, "output_excerpt", &redact_output(&out))?
+                };
+                tx.execute(
+                    "UPDATE command_history SET cwd_hint = ?1, command = ?2, output_excerpt = ?3 WHERE id = ?4",
+                    params![enc_cwd, enc_cmd, enc_out, id_str],
+                )?;
+                migrated += 1;
+            }
+            tx.commit()?;
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            Ok(migrated)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(0)
+        }
     }
 
     /// Lightweight O(1) revision stamp used by GUI to detect external `rshell-cli` appends.
@@ -890,7 +1047,14 @@ impl HistoryJournal {
             .unwrap_or(0);
         let external_changed = expected_stamp.is_some_and(|exp| exp != pre_rev);
 
-        upsert_row(&tx, record)?;
+        #[cfg(windows)]
+        let dek = self.get_or_init_db_dek(&tx)?;
+        #[cfg(not(windows))]
+        let dek: Option<[u8; 32]> = None;
+        #[cfg(windows)]
+        upsert_row(&tx, record, Some(&dek))?;
+        #[cfg(not(windows))]
+        upsert_row(&tx, record, dek.as_ref())?;
         let new_rev = pre_rev.saturating_add(1);
         tx.execute(
             "UPDATE history_meta SET revision = ?1 WHERE id = 1",
@@ -909,6 +1073,10 @@ impl HistoryJournal {
             return Ok(Vec::new());
         }
         let conn = self.open_rw()?;
+        #[cfg(windows)]
+        let dek = self.load_existing_db_dek(&conn)?;
+        #[cfg(not(windows))]
+        let dek: Option<zeroize::Zeroizing<[u8; 32]>> = None;
         let mut stmt = conn.prepare(
             "SELECT id, timestamp_ms, duration_ms, host_key, host_label, profile_id, cwd_hint,
                     command, source, is_tui, exit_code, has_error_hint, output_excerpt
@@ -920,28 +1088,73 @@ impl HistoryJournal {
             let id_str: String = row.get(0)?;
             let profile_str: Option<String> = row.get(5)?;
             let duration_i64: Option<i64> = row.get(2)?;
+            let raw_cwd: Option<String> = row.get(6)?;
+            let raw_command: String = row.get(7)?;
             let source_str: String = row.get(8)?;
             let is_tui_i64: i64 = row.get(9)?;
+            let exit_code: Option<i32> = row.get(10)?;
             let has_err_i64: i64 = row.get(11)?;
-            Ok(CommandRecord {
-                id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4()),
-                timestamp_ms: row.get(1)?,
-                duration_ms: duration_i64.and_then(|v| u64::try_from(v).ok()),
-                host_key: row.get(3)?,
-                host_label: row.get(4)?,
-                profile_id: profile_str.and_then(|s| Uuid::parse_str(&s).ok()),
-                cwd_hint: row.get(6)?,
-                command: row.get(7)?,
-                source: CommandSource::from_db_str(&source_str),
-                is_tui: is_tui_i64 != 0,
-                exit_code: row.get(10)?,
-                has_error_hint: has_err_i64 != 0,
-                output_excerpt: redact_output(&row.get::<_, String>(12)?),
-            })
+            let raw_output: String = row.get(12)?;
+            Ok((
+                id_str,
+                row.get::<_, i64>(1)?,
+                duration_i64,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                profile_str,
+                raw_cwd,
+                raw_command,
+                source_str,
+                is_tui_i64,
+                exit_code,
+                has_err_i64,
+                raw_output,
+            ))
         })?;
         let mut out = Vec::new();
-        for rec in rows {
-            out.push(rec?);
+        for item in rows {
+            let (
+                id_str,
+                timestamp_ms,
+                duration_i64,
+                host_key,
+                host_label,
+                profile_str,
+                raw_cwd,
+                raw_command,
+                source_str,
+                is_tui_i64,
+                exit_code,
+                has_err_i64,
+                raw_output,
+            ) = item?;
+            let cwd_hint = match raw_cwd {
+                Some(s) => Some(decrypt_history_field(
+                    dek.as_deref(),
+                    &id_str,
+                    "cwd_hint",
+                    &s,
+                )?),
+                None => None,
+            };
+            let command = decrypt_history_field(dek.as_deref(), &id_str, "command", &raw_command)?;
+            let decrypted_output =
+                decrypt_history_field(dek.as_deref(), &id_str, "output_excerpt", &raw_output)?;
+            out.push(CommandRecord {
+                id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4()),
+                timestamp_ms,
+                duration_ms: duration_i64.and_then(|v| u64::try_from(v).ok()),
+                host_key,
+                host_label,
+                profile_id: profile_str.and_then(|s| Uuid::parse_str(&s).ok()),
+                cwd_hint,
+                command,
+                source: CommandSource::from_db_str(&source_str),
+                is_tui: is_tui_i64 != 0,
+                exit_code,
+                has_error_hint: has_err_i64 != 0,
+                output_excerpt: redact_output(&decrypted_output),
+            });
         }
         Ok(out)
     }
@@ -963,9 +1176,144 @@ impl HistoryJournal {
     }
 }
 
-fn upsert_row(tx: &rusqlite::Transaction<'_>, record: &CommandRecord) -> Result<()> {
-    let command = redact_command(&record.command);
-    let output_excerpt = redact_output(&record.output_excerpt);
+#[cfg(windows)]
+fn history_field_aad(id_str: &str, col_name: &str) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(id_str.len() + 1 + col_name.len());
+    aad.extend_from_slice(id_str.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(col_name.as_bytes());
+    aad
+}
+
+#[cfg(windows)]
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(ENC_FIELD_PREFIX.len() + bytes.len() * 2);
+    out.push_str(ENC_FIELD_PREFIX);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(windows)]
+fn hex_decode(hex: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    if !hex.len().is_multiple_of(2) {
+        bail!("命令历史密文字段编码长度无效");
+    }
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(hex.len() / 2));
+    for &[b0, b1] in hex.as_bytes().as_chunks::<2>().0 {
+        let hi = (b0 as char)
+            .to_digit(16)
+            .context("命令历史密文字段包含无效十六进制字符")?;
+        let lo = (b1 as char)
+            .to_digit(16)
+            .context("命令历史密文字段包含无效十六进制字符")?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn encrypt_history_field(
+    dek: &[u8; 32],
+    id_str: &str,
+    col_name: &str,
+    plaintext: &str,
+) -> Result<String> {
+    use ring::{
+        aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
+        rand::{SecureRandom, SystemRandom},
+    };
+    let mut nonce = [0u8; NONCE_LEN];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| anyhow::anyhow!("生成命令历史字段加密随机数失败"))?;
+    let key = UnboundKey::new(&AES_256_GCM, dek)
+        .map(LessSafeKey::new)
+        .map_err(|_| anyhow::anyhow!("命令历史 DB_DEK 格式无效"))?;
+    let aad = history_field_aad(id_str, col_name);
+    let mut ct = zeroize::Zeroizing::new(plaintext.as_bytes().to_vec());
+    let tag = key
+        .seal_in_place_separate_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad.as_slice()),
+            ct.as_mut_slice(),
+        )
+        .map_err(|_| anyhow::anyhow!("命令历史字段加密失败"))?;
+    let mut wire = zeroize::Zeroizing::new(Vec::with_capacity(NONCE_LEN + ct.len() + 16));
+    wire.extend_from_slice(&nonce);
+    wire.extend_from_slice(&ct);
+    wire.extend_from_slice(tag.as_ref());
+    Ok(hex_encode(&wire))
+}
+
+fn decrypt_history_field(
+    dek: Option<&[u8; 32]>,
+    id_str: &str,
+    col_name: &str,
+    stored: &str,
+) -> Result<String> {
+    #[cfg(windows)]
+    if let Some(hex_body) = stored.strip_prefix(ENC_FIELD_PREFIX) {
+        use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+        let dek = dek.context("数据保险库已锁定或缺少 DB_DEK 元数据，无法解密命令历史")?;
+        let raw = hex_decode(hex_body)?;
+        if raw.len() < NONCE_LEN + 16 {
+            bail!("命令历史加密字段已截断");
+        }
+        let (nonce, ct_and_tag) = raw.split_first_chunk::<NONCE_LEN>().unwrap();
+        let key = UnboundKey::new(&AES_256_GCM, dek)
+            .map(LessSafeKey::new)
+            .map_err(|_| anyhow::anyhow!("命令历史 DB_DEK 格式无效"))?;
+        let aad = history_field_aad(id_str, col_name);
+        let mut buf = zeroize::Zeroizing::new(ct_and_tag.to_vec());
+        let plain = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(*nonce),
+                Aad::from(aad.as_slice()),
+                buf.as_mut_slice(),
+            )
+            .map_err(|_| anyhow::anyhow!("命令历史字段完整性校验失败"))?;
+        let text = std::str::from_utf8(plain).context("命令历史解密文本 UTF-8 无效")?;
+        return Ok(text.to_owned());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (dek, id_str, col_name);
+        if stored.starts_with(ENC_FIELD_PREFIX) {
+            bail!("加密命令历史仅可在 Windows 后量子保险库中解密");
+        }
+    }
+    Ok(stored.to_owned())
+}
+
+fn upsert_row(
+    tx: &rusqlite::Transaction<'_>,
+    record: &CommandRecord,
+    dek: Option<&[u8; 32]>,
+) -> Result<()> {
+    let id_str = record.id.to_string();
+    let redacted_cmd = redact_command(&record.command);
+    let redacted_out = redact_output(&record.output_excerpt);
+    #[cfg(windows)]
+    let (stored_cwd, stored_cmd, stored_out) = if let Some(dek) = dek {
+        let cwd = match record.cwd_hint.as_deref() {
+            Some(c) => Some(encrypt_history_field(dek, &id_str, "cwd_hint", c)?),
+            None => None,
+        };
+        let cmd = encrypt_history_field(dek, &id_str, "command", &redacted_cmd)?;
+        let out = encrypt_history_field(dek, &id_str, "output_excerpt", &redacted_out)?;
+        (cwd, cmd, out)
+    } else {
+        (record.cwd_hint.clone(), redacted_cmd, redacted_out)
+    };
+    #[cfg(not(windows))]
+    let (stored_cwd, stored_cmd, stored_out) = {
+        let _ = dek;
+        (record.cwd_hint.clone(), redacted_cmd, redacted_out)
+    };
     let duration_i64 = record.duration_ms.map(|v| v.min(i64::MAX as u64) as i64);
     tx.execute(
         "INSERT INTO command_history (
@@ -981,19 +1329,19 @@ fn upsert_row(tx: &rusqlite::Transaction<'_>, record: &CommandRecord) -> Result<
             has_error_hint = CASE WHEN excluded.has_error_hint != 0 THEN 1 ELSE command_history.has_error_hint END,
             output_excerpt = excluded.output_excerpt",
         params![
-            record.id.to_string(),
+            id_str,
             record.timestamp_ms,
             duration_i64,
             &record.host_key,
             &record.host_label,
             record.profile_id.map(|id| id.to_string()),
-            record.cwd_hint.as_deref(),
-            command,
+            stored_cwd.as_deref(),
+            stored_cmd,
             record.source.as_db_str(),
             i64::from(record.is_tui),
             record.exit_code,
             i64::from(record.has_error_hint),
-            output_excerpt,
+            stored_out,
         ],
     )?;
     Ok(())
@@ -1177,6 +1525,32 @@ mod tests {
         assert_eq!(stamp3, Some(3));
         assert_eq!(journal.stamp(), Some(3));
 
+        // Verify raw SQLite storage on Windows stores DB_DEK wrapped in RSHELL-PQ-2 and encrypted fields!
+        #[cfg(windows)]
+        {
+            let conn = journal.open_rw().unwrap();
+            let wrapped_dek: Vec<u8> = conn
+                .query_row(
+                    "SELECT wrapped_dek FROM vault_encryption_meta WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(crate::vault::is_pq2(&wrapped_dek));
+            let (raw_cwd, raw_cmd, raw_out): (Option<String>, String, String) = conn
+                .query_row(
+                    "SELECT cwd_hint, command, output_excerpt FROM command_history WHERE id = ?1",
+                    params![id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert!(raw_cwd.unwrap().starts_with(ENC_FIELD_PREFIX));
+            assert!(raw_cmd.starts_with(ENC_FIELD_PREFIX));
+            assert!(raw_out.starts_with(ENC_FIELD_PREFIX));
+            assert!(!raw_cmd.contains("nginx"));
+            assert!(!raw_out.contains("emerg"));
+        }
+
         let loaded = journal.load().unwrap();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].source, CommandSource::Cli);
@@ -1205,6 +1579,49 @@ mod tests {
         journal.clear().unwrap();
         assert!(journal.load().unwrap().is_empty());
         assert_eq!(journal.stamp(), Some(4));
+
+        // Verify legacy plaintext rows remain readable AND migrate cleanly with column/row AAD binding.
+        #[cfg(windows)]
+        {
+            let legacy_id = Uuid::new_v4();
+            {
+                let conn = journal.open_rw().unwrap();
+                conn.execute(
+                    "INSERT INTO command_history (
+                        id, timestamp_ms, duration_ms, host_key, host_label, profile_id, cwd_hint,
+                        command, source, is_tui, exit_code, has_error_hint, output_excerpt
+                    ) VALUES (?1, ?2, NULL, 'ssh:ops@10.0.0.9:22', 'legacy-box', NULL, '/var/log',
+                              'tail -n 50 syslog', 'manual', 0, 0, 0, 'legacy line ok')",
+                    params![legacy_id.to_string(), 1_700_000_999_000i64],
+                )
+                .unwrap();
+            }
+            // Readable before migration:
+            let pre_mig = journal.load().unwrap();
+            assert_eq!(pre_mig.len(), 1);
+            assert_eq!(pre_mig[0].command, "tail -n 50 syslog");
+            assert_eq!(pre_mig[0].cwd_hint.as_deref(), Some("/var/log"));
+            assert_eq!(pre_mig[0].output_excerpt, "legacy line ok");
+
+            // Migrate plaintext rows -> 1 row upgraded, second call touches 0 rows!
+            assert_eq!(journal.migrate_plaintext_to_encrypted().unwrap(), 1);
+            assert_eq!(journal.migrate_plaintext_to_encrypted().unwrap(), 0);
+            let post_mig = journal.load().unwrap();
+            assert_eq!(post_mig[0].command, "tail -n 50 syslog");
+            assert_eq!(post_mig[0].cwd_hint.as_deref(), Some("/var/log"));
+            assert_eq!(post_mig[0].output_excerpt, "legacy line ok");
+
+            // Swapping `command` and `output_excerpt` ciphertexts MUST fail column AAD check!
+            {
+                let conn = journal.open_rw().unwrap();
+                conn.execute(
+                    "UPDATE command_history SET command = output_excerpt WHERE id = ?1",
+                    params![legacy_id.to_string()],
+                )
+                .unwrap();
+            }
+            assert!(journal.load().is_err());
+        }
     }
 
     #[test]
