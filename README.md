@@ -16,7 +16,7 @@
 [English](README.en.md) | **简体中文**
 
 </div>
-<img width="1920" height="1080" alt="RShell 主界面" src="docs/assets/rshell-main-zh.png" />
+<img width="1920" height="1080" alt="RShell 主界面" src="crates/rshell-app/assets/rshell-main-zh.png" />
 
 ## 目录
 

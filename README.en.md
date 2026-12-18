@@ -4,7 +4,7 @@
 
 RShell is a native terminal and SSH client for Windows x64, built with Rust. It centers on **post-quantum credential encryption** and **local terminal / command-line capabilities**, and integrates multi-protocol remote connections, SFTP file transfer, an AI assistant and external MCP — suited to everyday local development and server operations.
 
-<img width="1920" height="1080" alt="RShell main window" src="docs/assets/rshell-main-en.png" />
+<img width="1920" height="1080" alt="RShell main window" src="crates/rshell-app/assets/rshell-main-en.png" />
 
 ## Highlights
 
