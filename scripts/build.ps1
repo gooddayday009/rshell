@@ -43,7 +43,6 @@ try {
         if (Test-Path -LiteralPath $bundleDirectory) { Remove-Item -LiteralPath $bundleDirectory -Recurse -Force }
         if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
         if (Test-Path -LiteralPath $checksumPath) { Remove-Item -LiteralPath $checksumPath -Force }
-        New-Item -ItemType Directory -Path (Join-Path $bundleDirectory 'docs') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $bundleDirectory 'licenses') -Force | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $bundleDirectory 'packaging\windows') -Force | Out-Null
         Copy-Item -LiteralPath $executable -Destination $bundleDirectory
@@ -58,7 +57,12 @@ try {
         } else {
             Write-Warning "Plan document missing; portable package omits $planDocument"
         }
-        Copy-Item -Path (Join-Path $projectRoot 'docs\*.md') -Destination (Join-Path $bundleDirectory 'docs')
+        $docsDirectory = Join-Path $projectRoot 'docs'
+        if (Test-Path -LiteralPath $docsDirectory -PathType Container) {
+            $bundleDocs = New-Item -ItemType Directory -Path (Join-Path $bundleDirectory 'docs')
+            Get-ChildItem -LiteralPath $docsDirectory -Filter '*.md' -File |
+                Copy-Item -Destination $bundleDocs.FullName
+        }
         Copy-Item -LiteralPath (Join-Path $projectRoot 'packaging\windows\README.md') -Destination (Join-Path $bundleDirectory 'packaging\windows')
         Copy-Item -LiteralPath (Join-Path $projectRoot 'packaging\windows\PORTABLE.md') -Destination (Join-Path $bundleDirectory 'START-HERE.md')
         Copy-Item -LiteralPath (Join-Path $projectRoot 'crates\rshell-app\assets\fonts\LICENSE.txt') -Destination (Join-Path $bundleDirectory 'licenses\Geist-OFL.txt')

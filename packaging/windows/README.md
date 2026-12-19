@@ -1,5 +1,7 @@
 # Windows 构建与打包
 
+本地 `docs/` 为可选目录。便携包收录该目录顶层的 Markdown 文件，安装器只收录清单中存在的文档。GitHub Actions 从干净检出构建时会跳过这些文档。
+
 本目录保存 Windows 交付说明。`scripts/build.ps1` 构建 release exe 与便携 ZIP；`scripts/build-installer.ps1` 使用按 zlib/libpng 许可开放商业使用的 NSIS 生成 Windows x64 安装包。
 
 ```powershell

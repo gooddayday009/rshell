@@ -256,6 +256,13 @@ Function un.CloseRunningRShellForUninstall
   !insertmacro CHECK_AND_CLOSE_RSHELL "卸载"
 FunctionEnd
 
+!macro IncludeOptionalDoc name
+  !if /FileExists "${PROJECT_ROOT}\docs\${name}"
+    SetOutPath "$INSTDIR\docs"
+    File "${PROJECT_ROOT}\docs\${name}"
+  !endif
+!macroend
+
 Section "RShell" Main
   SectionIn RO
   Call CloseRunningRShellForInstall
@@ -281,15 +288,14 @@ Section "RShell" Main
   SetOutPath "$INSTDIR"
   File "${PROJECT_ROOT}\README.md"
   File "${PROJECT_ROOT}\LICENSE"
-  SetOutPath "$INSTDIR\docs"
-  File "${PROJECT_ROOT}\docs\LOCAL_TESTING.md"
-  File "${PROJECT_ROOT}\docs\AGENT_COMPONENT.md"
-  File "${PROJECT_ROOT}\docs\SHORTCUTS.md"
-  File "${PROJECT_ROOT}\docs\TUNNELS.md"
-  File "${PROJECT_ROOT}\docs\CLI.md"
-  File "${PROJECT_ROOT}\docs\MCP连接方案.md"
-  File "${PROJECT_ROOT}\docs\SESSION_TREE.md"
-  File "${PROJECT_ROOT}\docs\STATUS.md"
+  !insertmacro IncludeOptionalDoc "LOCAL_TESTING.md"
+  !insertmacro IncludeOptionalDoc "AGENT_COMPONENT.md"
+  !insertmacro IncludeOptionalDoc "SHORTCUTS.md"
+  !insertmacro IncludeOptionalDoc "TUNNELS.md"
+  !insertmacro IncludeOptionalDoc "CLI.md"
+  !insertmacro IncludeOptionalDoc "MCP连接方案.md"
+  !insertmacro IncludeOptionalDoc "SESSION_TREE.md"
+  !insertmacro IncludeOptionalDoc "STATUS.md"
   SetOutPath "$INSTDIR\licenses"
   File /oname=Geist-OFL.txt "${PROJECT_ROOT}\crates\rshell-app\assets\fonts\LICENSE.txt"
   File /oname=Lucide.txt "${PROJECT_ROOT}\crates\rshell-app\assets\lucide\LICENSE"
