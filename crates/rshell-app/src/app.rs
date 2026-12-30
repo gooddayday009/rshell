@@ -4450,6 +4450,19 @@ impl App {
                                     editor.profile.protocol = Protocol::Serial;
                                     editor.tunnel_settings = false;
                                 }
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                if settings_view::draw_nav_item(
+                                    ui,
+                                    &config_snapshot,
+                                    Icon::ShieldCheck,
+                                    "JumpServer",
+                                    false,
+                                    nav_width,
+                                ) {
+                                    action = 5;
+                                }
                             });
                         });
                     ui.add_space(8.0);
@@ -4762,6 +4775,11 @@ impl App {
             && settings_view::outside_press(&window)
         {
             open = false;
+        }
+        if action == 5 {
+            self.editor = None;
+            self.jumpserver.open = true;
+            return;
         }
         if !open || action == 4 {
             self.editor = None;

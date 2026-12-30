@@ -516,12 +516,103 @@ fn v4102_expiry_format_respects_timezone_and_rejects_missing_offset() {
     assert!(parse_expiry("2026/99/28 16:00:00 +0800").is_err());
 }
 
+fn unordered_server(mut steps: Vec<Step>) -> (Settings, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        while !steps.is_empty() {
+            let started = std::time::Instant::now();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            started.elapsed() < Duration::from_secs(10),
+                            "missing expected API request; remaining: {}",
+                            steps.len()
+                        );
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("mock accept: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut data = Vec::new();
+            let (headers, content_start, length) = loop {
+                let mut chunk = [0; 4096];
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0 && data.len() < 64 * 1024);
+                data.extend_from_slice(&chunk[..n]);
+                if let Some(index) = data.windows(4).position(|s| s == b"\r\n\r\n") {
+                    let headers = String::from_utf8(data[..index].to_vec()).unwrap();
+                    let length = headers
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .and_then(|v| v.parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    break (headers, index + 4, length);
+                }
+            };
+            while data.len() < content_start + length {
+                let mut chunk = [0; 4096];
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0);
+                data.extend_from_slice(&chunk[..n]);
+            }
+            let request_line = headers.lines().next().unwrap().to_owned();
+            let pos = steps
+                .iter()
+                .position(|step| request_line == format!("{} /{} HTTP/1.1", step.method, step.path))
+                .unwrap_or_else(|| panic!("unexpected request: {request_line}"));
+            let step = steps.remove(pos);
+            let lower = headers.to_ascii_lowercase();
+            assert_eq!(
+                lower.contains("authorization: bearer test-bearer"),
+                step.bearer
+            );
+            let response = step.response.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",
+                step.status,
+                response.len(),
+                step.headers,
+                response
+            )
+            .unwrap();
+        }
+    });
+    (
+        Settings {
+            url: format!("http://{address}"),
+            allow_http: true,
+            username: "alice".into(),
+            ssh_host: "koko.test.invalid".into(),
+            ..Default::default()
+        },
+        handle,
+    )
+}
+
 #[tokio::test]
 async fn default_candidates_aggregate_pages_and_filter_permissions() {
     let mut second = wire_asset();
     second["id"] = json!("00000000-0000-0000-0000-000000000031");
     let mut third = wire_asset();
     third["id"] = json!("00000000-0000-0000-0000-000000000032");
+    let mut fourth_rdp_prefiltered = wire_asset();
+    fourth_rdp_prefiltered["id"] = json!("00000000-0000-0000-0000-000000000033");
+    fourth_rdp_prefiltered["protocols"] = json!([{"name": "rdp", "port": 3389}]);
     let mut detail = details();
     let mut denied = detail["permed_accounts"][0].clone();
     denied["username"] = json!("denied");
@@ -536,14 +627,14 @@ async fn default_candidates_aggregate_pages_and_filter_permissions() {
     let mut non_ssh = details();
     non_ssh["permed_protocols"] = json!([{"name":"rdp"}]);
     non_ssh["permed_accounts"][0]["username"] = json!("rdp-only");
-    let (settings, server) = server(vec![
+    let (settings, server) = unordered_server(vec![
         Step::get(
             "api/v1/perms/users/self/assets/?limit=200&offset=0",
             json!({"results":[wire_asset()],"next":"ignored"}),
         ),
         Step::get(
             "api/v1/perms/users/self/assets/?limit=200&offset=1",
-            json!({"results":[second, third],"next":null}),
+            json!({"results":[second, third, fourth_rdp_prefiltered],"next":null}),
         ),
         Step::get(
             "api/v1/perms/users/self/assets/00000000-0000-0000-0000-000000000030/",
@@ -558,13 +649,14 @@ async fn default_candidates_aggregate_pages_and_filter_permissions() {
             non_ssh,
         ),
     ]);
-    assert_eq!(
-        logged_client(settings)
-            .default_account_candidates()
-            .await
-            .unwrap(),
-        vec!["deploy", "ops"]
-    );
+    let mut updates = Vec::new();
+    let candidates = logged_client(settings)
+        .default_account_candidates_with_progress(|done, total| updates.push((done, total)))
+        .await
+        .unwrap();
+    assert_eq!(candidates, vec!["deploy", "ops"]);
+    assert_eq!(updates.first(), Some(&(0, 3)));
+    assert_eq!(updates.last(), Some(&(3, 3)));
     server.join().unwrap();
 }
 
@@ -676,3 +768,76 @@ async fn login_rejects_empty_password_and_maps_common_400_auth_errors() {
     }
     worker.join().unwrap();
 }
+
+#[tokio::test]
+async fn asset_detail_parses_metadata_protocols_accounts_and_rejects_mismatched_id() {
+    let detail_path = Box::leak(format!("api/v1/perms/users/self/assets/{ASSET}/").into_boxed_str());
+    let (settings, worker) = server(vec![
+        Step::get(
+            detail_path,
+            json!({
+                "id": ASSET,
+                "name": "general_c2m4_online_kafka02",
+                "address": "10.20.30.40",
+                "is_active": true,
+                "platform": {"id": 1, "name": "Linux"},
+                "category": {"value": "host", "label": "Host"},
+                "type": {"value": "linux", "label": "Linux"},
+                "connectivity": {"value": "ok", "label": "OK"},
+                "org_name": "DEFAULT",
+                "nodes": [{"id": NODE, "name": "online", "full_value": "/DEFAULT/online"}],
+                "labels": [{"id": "1", "name": "env", "value": "online"}, "kafka"],
+                "comment": "Kafka broker 02\nProduction",
+                "permed_protocols": [
+                    {"name": "ssh", "port": 22, "public": false},
+                    {"name": "sftp", "port": 22, "public": false}
+                ],
+                "permed_accounts": [
+                    {
+                        "alias": "root",
+                        "name": "root",
+                        "username": "root",
+                        "has_username": true,
+                        "has_secret": true,
+                        "actions": [
+                            {"value": "connect", "label": "Connect"},
+                            {"value": "upload", "label": "Upload"}
+                        ]
+                    }
+                ]
+            }),
+        ),
+        Step::get(
+            detail_path,
+            json!({
+                "id": "00000000-0000-0000-0000-000000000099",
+                "name": "wrong-asset"
+            }),
+        ),
+    ]);
+    let client = logged_client(settings);
+    let asset_id = Uuid::parse_str(ASSET).unwrap();
+    let detail = client.asset_detail(asset_id).await.unwrap();
+    assert_eq!(detail.id, asset_id);
+    assert_eq!(detail.name, "general_c2m4_online_kafka02");
+    assert_eq!(detail.address, "10.20.30.40");
+    assert!(detail.is_active);
+    assert_eq!(detail.platform.as_deref(), Some("Linux"));
+    assert_eq!(detail.category.as_deref(), Some("Host"));
+    assert_eq!(detail.asset_type.as_deref(), Some("Linux"));
+    assert_eq!(detail.connectivity.as_deref(), Some("OK"));
+    assert_eq!(detail.org_name.as_deref(), Some("DEFAULT"));
+    assert_eq!(detail.nodes, vec!["/DEFAULT/online"]);
+    assert_eq!(detail.labels, vec!["env: online", "kafka"]);
+    assert_eq!(detail.comment, "Kafka broker 02\nProduction");
+    assert_eq!(detail.protocols.len(), 2);
+    assert_eq!(detail.protocols[0].name, "ssh");
+    assert_eq!(detail.protocols[0].port, Some(22));
+    assert_eq!(detail.accounts.len(), 1);
+    assert_eq!(detail.accounts[0].action_labels(), vec!["Connect", "Upload"]);
+
+    let mismatch = client.asset_detail(asset_id).await.unwrap_err();
+    assert!(mismatch.to_string().contains("资产 ID"));
+    worker.join().unwrap();
+}
+

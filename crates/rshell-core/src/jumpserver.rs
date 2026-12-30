@@ -205,6 +205,31 @@ pub struct Snapshot {
     pub assets: Vec<Asset>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetProtocol {
+    pub name: String,
+    pub port: Option<u16>,
+    pub public: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetDetail {
+    pub id: Uuid,
+    pub name: String,
+    pub address: String,
+    pub is_active: bool,
+    pub platform: Option<String>,
+    pub category: Option<String>,
+    pub asset_type: Option<String>,
+    pub connectivity: Option<String>,
+    pub org_name: Option<String>,
+    pub nodes: Vec<String>,
+    pub labels: Vec<String>,
+    pub comment: String,
+    pub protocols: Vec<AssetProtocol>,
+    pub accounts: Vec<Account>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Account {
     pub alias: String,
@@ -217,6 +242,23 @@ pub struct Account {
 impl Account {
     pub fn can_connect(&self) -> bool {
         self.allows("connect")
+    }
+
+    pub fn action_labels(&self) -> Vec<String> {
+        self.actions
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(32)
+            .filter_map(|v| {
+                v.get("label")
+                    .and_then(Value::as_str)
+                    .or_else(|| v.get("value").and_then(Value::as_str))
+                    .or_else(|| v.as_str())
+                    .map(|s| sanitize_inline(s, 64))
+                    .filter(|s| !s.is_empty())
+            })
+            .collect()
     }
 
     fn allows(&self, action: &str) -> bool {
@@ -798,6 +840,21 @@ impl Client {
     /// v4.10.2 exposes permitted accounts on asset details, not a global self-account route.
     /// Aggregate names only; candidates never grant authorization to another asset.
     pub async fn default_account_candidates(&self) -> Result<Vec<String>> {
+        self.default_account_candidates_with_progress(|_, _| {})
+            .await
+    }
+
+    /// Same as [`Self::default_account_candidates`], reporting `(completed, total)` asset detail
+    /// requests as they finish.
+    pub async fn default_account_candidates_with_progress<F>(
+        &self,
+        mut on_progress: F,
+    ) -> Result<Vec<String>>
+    where
+        F: FnMut(usize, usize),
+    {
+        const CANDIDATE_CONCURRENCY: usize = 16;
+
         ensure!(self.logged_in(), "请先登录 JumpServer");
         ensure!(
             self.organizations
@@ -805,50 +862,104 @@ impl Client {
                 .any(|o| o.id == self.settings.org_id),
             "请选择有权限的组织"
         );
-        let assets: Vec<Asset> = self.list("api/v1/perms/users/self/assets/").await?;
-        let mut candidates = std::collections::BTreeSet::new();
+        let raw_assets: Vec<Value> = self.list("api/v1/perms/users/self/assets/").await?;
+        let mut asset_ids = Vec::new();
         let mut visited = HashSet::new();
-        for asset in assets.into_iter().filter(|a| a.is_active) {
-            if !visited.insert(asset.id) {
+        for raw in raw_assets {
+            let asset: Asset =
+                serde_json::from_value(raw.clone()).context("授权列表数据格式不兼容 v4.10.2")?;
+            if !asset.is_active || !visited.insert(asset.id) {
                 continue;
             }
-            let value = self
-                .request(
-                    Method::GET,
-                    &format!("api/v1/perms/users/self/assets/{}/", asset.id),
-                    None,
-                )
-                .await?;
-            let protocols = value
-                .get("permed_protocols")
-                .and_then(Value::as_array)
-                .context("授权协议列表缺失")?;
-            if !protocols
-                .iter()
-                .any(|p| p.get("name").and_then(Value::as_str) == Some("ssh"))
+            if let Some(protocols) = raw.get("protocols").and_then(Value::as_array)
+                && !protocols.is_empty()
+                && !protocols.iter().any(|p| {
+                    p.get("name").and_then(Value::as_str) == Some("ssh")
+                        || p.as_str() == Some("ssh")
+                })
             {
                 continue;
             }
-            let accounts: Vec<Account> = serde_json::from_value(
-                value
-                    .get("permed_accounts")
-                    .cloned()
-                    .context("授权账号列表缺失")?,
-            )?;
-            ensure!(accounts.len() <= 256, "授权账号数量超过限制");
-            for account in accounts.into_iter().filter(Account::can_connect) {
-                for name in [account.username, account.alias] {
-                    if name.is_empty() {
-                        continue;
-                    }
-                    ensure!(
-                        name.len() <= 128 && !name.chars().any(char::is_control),
-                        "授权账号名称无效"
-                    );
-                    candidates.insert(name);
-                    ensure!(candidates.len() <= MAX_ITEMS, "默认账号候选数量超过限制");
+            asset_ids.push(asset.id);
+        }
+
+        let total = asset_ids.len();
+        on_progress(0, total);
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(CANDIDATE_CONCURRENCY));
+        let mut join_set = tokio::task::JoinSet::new();
+        for asset_id in asset_ids {
+            let client = self.clone();
+            let semaphore = std::sync::Arc::clone(&semaphore);
+            join_set.spawn(async move {
+                let _permit = semaphore
+                    .acquire_owned()
+                    .await
+                    .context("授权账号查询已取消")?;
+                let value = client
+                    .request(
+                        Method::GET,
+                        &format!("api/v1/perms/users/self/assets/{asset_id}/"),
+                        None,
+                    )
+                    .await?;
+                let protocols = value
+                    .get("permed_protocols")
+                    .and_then(Value::as_array)
+                    .context("授权协议列表缺失")?;
+                if !protocols
+                    .iter()
+                    .any(|p| p.get("name").and_then(Value::as_str) == Some("ssh"))
+                {
+                    return Ok::<Vec<String>, anyhow::Error>(Vec::new());
                 }
+                let accounts: Vec<Account> = serde_json::from_value(
+                    value
+                        .get("permed_accounts")
+                        .cloned()
+                        .context("授权账号列表缺失")?,
+                )?;
+                ensure!(accounts.len() <= 256, "授权账号数量超过限制");
+                let mut names = Vec::new();
+                for account in accounts.into_iter().filter(Account::can_connect) {
+                    for name in [account.username, account.alias] {
+                        if name.is_empty() {
+                            continue;
+                        }
+                        ensure!(
+                            name.len() <= 128 && !name.chars().any(char::is_control),
+                            "授权账号名称无效"
+                        );
+                        names.push(name);
+                    }
+                }
+                Ok(names)
+            });
+        }
+
+        let mut candidates = std::collections::BTreeSet::new();
+        let mut completed = 0usize;
+        while let Some(joined) = join_set.join_next().await {
+            let names = match joined {
+                Ok(Ok(names)) => names,
+                Ok(Err(error)) => {
+                    join_set.abort_all();
+                    return Err(error);
+                }
+                Err(error) => {
+                    join_set.abort_all();
+                    return Err(anyhow::anyhow!("查询授权账号任务异常：{error}"));
+                }
+            };
+            for name in names {
+                candidates.insert(name);
+                ensure!(candidates.len() <= MAX_ITEMS, "默认账号候选数量超过限制");
             }
+            completed += 1;
+            on_progress(completed, total);
         }
         Ok(candidates.into_iter().collect())
     }
@@ -977,4 +1088,197 @@ impl Client {
             secret: Zeroizing::new(secret.to_owned()),
         })
     }
+
+    pub async fn asset_detail(&self, asset: Uuid) -> Result<AssetDetail> {
+        ensure!(self.logged_in(), "请先登录 JumpServer");
+        let value = self
+            .request(
+                Method::GET,
+                &format!("api/v1/perms/users/self/assets/{asset}/"),
+                None,
+            )
+            .await?;
+        parse_asset_detail(asset, &value)
+    }
 }
+
+fn sanitize_inline(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn sanitize_multiline(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\n' || c == '\t')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn extract_display_field(value: Option<&Value>, max_chars: usize) -> Option<String> {
+    let v = value?;
+    let text = match v {
+        Value::String(s) => s.as_str(),
+        Value::Object(_) => v
+            .get("label")
+            .and_then(Value::as_str)
+            .or_else(|| v.get("name").and_then(Value::as_str))
+            .or_else(|| v.get("full_value").and_then(Value::as_str))
+            .or_else(|| v.get("value").and_then(Value::as_str))?,
+        _ => return None,
+    };
+    let clean = sanitize_inline(text, max_chars);
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn parse_asset_detail(expected_id: Uuid, value: &Value) -> Result<AssetDetail> {
+    let id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .map(|s| Uuid::parse_str(s).context("资产 ID 无效"))
+        .transpose()?
+        .unwrap_or(expected_id);
+    ensure!(id == expected_id, "服务端返回的资产 ID 与请求不一致");
+
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|s| sanitize_inline(s, 512))
+        .unwrap_or_default();
+    let address = value
+        .get("address")
+        .and_then(Value::as_str)
+        .map(|s| sanitize_inline(s, 512))
+        .unwrap_or_default();
+    let is_active = value
+        .get("is_active")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let platform = extract_display_field(value.get("platform"), 128);
+    let category = extract_display_field(value.get("category"), 128);
+    let asset_type = extract_display_field(value.get("type"), 128);
+    let connectivity = extract_display_field(value.get("connectivity"), 64);
+    let org_name = extract_display_field(value.get("org_name"), 128);
+    let comment = value
+        .get("comment")
+        .and_then(Value::as_str)
+        .map(|s| sanitize_multiline(s, 2048))
+        .unwrap_or_default();
+
+    let nodes = value
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter_map(|node| {
+            let text = node
+                .get("full_value")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| node.get("name").and_then(Value::as_str))?;
+            let clean = sanitize_inline(text, 256);
+            (!clean.is_empty()).then_some(clean)
+        })
+        .collect();
+
+    let labels = value
+        .get("labels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter_map(|item| match item {
+            Value::String(s) => {
+                let clean = sanitize_inline(s, 128);
+                (!clean.is_empty()).then_some(clean)
+            }
+            Value::Object(_) => {
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|s| sanitize_inline(s, 64))
+                    .unwrap_or_default();
+                let val = item
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(|s| sanitize_inline(s, 64))
+                    .unwrap_or_default();
+                match (name.is_empty(), val.is_empty()) {
+                    (false, false) => Some(format!("{name}: {val}")),
+                    (false, true) => Some(name),
+                    (true, false) => Some(val),
+                    (true, true) => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+
+    let protocols = value
+        .get("permed_protocols")
+        .or_else(|| value.get("protocols"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter_map(|p| {
+            let name = p
+                .get("name")
+                .and_then(Value::as_str)
+                .map(|s| sanitize_inline(s, 64))
+                .filter(|s| !s.is_empty())?;
+            let port = p
+                .get("port")
+                .and_then(Value::as_u64)
+                .and_then(|port| u16::try_from(port).ok());
+            let public = p.get("public").and_then(Value::as_bool).unwrap_or(false);
+            Some(AssetProtocol { name, port, public })
+        })
+        .collect();
+
+    let accounts: Vec<Account> = match value.get("permed_accounts") {
+        Some(raw) if !raw.is_null() => {
+            let parsed: Vec<Account> =
+                serde_json::from_value(raw.clone()).context("授权账号列表格式无效")?;
+            ensure!(parsed.len() <= 256, "授权账号数量超过限制");
+            parsed
+        }
+        _ => Vec::new(),
+    };
+
+    Ok(AssetDetail {
+        id,
+        name,
+        address,
+        is_active,
+        platform,
+        category,
+        asset_type,
+        connectivity,
+        org_name,
+        nodes,
+        labels,
+        comment,
+        protocols,
+        accounts,
+    })
+}
+

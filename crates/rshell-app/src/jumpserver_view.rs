@@ -20,6 +20,22 @@ enum ConfigTab {
     DefaultAccounts,
 }
 
+struct AssetInfoModal {
+    asset: Asset,
+    detail: Option<jms::AssetDetail>,
+    error: String,
+    job: Option<tokio::sync::oneshot::Receiver<Result<jms::AssetDetail, String>>>,
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for AssetInfoModal {
+    fn drop(&mut self) {
+        if let Some(abort) = self.abort.take() {
+            abort.abort();
+        }
+    }
+}
+
 pub(super) struct State {
     pub open: bool,
     tab: ConfigTab,
@@ -48,7 +64,9 @@ pub(super) struct State {
     reconnect_queue: std::collections::VecDeque<SessionRef>,
     auto_auth_blocked: bool,
     choice: Option<(Asset, Vec<Account>, Option<usize>)>,
+    asset_info: Option<AssetInfoModal>,
     preference_accounts: Vec<String>,
+    preference_progress: Option<std::sync::Arc<(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize)>>,
     input_username: String,
     input_secret: Zeroizing<String>,
     pub recent: Vec<Asset>,
@@ -128,14 +146,20 @@ impl State {
             abort: None,
             next_sync,
             choice: None,
+            asset_info: None,
             preference_accounts: vec![],
+            preference_progress: None,
             input_username: String::new(),
             input_secret: Zeroizing::new(String::new()),
             recent: vec![],
         }
     }
     pub fn modal_open(&self) -> bool {
-        self.open || self.logout_confirmation || self.choice.is_some() || !self.mfa.is_empty()
+        self.open
+            || self.logout_confirmation
+            || self.choice.is_some()
+            || self.asset_info.is_some()
+            || !self.mfa.is_empty()
     }
     pub fn wipe_secrets(&mut self) {
         self.password.zeroize();
@@ -160,6 +184,7 @@ impl State {
         self.reconnect_inflight = None;
         self.reconnect_queue.clear();
         self.preference_accounts.clear();
+        self.preference_progress = None;
         self.input_secret.zeroize();
         self.code.zeroize();
         self.mfa.clear();
@@ -168,6 +193,7 @@ impl State {
     }
     fn logout(&mut self) {
         self.cancel();
+        self.asset_info = None;
         self.client = None;
         self.mfa.clear();
         self.approval = false;
@@ -177,6 +203,46 @@ impl State {
         self.restore = false;
         self.auto_auth_blocked = true;
         self.status = "已退出登录；已有终端可单独断开".into();
+    }
+    fn open_asset_info(
+        &mut self,
+        runtime: &tokio::runtime::Handle,
+        ctx: &egui::Context,
+        asset: Asset,
+    ) {
+        self.asset_info = Some(AssetInfoModal {
+            asset,
+            detail: None,
+            error: String::new(),
+            job: None,
+            abort: None,
+        });
+        self.refresh_asset_info(runtime, ctx);
+    }
+    fn refresh_asset_info(&mut self, runtime: &tokio::runtime::Handle, ctx: &egui::Context) {
+        let Some(client) = self.client.clone().filter(Client::logged_in) else {
+            return;
+        };
+        let Some(modal) = &mut self.asset_info else {
+            return;
+        };
+        if let Some(abort) = modal.abort.take() {
+            abort.abort();
+        }
+        modal.error.clear();
+        let asset_id = modal.asset.id;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let ctx = ctx.clone();
+        let task = runtime.spawn(async move {
+            let result = tokio::time::timeout(Duration::from_secs(30), client.asset_detail(asset_id))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("获取资产详情超时，请稍后重试")))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        modal.abort = Some(task.abort_handle());
+        modal.job = Some(rx);
     }
     fn saved(&self) -> Saved {
         Saved {
@@ -227,6 +293,17 @@ impl State {
             _ => "正在认证…",
         }
         .into();
+        let progress = if matches!(work, Work::PreferenceAccounts) {
+            let p = std::sync::Arc::new((
+                std::sync::atomic::AtomicUsize::new(0),
+                std::sync::atomic::AtomicUsize::new(0),
+            ));
+            self.preference_progress = Some(std::sync::Arc::clone(&p));
+            Some(p)
+        } else {
+            self.preference_progress = None;
+            None
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let ctx = ctx.clone();
         let task = runtime.spawn(async move {
@@ -255,7 +332,17 @@ impl State {
                     Work::Continue => Payload::Auth(client.continue_login().await?),
                     Work::Sync => Payload::Snapshot(client.sync().await?),
                     Work::PreferenceAccounts => {
-                        Payload::PreferenceAccounts(client.default_account_candidates().await?)
+                        let ctx_progress = ctx.clone();
+                        let accounts = client
+                            .default_account_candidates_with_progress(|done, total| {
+                                if let Some(p) = &progress {
+                                    p.0.store(done, std::sync::atomic::Ordering::Relaxed);
+                                    p.1.store(total, std::sync::atomic::Ordering::Relaxed);
+                                    ctx_progress.request_repaint();
+                                }
+                            })
+                            .await?;
+                        Payload::PreferenceAccounts(accounts)
                     }
                     Work::Accounts(asset) => {
                         let accounts = client.accounts(asset.id).await?;
@@ -366,6 +453,7 @@ impl App {
         if let Some(reply) = reply {
             self.jumpserver.job = None;
             self.jumpserver.abort = None;
+            self.jumpserver.preference_progress = None;
             match reply {
                 Err(e) => self.jumpserver.error = e.into(),
                 Ok(reply) => {
@@ -573,6 +661,28 @@ impl App {
                 }
             }
         }
+        if let Some(modal) = &mut self.jumpserver.asset_info
+            && let Some(job) = &mut modal.job
+        {
+            match job.try_recv() {
+                Ok(Ok(detail)) => {
+                    modal.job = None;
+                    modal.abort = None;
+                    modal.error.clear();
+                    modal.detail = Some(detail);
+                }
+                Ok(Err(error)) => {
+                    modal.job = None;
+                    modal.abort = None;
+                    modal.error = error;
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    modal.job = None;
+                    modal.abort = None;
+                }
+            }
+        }
         if !self.jumpserver.busy()
             && self.jumpserver.mfa.is_empty()
             && !self.jumpserver.approval
@@ -661,6 +771,7 @@ impl App {
             return;
         }
         let mut connect = None;
+        let mut inspect = None;
         let mut refresh = false;
         egui::CollapsingHeader::new("JumpServer")
             .open(if self.filter.is_empty() {
@@ -714,6 +825,7 @@ impl App {
                                             asset,
                                             self.jumpserver.authenticated(),
                                             &mut connect,
+                                            &mut inspect,
                                             &mut self.session_search,
                                         );
                                     }
@@ -725,6 +837,7 @@ impl App {
                                     None,
                                     self.jumpserver.authenticated(),
                                     &mut connect,
+                                    &mut inspect,
                                     &mut self.session_search,
                                     0,
                                 );
@@ -743,6 +856,7 @@ impl App {
                                                 asset,
                                                 self.jumpserver.authenticated(),
                                                 &mut connect,
+                                                &mut inspect,
                                                 &mut self.session_search,
                                             );
                                         }
@@ -755,6 +869,10 @@ impl App {
         if refresh {
             self.jumpserver
                 .start(self.runtime.handle(), ui.ctx(), Work::Sync);
+        }
+        if let Some(asset) = inspect {
+            self.jumpserver
+                .open_asset_info(self.runtime.handle(), ui.ctx(), asset);
         }
         if let Some(asset) = connect {
             self.open_jump_asset(ui.ctx(), asset);
@@ -1254,17 +1372,38 @@ impl App {
                                         ui.horizontal(|ui| {
                                             ui.vertical(|ui| {
                                                 ui.strong(tr("默认连接账号（可选）"));
-                                                ui.weak(if crate::i18n::is_en() {
+                                                let subtitle = if let Some(progress) =
+                                                    &state.preference_progress
+                                                {
+                                                    let done = progress.0.load(
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                    );
+                                                    let total = progress.1.load(
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                    );
+                                                    if total == 0 {
+                                                        tr("正在获取授权资产列表…").to_owned()
+                                                    } else if crate::i18n::is_en() {
+                                                        format!(
+                                                            "Scanning authorized assets ({done} / {total})..."
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "正在并发扫描授权资产（{done} / {total}）…"
+                                                        )
+                                                    }
+                                                } else if crate::i18n::is_en() {
                                                     format!(
-                                                        "{} candidates loaded; matched against latest asset authorizations.",
+                                                        "{} candidates loaded; you can also type an account name directly.",
                                                         state.preference_accounts.len()
                                                     )
                                                 } else {
                                                     format!(
-                                                        "已加载 {} 个候选；连接时按目标资产最新授权匹配。",
+                                                        "已加载 {} 个候选；也可直接输入账号名，连接时按目标资产最新授权匹配。",
                                                         state.preference_accounts.len()
                                                     )
-                                                });
+                                                };
+                                                ui.weak(subtitle);
                                             });
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -1305,30 +1444,34 @@ impl App {
                                                             "三级默认账号",
                                                         ][i],
                                                     ));
-                                                    egui::ComboBox::from_id_salt((
-                                                        "jumpserver_preference",
-                                                        i,
-                                                    ))
-                                                    .width(260.0)
-                                                    .selected_text(if account.is_empty() {
-                                                        tr("不指定")
-                                                    } else {
-                                                        account.as_str()
-                                                    })
-                                                    .show_ui(ui, |ui| {
-                                                        ui.selectable_value(
-                                                            account,
-                                                            String::new(),
-                                                            tr("不指定"),
+                                                    ui.horizontal(|ui| {
+                                                        ui.add(
+                                                            egui::TextEdit::singleline(account)
+                                                                .desired_width(180.0)
+                                                                .hint_text(tr("不指定")),
                                                         );
-                                                        for candidate in &state.preference_accounts
-                                                        {
+                                                        egui::ComboBox::from_id_salt((
+                                                            "jumpserver_preference",
+                                                            i,
+                                                        ))
+                                                        .width(120.0)
+                                                        .selected_text(tr("选择候选"))
+                                                        .show_ui(ui, |ui| {
                                                             ui.selectable_value(
                                                                 account,
-                                                                candidate.clone(),
-                                                                candidate,
+                                                                String::new(),
+                                                                tr("不指定"),
                                                             );
-                                                        }
+                                                            for candidate in
+                                                                &state.preference_accounts
+                                                            {
+                                                                ui.selectable_value(
+                                                                    account,
+                                                                    candidate.clone(),
+                                                                    candidate,
+                                                                );
+                                                            }
+                                                        });
                                                     });
                                                     ui.end_row();
                                                 }
@@ -1869,6 +2012,284 @@ impl App {
             self.jumpserver.choice = None;
             self.jumpserver.input_secret.zeroize();
         }
+        if self.jumpserver.asset_info.is_some() {
+            let mut open = true;
+            let mut refresh_info = false;
+            let mut connect_asset: Option<Asset> = None;
+            let authenticated = self.jumpserver.authenticated();
+            let busy = self.jumpserver.busy();
+            let cached_org = self.jumpserver.snapshot.as_ref().map(|snapshot| {
+                self.jumpserver
+                    .client
+                    .as_ref()
+                    .and_then(|c| c.organizations.iter().find(|o| o.id == snapshot.org_id))
+                    .map(|o| o.name.clone())
+                    .unwrap_or_else(|| snapshot.org_id.clone())
+            });
+            let instance_label = {
+                let name = self.jumpserver.settings.name.trim();
+                let name = if name.is_empty() { "JumpServer" } else { name };
+                if self.jumpserver.settings.ssh_host.trim().is_empty() {
+                    name.to_owned()
+                } else {
+                    format!(
+                        "{name} ({}:{})",
+                        self.jumpserver.settings.ssh_host.trim(),
+                        self.jumpserver.settings.ssh_port
+                    )
+                }
+            };
+            let cached_nodes = self
+                .jumpserver
+                .asset_info
+                .as_ref()
+                .map(|modal| {
+                    self.jumpserver
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| resolve_asset_nodes(&modal.asset, snapshot))
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+
+            let mut escape_pressed = false;
+            let mut close_clicked = false;
+            if let Some(modal) = &self.jumpserver.asset_info {
+                let detail = modal.detail.as_ref();
+                let loading = modal.job.is_some();
+                let display_name = detail
+                    .map(|d| d.name.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(modal.asset.name.as_str());
+                let display_address = detail
+                    .map(|d| d.address.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(modal.asset.address.as_str());
+                let is_active = detail.map_or(modal.asset.is_active, |d| d.is_active);
+                let org_display = detail
+                    .and_then(|d| d.org_name.as_deref())
+                    .or(cached_org.as_deref())
+                    .unwrap_or("-");
+                let node_list: Vec<String> = detail
+                    .filter(|d| !d.nodes.is_empty())
+                    .map(|d| d.nodes.clone())
+                    .unwrap_or(cached_nodes);
+                let nodes_display = if node_list.is_empty() {
+                    tr("未分组").to_owned()
+                } else {
+                    node_list.join(" / ")
+                };
+                let asset_id_str = modal.asset.id.to_string();
+
+                egui::Window::new(tr("JumpServer 资产信息"))
+                    .id(egui::Id::unique("jumpserver_asset_info"))
+                    .open(&mut open)
+                    .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_width(500.0)
+                    .min_width(380.0)
+                    .max_width((ctx.content_rect().width() - 40.0).clamp(380.0, 680.0))
+                    .max_height((ctx.content_rect().height() - 80.0).max(260.0))
+                    .vscroll(true)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        settings_view::dialog_style(ui, config_snapshot.ui_font_size);
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                        escape_pressed =
+                            ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+                        // Basic information card
+                        settings_view::settings_card(ui, &config_snapshot, |ui| {
+                            ui.strong(tr("基本信息"));
+                            ui.add_space(2.0);
+                            egui::Grid::new("jumpserver_asset_info_basic")
+                                .num_columns(2)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    asset_info_row(ui, tr("资产名称"), display_name, false, true);
+                                    asset_info_row(ui, tr("主机地址"), display_address, true, true);
+
+                                    ui.weak(tr("状态"));
+                                    let status_color = if is_active {
+                                        if ui.visuals().dark_mode {
+                                            Color32::from_rgb(74, 222, 128)
+                                        } else {
+                                            Color32::from_rgb(22, 163, 74)
+                                        }
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    };
+                                    ui.colored_label(
+                                        status_color,
+                                        if is_active {
+                                            tr("已启用")
+                                        } else {
+                                            tr("已停用")
+                                        },
+                                    );
+                                    ui.end_row();
+
+                                    asset_info_row(ui, tr("所属组织"), org_display, false, false);
+                                    asset_info_row(ui, tr("所属节点"), &nodes_display, false, false);
+
+                                    if let Some(d) = detail {
+                                        if let Some(platform) = &d.platform {
+                                            asset_info_row(ui, tr("平台"), platform, false, false);
+                                        }
+                                        let kind = match (&d.category, &d.asset_type) {
+                                            (Some(c), Some(t)) if c != t => Some(format!("{c} / {t}")),
+                                            (Some(c), _) => Some(c.clone()),
+                                            (None, Some(t)) => Some(t.clone()),
+                                            (None, None) => None,
+                                        };
+                                        if let Some(kind) = kind {
+                                            asset_info_row(ui, tr("资产类型"), &kind, false, false);
+                                        }
+                                        if let Some(conn) = &d.connectivity {
+                                            asset_info_row(ui, tr("连通性"), conn, false, false);
+                                        }
+                                    }
+
+                                    asset_info_row(ui, tr("资产 ID"), &asset_id_str, true, true);
+                                    asset_info_row(
+                                        ui,
+                                        tr("堡垒机实例"),
+                                        &instance_label,
+                                        false,
+                                        false,
+                                    );
+                                });
+                        });
+
+                        // Labels & comment card (if any)
+                        if let Some(d) = detail
+                            && (!d.labels.is_empty() || !d.comment.is_empty())
+                        {
+                            ui.add_space(4.0);
+                            settings_view::settings_card(ui, &config_snapshot, |ui| {
+                                if !d.labels.is_empty() {
+                                    ui.strong(tr("标签"));
+                                    ui.horizontal_wrapped(|ui| {
+                                        for label in &d.labels {
+                                            ui.label(egui::RichText::new(label).small());
+                                        }
+                                    });
+                                }
+                                if !d.comment.is_empty() {
+                                    if !d.labels.is_empty() {
+                                        ui.add_space(4.0);
+                                    }
+                                    ui.strong(tr("备注"));
+                                    ui.add(egui::Label::new(&d.comment).wrap());
+                                }
+                            });
+                        }
+
+                        // Protocols & authorized accounts card
+                        ui.add_space(4.0);
+                        settings_view::settings_card(ui, &config_snapshot, |ui| {
+                            ui.strong(tr("授权协议与账号"));
+                            if loading {
+                                ui.weak(tr("正在从 JumpServer 获取实时详情…"));
+                            } else if !authenticated {
+                                ui.weak(tr("未登录，仅显示本地缓存信息"));
+                            } else if !modal.error.is_empty() {
+                                ui.colored_label(Color32::LIGHT_RED, &modal.error);
+                            } else if let Some(d) = detail {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.weak(tr("授权协议："));
+                                    if d.protocols.is_empty() {
+                                        ui.weak(tr("无"));
+                                    } else {
+                                        let formatted: Vec<String> = d
+                                            .protocols
+                                            .iter()
+                                            .map(|p| match p.port {
+                                                Some(port) => format!("{}:{port}", p.name),
+                                                None => p.name.clone(),
+                                            })
+                                            .collect();
+                                        ui.label(
+                                            egui::RichText::new(formatted.join(" · ")).monospace(),
+                                        );
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                ui.weak(tr("授权账号："));
+                                if d.accounts.is_empty() {
+                                    ui.weak(tr("无"));
+                                } else {
+                                    for account in &d.accounts {
+                                        let mut parts = Vec::new();
+                                        let title = if account.username.is_empty()
+                                            || account.username == account.name
+                                        {
+                                            account.name.clone()
+                                        } else {
+                                            format!("{} ({})", account.name, account.username)
+                                        };
+                                        parts.push(title);
+                                        if !account.has_secret {
+                                            parts.push(tr("手动输入密码").to_owned());
+                                        }
+                                        let actions = account.action_labels();
+                                        if !actions.is_empty() {
+                                            parts.push(actions.join(", "));
+                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(parts.join(" · "));
+                                        });
+                                    }
+                                }
+                            } else {
+                                ui.weak(tr("点击刷新以加载实时详情"));
+                            }
+                        });
+
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    authenticated && !loading,
+                                    egui::Button::new(tr("刷新")),
+                                )
+                                .clicked()
+                            {
+                                refresh_info = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let primary = settings_view::primary_button(
+                                        &config_snapshot,
+                                        ui.visuals().dark_mode,
+                                        tr("通过 JumpServer 连接"),
+                                    );
+                                    if ui
+                                        .add_enabled(authenticated && is_active && !busy, primary)
+                                        .clicked()
+                                    {
+                                        connect_asset = Some(modal.asset.clone());
+                                    }
+                                    if ui.button(tr("关闭")).clicked() {
+                                        close_clicked = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+            }
+            if refresh_info {
+                self.jumpserver.refresh_asset_info(self.runtime.handle(), ctx);
+            }
+            if let Some(asset) = connect_asset {
+                self.jumpserver.asset_info = None;
+                self.open_jump_asset(ctx, asset);
+            } else if !open || close_clicked || escape_pressed {
+                self.jumpserver.asset_info = None;
+            }
+        }
         if !self.jumpserver.open {
             self.jumpserver.password.zeroize();
             if self.jumpserver.mfa.is_empty() {
@@ -1877,6 +2298,50 @@ impl App {
             }
         }
     }
+}
+
+fn resolve_asset_nodes(asset: &Asset, snapshot: &Snapshot) -> Vec<String> {
+    asset
+        .nodes
+        .iter()
+        .filter_map(|node_id| {
+            snapshot.nodes.iter().find(|n| n.id == *node_id).map(|n| {
+                if !n.full_value.trim().is_empty() {
+                    n.full_value.trim().to_owned()
+                } else {
+                    n.name.trim().to_owned()
+                }
+            })
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn asset_info_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    monospace: bool,
+    copyable: bool,
+) {
+    ui.weak(label);
+    let shown = if value.is_empty() { "-" } else { value };
+    ui.horizontal(|ui| {
+        let mut rich = egui::RichText::new(shown);
+        if monospace {
+            rich = rich.monospace();
+        }
+        ui.add(egui::Label::new(rich).wrap());
+        if copyable && !value.is_empty() {
+            if crate::composer_icons::icon_button(ui, crate::composer_icons::Icon::Copy, 0.85)
+                .on_hover_text(tr("复制"))
+                .clicked()
+            {
+                ui.ctx().copy_text(value.to_owned());
+            }
+        }
+    });
+    ui.end_row();
 }
 
 fn mfa_label(kind: &str) -> &str {
@@ -1902,29 +2367,48 @@ fn asset_row(
     asset: &Asset,
     authenticated: bool,
     connect: &mut Option<Asset>,
+    inspect: &mut Option<Asset>,
     search: &mut session_tree::Search,
 ) {
+    let can_connect = authenticated && asset.is_active;
     let target = session_tree::SearchTarget::Asset(asset.clone());
+    let mut text = egui::RichText::new(&asset.name);
+    if !can_connect {
+        text = text.color(ui.visuals().weak_text_color());
+    }
     let response = ui
-        .add_enabled(
-            authenticated && asset.is_active,
-            egui::Button::new(&asset.name)
+        .add(
+            egui::Button::new(text)
                 .frame(false)
-                .selected(search.is_selected(&target)),
+                .selected(can_connect && search.is_selected(&target)),
         )
         .on_hover_text(format!(
-            "{}\n资产 ID：{}\n通过 JumpServer 连接；连接时检查 SSH 授权",
-            asset.address, asset.id
+            "{}\n{}{}\n{}",
+            asset.address,
+            tr("资产 ID："),
+            asset.id,
+            tr("通过 JumpServer 连接；连接时检查 SSH 授权")
         ));
-    if authenticated && asset.is_active {
+    if can_connect {
         search.row(target, &response);
-    }
-    if response.double_clicked() {
-        *connect = Some(asset.clone());
+        if response.double_clicked() {
+            *connect = Some(asset.clone());
+        }
     }
     response.context_menu(|ui| {
-        if ui.button("通过 JumpServer 连接").clicked() {
+        if ui
+            .add_enabled(can_connect, egui::Button::new(tr("通过 JumpServer 连接")))
+            .clicked()
+        {
             *connect = Some(asset.clone());
+            ui.close();
+        }
+        if ui.button(tr("资产信息")).clicked() {
+            *inspect = Some(asset.clone());
+            ui.close();
+        }
+        if !asset.address.is_empty() && ui.button(tr("复制地址")).clicked() {
+            ui.ctx().copy_text(asset.address.clone());
             ui.close();
         }
     });
@@ -1936,6 +2420,7 @@ fn render_nodes(
     parent: Option<&str>,
     authenticated: bool,
     connect: &mut Option<Asset>,
+    inspect: &mut Option<Asset>,
     search: &mut session_tree::Search,
     depth: usize,
 ) {
@@ -1957,6 +2442,7 @@ fn render_nodes(
                     Some(&node.key),
                     authenticated,
                     connect,
+                    inspect,
                     search,
                     depth + 1,
                 );
@@ -1965,7 +2451,7 @@ fn render_nodes(
                     .iter()
                     .filter(|a| a.nodes.contains(&node.id))
                 {
-                    asset_row(ui, asset, authenticated, connect, search);
+                    asset_row(ui, asset, authenticated, connect, inspect, search);
                 }
             });
     }
@@ -2683,4 +3169,61 @@ mod tests {
         assert!(app.jumpserver.open);
         assert_eq!(app.jumpserver.status, "请选择组织后同步");
     }
+
+    #[test]
+    fn asset_info_modal_shows_cached_info_and_closes_on_escape() {
+        let (_temp, ctx, mut app) = app();
+        let node_id = Uuid::new_v4();
+        let asset_id = Uuid::new_v4();
+        let asset = Asset {
+            id: asset_id,
+            name: "general_c2m4_online_kafka02".into(),
+            address: "10.20.30.40".into(),
+            nodes: vec![node_id],
+            is_active: true,
+        };
+        let snapshot = Snapshot {
+            user_id: "user-1".into(),
+            org_id: "DEFAULT".into(),
+            timestamp: 1,
+            nodes: vec![jms::Node {
+                id: node_id,
+                name: "online".into(),
+                key: "1:1".into(),
+                full_value: "/DEFAULT/online".into(),
+            }],
+            assets: vec![asset.clone()],
+        };
+        assert_eq!(
+            resolve_asset_nodes(&asset, &snapshot),
+            vec!["/DEFAULT/online".to_string()]
+        );
+        app.jumpserver.snapshot = Some(snapshot);
+
+        // Opening asset info while unauthenticated still works using cached info.
+        app.jumpserver
+            .open_asset_info(app.runtime.handle(), &ctx, asset);
+        assert!(app.jumpserver.asset_info.is_some());
+        assert!(app.jumpserver.modal_open());
+
+        // Renders cleanly without panicking.
+        let _ = frame(&mut app, &ctx);
+        assert!(app.jumpserver.asset_info.is_some());
+
+        // Pressing Escape closes the asset info modal.
+        let _ = frame_events(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.jumpserver.asset_info.is_none());
+        assert!(!app.jumpserver.modal_open());
+    }
 }
+
