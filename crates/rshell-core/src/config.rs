@@ -601,126 +601,6 @@ impl Shortcuts {
     }
 }
 
-#[cfg(test)]
-mod shortcut_tests {
-    use super::{Config, KeyBinding, Shortcuts};
-
-    #[test]
-    fn search_migration_frees_ctrl_f_without_overwriting_other_bindings() {
-        let mut shortcuts = Shortcuts {
-            search_terminal: KeyBinding::new("F", true, false, false),
-            ..Default::default()
-        };
-        shortcuts.migrate_shell_search();
-        assert_eq!(shortcuts, Shortcuts::default());
-        shortcuts.search_terminal = KeyBinding::new("R", true, false, true);
-        shortcuts.migrate_shell_search();
-        assert_eq!(shortcuts.search_terminal.key, "R");
-        shortcuts.search_terminal = KeyBinding::new("F", true, false, false);
-        shortcuts.new_local = KeyBinding::new("F", true, false, true);
-        let previous = shortcuts.clone();
-        shortcuts.migrate_shell_search();
-        assert_eq!(shortcuts, previous);
-    }
-
-    #[test]
-    fn old_config_uses_default_shortcuts_and_round_trips() {
-        let mut value = serde_json::to_value(Config::default()).unwrap();
-        value.as_object_mut().unwrap().remove("shortcuts");
-        let restored: Config = serde_json::from_value(value).unwrap();
-        assert_eq!(restored.shortcuts, Shortcuts::default());
-        let saved: Config =
-            serde_json::from_str(&serde_json::to_string(&restored).unwrap()).unwrap();
-        assert_eq!(saved.shortcuts, restored.shortcuts);
-    }
-
-    #[test]
-    fn command_history_shortcut_defaults_to_ctrl_shift_h_and_resolves_legacy_conflict() {
-        let mut value = serde_json::to_value(Shortcuts::default()).unwrap();
-        value.as_object_mut().unwrap().remove("command_history");
-        let restored: Shortcuts = serde_json::from_value(value).unwrap();
-        assert_eq!(
-            restored.command_history,
-            KeyBinding::new("H", true, false, true)
-        );
-        assert!(restored.valid());
-
-        let mut conflicted = Shortcuts {
-            search_terminal: KeyBinding::new("H", true, false, true),
-            ..Default::default()
-        };
-        conflicted.migrate();
-        assert!(conflicted.valid());
-        assert_eq!(
-            conflicted.search_terminal,
-            KeyBinding::new("H", true, false, true)
-        );
-        assert_ne!(
-            conflicted.command_history,
-            KeyBinding::new("H", true, false, true)
-        );
-    }
-
-    #[test]
-    fn session_search_defaults_for_old_settings_and_custom_binding_round_trips() {
-        let mut value = serde_json::to_value(Shortcuts::default()).unwrap();
-        value.as_object_mut().unwrap().remove("search_sessions");
-        let mut restored: Shortcuts = serde_json::from_value(value).unwrap();
-        assert_eq!(
-            restored.search_sessions,
-            KeyBinding::new("R", true, false, true)
-        );
-        *restored.binding_mut(8) = KeyBinding::new("S", true, true, false);
-        let saved: Shortcuts =
-            serde_json::from_str(&serde_json::to_string(&restored).unwrap()).unwrap();
-        assert_eq!(restored, saved);
-        assert!(saved.valid());
-        restored.search_sessions = restored.next_tab.clone();
-        assert!(!restored.valid());
-    }
-
-    #[test]
-    fn old_ctrl_r_session_search_migrates_and_modifier_key_bindings_are_repaired() {
-        let old_default = KeyBinding::new("R", true, false, false);
-        let mut shortcuts = Shortcuts {
-            search_sessions: old_default.clone(),
-            ..Default::default()
-        };
-        shortcuts.migrate();
-        assert_eq!(
-            shortcuts.search_sessions,
-            KeyBinding::new("R", true, false, true)
-        );
-
-        let mut broken = Shortcuts {
-            search_sessions: KeyBinding::new("ControlLeft", true, false, false),
-            ..Default::default()
-        };
-        broken.migrate();
-        assert_eq!(broken.search_sessions, Shortcuts::default().search_sessions);
-        assert!(broken.valid());
-
-        let mut taken = Shortcuts {
-            new_local: KeyBinding::new("R", true, false, true),
-            search_sessions: old_default.clone(),
-            ..Default::default()
-        };
-        taken.migrate();
-        assert_eq!(taken.search_sessions, old_default);
-        assert!(taken.valid());
-    }
-
-    #[test]
-    fn shortcut_conflicts_are_rejected() {
-        let mut shortcuts = Shortcuts::default();
-        assert!(shortcuts.valid());
-        shortcuts.next_tab = shortcuts.previous_tab.clone();
-        assert!(!shortcuts.valid());
-        shortcuts.next_tab = KeyBinding::new("Tab", true, false, false);
-        assert!(!shortcuts.valid());
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum UiFont {
@@ -1852,5 +1732,125 @@ mod serial_tests {
     #[test]
     fn builtin_default_shell_label_is_builtin_terminal() {
         assert_eq!(DefaultShell::Builtin.label(), "内置Terminal");
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::{Config, KeyBinding, Shortcuts};
+
+    #[test]
+    fn search_migration_frees_ctrl_f_without_overwriting_other_bindings() {
+        let mut shortcuts = Shortcuts {
+            search_terminal: KeyBinding::new("F", true, false, false),
+            ..Default::default()
+        };
+        shortcuts.migrate_shell_search();
+        assert_eq!(shortcuts, Shortcuts::default());
+        shortcuts.search_terminal = KeyBinding::new("R", true, false, true);
+        shortcuts.migrate_shell_search();
+        assert_eq!(shortcuts.search_terminal.key, "R");
+        shortcuts.search_terminal = KeyBinding::new("F", true, false, false);
+        shortcuts.new_local = KeyBinding::new("F", true, false, true);
+        let previous = shortcuts.clone();
+        shortcuts.migrate_shell_search();
+        assert_eq!(shortcuts, previous);
+    }
+
+    #[test]
+    fn old_config_uses_default_shortcuts_and_round_trips() {
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value.as_object_mut().unwrap().remove("shortcuts");
+        let restored: Config = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.shortcuts, Shortcuts::default());
+        let saved: Config =
+            serde_json::from_str(&serde_json::to_string(&restored).unwrap()).unwrap();
+        assert_eq!(saved.shortcuts, restored.shortcuts);
+    }
+
+    #[test]
+    fn command_history_shortcut_defaults_to_ctrl_shift_h_and_resolves_legacy_conflict() {
+        let mut value = serde_json::to_value(Shortcuts::default()).unwrap();
+        value.as_object_mut().unwrap().remove("command_history");
+        let restored: Shortcuts = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            restored.command_history,
+            KeyBinding::new("H", true, false, true)
+        );
+        assert!(restored.valid());
+
+        let mut conflicted = Shortcuts {
+            search_terminal: KeyBinding::new("H", true, false, true),
+            ..Default::default()
+        };
+        conflicted.migrate();
+        assert!(conflicted.valid());
+        assert_eq!(
+            conflicted.search_terminal,
+            KeyBinding::new("H", true, false, true)
+        );
+        assert_ne!(
+            conflicted.command_history,
+            KeyBinding::new("H", true, false, true)
+        );
+    }
+
+    #[test]
+    fn session_search_defaults_for_old_settings_and_custom_binding_round_trips() {
+        let mut value = serde_json::to_value(Shortcuts::default()).unwrap();
+        value.as_object_mut().unwrap().remove("search_sessions");
+        let mut restored: Shortcuts = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            restored.search_sessions,
+            KeyBinding::new("R", true, false, true)
+        );
+        *restored.binding_mut(8) = KeyBinding::new("S", true, true, false);
+        let saved: Shortcuts =
+            serde_json::from_str(&serde_json::to_string(&restored).unwrap()).unwrap();
+        assert_eq!(restored, saved);
+        assert!(saved.valid());
+        restored.search_sessions = restored.next_tab.clone();
+        assert!(!restored.valid());
+    }
+
+    #[test]
+    fn old_ctrl_r_session_search_migrates_and_modifier_key_bindings_are_repaired() {
+        let old_default = KeyBinding::new("R", true, false, false);
+        let mut shortcuts = Shortcuts {
+            search_sessions: old_default.clone(),
+            ..Default::default()
+        };
+        shortcuts.migrate();
+        assert_eq!(
+            shortcuts.search_sessions,
+            KeyBinding::new("R", true, false, true)
+        );
+
+        let mut broken = Shortcuts {
+            search_sessions: KeyBinding::new("ControlLeft", true, false, false),
+            ..Default::default()
+        };
+        broken.migrate();
+        assert_eq!(broken.search_sessions, Shortcuts::default().search_sessions);
+        assert!(broken.valid());
+
+        let mut taken = Shortcuts {
+            new_local: KeyBinding::new("R", true, false, true),
+            search_sessions: old_default.clone(),
+            ..Default::default()
+        };
+        taken.migrate();
+        assert_eq!(taken.search_sessions, old_default);
+        assert!(taken.valid());
+    }
+
+    #[test]
+    fn shortcut_conflicts_are_rejected() {
+        let mut shortcuts = Shortcuts::default();
+        assert!(shortcuts.valid());
+        shortcuts.next_tab = shortcuts.previous_tab.clone();
+        assert!(!shortcuts.valid());
+        shortcuts.next_tab = KeyBinding::new("Tab", true, false, false);
+        assert!(!shortcuts.valid());
     }
 }

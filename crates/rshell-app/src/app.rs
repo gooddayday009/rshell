@@ -8345,6 +8345,162 @@ impl eframe::App for App {
     }
 }
 
+const IDLE_PRESETS: [(&str, ShellIdleTimeout); 4] = [
+    ("8 小时", ShellIdleTimeout::EightHours),
+    ("24 小时", ShellIdleTimeout::TwentyFourHours),
+    ("3 天", ShellIdleTimeout::ThreeDays),
+    ("7 天", ShellIdleTimeout::SevenDays),
+];
+
+fn login_command_fields(ui: &mut egui::Ui, profile: &mut Profile, default: ShellIdleTimeout) {
+    ui.add_enabled_ui(!profile.tunnel_only, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut profile.login_command_enabled,
+                    tr("连接成功后自动执行命令"),
+                )
+                .changed()
+                && profile.login_command_enabled
+                && profile.login_command.is_empty()
+            {
+                profile.login_command = default.command().into();
+            }
+            // Derive the selection from the saved command so manual edits always win.
+            for (label, preset) in IDLE_PRESETS {
+                let command = preset.command();
+                let selected = profile.login_command == command
+                    || (!profile.login_command_enabled
+                        && profile.login_command.is_empty()
+                        && preset == default);
+                if ui
+                    .add_enabled(
+                        profile.login_command_enabled,
+                        egui::Button::selectable(selected, tr(label)),
+                    )
+                    .on_hover_text(format!("{} · {command}", tr("Shell 空闲超时")))
+                    .clicked()
+                {
+                    profile.login_command = command.into();
+                }
+            }
+        });
+        ui.add_enabled(
+            profile.login_command_enabled,
+            egui::TextEdit::singleline(&mut profile.login_command)
+                .desired_width(f32::INFINITY)
+                .hint_text(default.command()),
+        );
+        ui.weak(tr(
+            "每次打开 SSH Shell 时发送一次。命令以明文保存，请勿填写密码或令牌。",
+        ));
+    });
+}
+
+fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
+    ui.label(tr("端口号"));
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut editor.profile.serial.port_name).desired_width(90.0),
+        );
+        egui::ComboBox::from_id_salt("serial_ports")
+            .selected_text(tr("可用端口"))
+            .show_ui(ui, |ui| {
+                for name in &editor.serial_ports {
+                    ui.selectable_value(&mut editor.profile.serial.port_name, name.clone(), name);
+                }
+                if editor.serial_ports.is_empty() {
+                    ui.label(tr("未发现端口，可手动填写或刷新"));
+                }
+            });
+        if ui
+            .add_enabled(editor.port_scan.is_none(), egui::Button::new(tr("刷新")))
+            .clicked()
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let notify = ctx.clone();
+            std::thread::spawn(move || {
+                let _ =
+                    tx.send(rshell_core::serial::available_ports().map_err(|e| format!("{e:#}")));
+                notify.request_repaint();
+            });
+            editor.port_scan = Some(rx);
+        }
+    });
+    ui.end_row();
+    if !editor.port_error.is_empty() {
+        ui.label(tr("端口检测"));
+        ui.label(tr(&editor.port_error));
+        ui.end_row();
+    }
+    let settings = &mut editor.profile.serial;
+    ui.label(tr("波特率"));
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut settings.baud_rate).range(1..=u32::MAX));
+        egui::ComboBox::from_id_salt("baud_rate")
+            .selected_text(tr("常用值"))
+            .show_ui(ui, |ui| {
+                for rate in [
+                    110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000, 57600,
+                    115200, 128000, 230400, 256000, 460800, 921600,
+                ] {
+                    ui.selectable_value(&mut settings.baud_rate, rate, rate.to_string());
+                }
+            });
+    });
+    ui.end_row();
+    ui.label(tr("数据位"));
+    egui::ComboBox::from_id_salt("data_bits")
+        .selected_text(settings.data_bits.to_string())
+        .show_ui(ui, |ui| {
+            for bits in 5..=8 {
+                ui.selectable_value(&mut settings.data_bits, bits, bits.to_string());
+            }
+        });
+    ui.end_row();
+    ui.label(tr("停止位"));
+    egui::ComboBox::from_id_salt("stop_bits")
+        .selected_text(settings.stop_bits.to_string())
+        .show_ui(ui, |ui| {
+            for bits in [1, 2] {
+                ui.selectable_value(&mut settings.stop_bits, bits, bits.to_string());
+            }
+        });
+    ui.end_row();
+    ui.label(tr("奇偶校验"));
+    let parity_name = |p| match p {
+        SerialParity::None => tr("无 (None)"),
+        SerialParity::Odd => tr("奇 (Odd)"),
+        SerialParity::Even => tr("偶 (Even)"),
+    };
+    egui::ComboBox::from_id_salt("parity")
+        .selected_text(parity_name(settings.parity))
+        .show_ui(ui, |ui| {
+            for parity in [SerialParity::None, SerialParity::Odd, SerialParity::Even] {
+                ui.selectable_value(&mut settings.parity, parity, parity_name(parity));
+            }
+        });
+    ui.end_row();
+    ui.label(tr("流控制"));
+    let flow_name = |f| match f {
+        SerialFlowControl::None => tr("无 (None)"),
+        SerialFlowControl::Software => "XON/XOFF",
+        SerialFlowControl::Hardware => "RTS/CTS",
+    };
+    egui::ComboBox::from_id_salt("flow_control")
+        .selected_text(flow_name(settings.flow_control))
+        .show_ui(ui, |ui| {
+            for flow in [
+                SerialFlowControl::None,
+                SerialFlowControl::Software,
+                SerialFlowControl::Hardware,
+            ] {
+                ui.selectable_value(&mut settings.flow_control, flow, flow_name(flow));
+            }
+        });
+    ui.end_row();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11165,160 +11321,4 @@ mod tab_tests {
         assert!(has_text(&out_unsaved, "仅连接"));
         assert!(!has_text(&out_unsaved, "连接（自动保存）"));
     }
-}
-
-const IDLE_PRESETS: [(&str, ShellIdleTimeout); 4] = [
-    ("8 小时", ShellIdleTimeout::EightHours),
-    ("24 小时", ShellIdleTimeout::TwentyFourHours),
-    ("3 天", ShellIdleTimeout::ThreeDays),
-    ("7 天", ShellIdleTimeout::SevenDays),
-];
-
-fn login_command_fields(ui: &mut egui::Ui, profile: &mut Profile, default: ShellIdleTimeout) {
-    ui.add_enabled_ui(!profile.tunnel_only, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .checkbox(
-                    &mut profile.login_command_enabled,
-                    tr("连接成功后自动执行命令"),
-                )
-                .changed()
-                && profile.login_command_enabled
-                && profile.login_command.is_empty()
-            {
-                profile.login_command = default.command().into();
-            }
-            // Derive the selection from the saved command so manual edits always win.
-            for (label, preset) in IDLE_PRESETS {
-                let command = preset.command();
-                let selected = profile.login_command == command
-                    || (!profile.login_command_enabled
-                        && profile.login_command.is_empty()
-                        && preset == default);
-                if ui
-                    .add_enabled(
-                        profile.login_command_enabled,
-                        egui::Button::selectable(selected, tr(label)),
-                    )
-                    .on_hover_text(format!("{} · {command}", tr("Shell 空闲超时")))
-                    .clicked()
-                {
-                    profile.login_command = command.into();
-                }
-            }
-        });
-        ui.add_enabled(
-            profile.login_command_enabled,
-            egui::TextEdit::singleline(&mut profile.login_command)
-                .desired_width(f32::INFINITY)
-                .hint_text(default.command()),
-        );
-        ui.weak(tr(
-            "每次打开 SSH Shell 时发送一次。命令以明文保存，请勿填写密码或令牌。",
-        ));
-    });
-}
-
-fn serial_fields(ui: &mut egui::Ui, editor: &mut Editor, ctx: &egui::Context) {
-    ui.label(tr("端口号"));
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut editor.profile.serial.port_name).desired_width(90.0),
-        );
-        egui::ComboBox::from_id_salt("serial_ports")
-            .selected_text(tr("可用端口"))
-            .show_ui(ui, |ui| {
-                for name in &editor.serial_ports {
-                    ui.selectable_value(&mut editor.profile.serial.port_name, name.clone(), name);
-                }
-                if editor.serial_ports.is_empty() {
-                    ui.label(tr("未发现端口，可手动填写或刷新"));
-                }
-            });
-        if ui
-            .add_enabled(editor.port_scan.is_none(), egui::Button::new(tr("刷新")))
-            .clicked()
-        {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let notify = ctx.clone();
-            std::thread::spawn(move || {
-                let _ =
-                    tx.send(rshell_core::serial::available_ports().map_err(|e| format!("{e:#}")));
-                notify.request_repaint();
-            });
-            editor.port_scan = Some(rx);
-        }
-    });
-    ui.end_row();
-    if !editor.port_error.is_empty() {
-        ui.label(tr("端口检测"));
-        ui.label(tr(&editor.port_error));
-        ui.end_row();
-    }
-    let settings = &mut editor.profile.serial;
-    ui.label(tr("波特率"));
-    ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut settings.baud_rate).range(1..=u32::MAX));
-        egui::ComboBox::from_id_salt("baud_rate")
-            .selected_text(tr("常用值"))
-            .show_ui(ui, |ui| {
-                for rate in [
-                    110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000, 57600,
-                    115200, 128000, 230400, 256000, 460800, 921600,
-                ] {
-                    ui.selectable_value(&mut settings.baud_rate, rate, rate.to_string());
-                }
-            });
-    });
-    ui.end_row();
-    ui.label(tr("数据位"));
-    egui::ComboBox::from_id_salt("data_bits")
-        .selected_text(settings.data_bits.to_string())
-        .show_ui(ui, |ui| {
-            for bits in 5..=8 {
-                ui.selectable_value(&mut settings.data_bits, bits, bits.to_string());
-            }
-        });
-    ui.end_row();
-    ui.label(tr("停止位"));
-    egui::ComboBox::from_id_salt("stop_bits")
-        .selected_text(settings.stop_bits.to_string())
-        .show_ui(ui, |ui| {
-            for bits in [1, 2] {
-                ui.selectable_value(&mut settings.stop_bits, bits, bits.to_string());
-            }
-        });
-    ui.end_row();
-    ui.label(tr("奇偶校验"));
-    let parity_name = |p| match p {
-        SerialParity::None => tr("无 (None)"),
-        SerialParity::Odd => tr("奇 (Odd)"),
-        SerialParity::Even => tr("偶 (Even)"),
-    };
-    egui::ComboBox::from_id_salt("parity")
-        .selected_text(parity_name(settings.parity))
-        .show_ui(ui, |ui| {
-            for parity in [SerialParity::None, SerialParity::Odd, SerialParity::Even] {
-                ui.selectable_value(&mut settings.parity, parity, parity_name(parity));
-            }
-        });
-    ui.end_row();
-    ui.label(tr("流控制"));
-    let flow_name = |f| match f {
-        SerialFlowControl::None => tr("无 (None)"),
-        SerialFlowControl::Software => "XON/XOFF",
-        SerialFlowControl::Hardware => "RTS/CTS",
-    };
-    egui::ComboBox::from_id_salt("flow_control")
-        .selected_text(flow_name(settings.flow_control))
-        .show_ui(ui, |ui| {
-            for flow in [
-                SerialFlowControl::None,
-                SerialFlowControl::Software,
-                SerialFlowControl::Hardware,
-            ] {
-                ui.selectable_value(&mut settings.flow_control, flow, flow_name(flow));
-            }
-        });
-    ui.end_row();
 }

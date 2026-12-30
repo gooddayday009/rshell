@@ -11,6 +11,125 @@ pub enum Item {
     Profile(Uuid),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    Into(Option<Uuid>),
+    Before(Item),
+    After(Item),
+}
+
+impl Config {
+    pub fn session_parent(&self, item: Item) -> Result<Option<Uuid>> {
+        match item {
+            Item::Folder(id) => self
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .map(|f| f.parent_id),
+            Item::Profile(id) => self
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.folder_id),
+        }
+        .context("文件夹或会话已不存在")
+    }
+
+    pub fn session_children(&self, parent: Option<Uuid>) -> Vec<Item> {
+        let ranks: HashMap<_, _> = self
+            .session_order
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (*v, i))
+            .collect();
+        let mut children: Vec<_> = self
+            .folders
+            .iter()
+            .filter(|f| f.parent_id == parent)
+            .map(|f| (Item::Folder(f.id), 0, &f.name))
+            .chain(
+                self.profiles
+                    .iter()
+                    .filter(|p| p.folder_id == parent)
+                    .map(|p| (Item::Profile(p.id), 1, &p.name)),
+            )
+            .collect();
+        children.sort_by(|a, b| {
+            ranks
+                .get(&a.0)
+                .unwrap_or(&usize::MAX)
+                .cmp(ranks.get(&b.0).unwrap_or(&usize::MAX))
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(b.2))
+        });
+        children.into_iter().map(|v| v.0).collect()
+    }
+
+    /// The original stays untouched on invalid moves, including descendant cycles.
+    pub fn moved_session(&self, item: Item, placement: Placement) -> Result<Option<Self>> {
+        let source = self.session_parent(item)?;
+        let destination = match placement {
+            Placement::Into(parent) => {
+                if let Some(id) = parent {
+                    self.session_parent(Item::Folder(id))?;
+                }
+                parent
+            }
+            Placement::Before(target) | Placement::After(target) => {
+                if target == item {
+                    return Ok(None);
+                }
+                self.session_parent(target)?
+            }
+        };
+        ensure!(
+            !destination.is_some_and(|id| item == Item::Folder(id)),
+            "不能将文件夹移入自身"
+        );
+        let previous = self.session_children(destination);
+        let mut siblings = previous.clone();
+        siblings.retain(|v| *v != item);
+        let index = match placement {
+            Placement::Into(_) => siblings.len(),
+            Placement::Before(target) | Placement::After(target) => {
+                siblings
+                    .iter()
+                    .position(|v| *v == target)
+                    .context("目标已不存在")?
+                    + usize::from(matches!(placement, Placement::After(_)))
+            }
+        };
+        siblings.insert(index, item);
+        if source == destination && previous == siblings {
+            return Ok(None);
+        }
+        let mut candidate = self.clone();
+        match item {
+            Item::Folder(id) => {
+                candidate
+                    .folders
+                    .iter_mut()
+                    .find(|f| f.id == id)
+                    .unwrap()
+                    .parent_id = destination
+            }
+            Item::Profile(id) => {
+                candidate
+                    .profiles
+                    .iter_mut()
+                    .find(|p| p.id == id)
+                    .unwrap()
+                    .folder_id = destination
+            }
+        }
+        candidate.validate_folders()?;
+        let changed: HashSet<_> = siblings.iter().copied().collect();
+        candidate.session_order.retain(|v| !changed.contains(v));
+        candidate.session_order.extend(siblings);
+        Ok(Some(candidate))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,124 +301,5 @@ mod tests {
                 .is_none()
         );
         assert_eq!(serde_json::to_value(&config).unwrap(), before);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placement {
-    Into(Option<Uuid>),
-    Before(Item),
-    After(Item),
-}
-
-impl Config {
-    pub fn session_parent(&self, item: Item) -> Result<Option<Uuid>> {
-        match item {
-            Item::Folder(id) => self
-                .folders
-                .iter()
-                .find(|f| f.id == id)
-                .map(|f| f.parent_id),
-            Item::Profile(id) => self
-                .profiles
-                .iter()
-                .find(|p| p.id == id)
-                .map(|p| p.folder_id),
-        }
-        .context("文件夹或会话已不存在")
-    }
-
-    pub fn session_children(&self, parent: Option<Uuid>) -> Vec<Item> {
-        let ranks: HashMap<_, _> = self
-            .session_order
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (*v, i))
-            .collect();
-        let mut children: Vec<_> = self
-            .folders
-            .iter()
-            .filter(|f| f.parent_id == parent)
-            .map(|f| (Item::Folder(f.id), 0, &f.name))
-            .chain(
-                self.profiles
-                    .iter()
-                    .filter(|p| p.folder_id == parent)
-                    .map(|p| (Item::Profile(p.id), 1, &p.name)),
-            )
-            .collect();
-        children.sort_by(|a, b| {
-            ranks
-                .get(&a.0)
-                .unwrap_or(&usize::MAX)
-                .cmp(ranks.get(&b.0).unwrap_or(&usize::MAX))
-                .then(a.1.cmp(&b.1))
-                .then(a.2.cmp(b.2))
-        });
-        children.into_iter().map(|v| v.0).collect()
-    }
-
-    /// The original stays untouched on invalid moves, including descendant cycles.
-    pub fn moved_session(&self, item: Item, placement: Placement) -> Result<Option<Self>> {
-        let source = self.session_parent(item)?;
-        let destination = match placement {
-            Placement::Into(parent) => {
-                if let Some(id) = parent {
-                    self.session_parent(Item::Folder(id))?;
-                }
-                parent
-            }
-            Placement::Before(target) | Placement::After(target) => {
-                if target == item {
-                    return Ok(None);
-                }
-                self.session_parent(target)?
-            }
-        };
-        ensure!(
-            !destination.is_some_and(|id| item == Item::Folder(id)),
-            "不能将文件夹移入自身"
-        );
-        let previous = self.session_children(destination);
-        let mut siblings = previous.clone();
-        siblings.retain(|v| *v != item);
-        let index = match placement {
-            Placement::Into(_) => siblings.len(),
-            Placement::Before(target) | Placement::After(target) => {
-                siblings
-                    .iter()
-                    .position(|v| *v == target)
-                    .context("目标已不存在")?
-                    + usize::from(matches!(placement, Placement::After(_)))
-            }
-        };
-        siblings.insert(index, item);
-        if source == destination && previous == siblings {
-            return Ok(None);
-        }
-        let mut candidate = self.clone();
-        match item {
-            Item::Folder(id) => {
-                candidate
-                    .folders
-                    .iter_mut()
-                    .find(|f| f.id == id)
-                    .unwrap()
-                    .parent_id = destination
-            }
-            Item::Profile(id) => {
-                candidate
-                    .profiles
-                    .iter_mut()
-                    .find(|p| p.id == id)
-                    .unwrap()
-                    .folder_id = destination
-            }
-        }
-        candidate.validate_folders()?;
-        let changed: HashSet<_> = siblings.iter().copied().collect();
-        candidate.session_order.retain(|v| !changed.contains(v));
-        candidate.session_order.extend(siblings);
-        Ok(Some(candidate))
     }
 }

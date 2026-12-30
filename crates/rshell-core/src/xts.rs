@@ -860,27 +860,28 @@ mod tests {
         );
         println!("{}", report.summary());
     }
-}
-#[test]
-fn exported_ssh_and_telnet_import_back_without_secrets() {
-    let temp = tempfile::tempdir().unwrap();
-    for protocol in [Protocol::Ssh, Protocol::Telnet] {
-        let profile = Profile {
-            protocol,
-            name: "中文会话".into(),
-            host: "example.test".into(),
-            username: "demo".into(),
-            port: if protocol == Protocol::Ssh { 22 } else { 23 },
-            ..Profile::default()
-        };
-        let path = temp.path().join(format!("{:?}.xts", protocol));
-        export(&path, &profile).unwrap();
-        let (config, report) = import(&path, &Config::default()).unwrap();
-        assert_eq!(config.profiles.len(), 1);
-        assert_eq!(config.profiles[0].name, profile.name);
-        assert_eq!(config.profiles[0].host, profile.host);
-        assert_eq!(config.profiles[0].protocol, protocol);
-        assert_eq!(report.ssh + report.telnet, 1);
-        assert!(export(&path, &profile).is_err());
+
+    #[test]
+    fn exported_ssh_and_telnet_import_back_without_secrets() {
+        let temp = tempfile::tempdir().unwrap();
+        for protocol in [Protocol::Ssh, Protocol::Telnet] {
+            let profile = Profile {
+                protocol,
+                name: "中文会话".into(),
+                host: "example.test".into(),
+                username: "demo".into(),
+                port: if protocol == Protocol::Ssh { 22 } else { 23 },
+                ..Profile::default()
+            };
+            let path = temp.path().join(format!("{:?}.xts", protocol));
+            export(&path, &profile).unwrap();
+            let (config, report) = import(&path, &Config::default()).unwrap();
+            assert_eq!(config.profiles.len(), 1);
+            assert_eq!(config.profiles[0].name, profile.name);
+            assert_eq!(config.profiles[0].host, profile.host);
+            assert_eq!(config.profiles[0].protocol, protocol);
+            assert_eq!(report.ssh + report.telnet, 1);
+            assert!(export(&path, &profile).is_err());
+        }
     }
 }
