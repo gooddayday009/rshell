@@ -66,7 +66,12 @@ pub(super) struct State {
     choice: Option<(Asset, Vec<Account>, Option<usize>)>,
     asset_info: Option<AssetInfoModal>,
     preference_accounts: Vec<String>,
-    preference_progress: Option<std::sync::Arc<(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize)>>,
+    preference_progress: Option<
+        std::sync::Arc<(
+            std::sync::atomic::AtomicUsize,
+            std::sync::atomic::AtomicUsize,
+        )>,
+    >,
     input_username: String,
     input_secret: Zeroizing<String>,
     pub recent: Vec<Asset>,
@@ -234,10 +239,11 @@ impl State {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let ctx = ctx.clone();
         let task = runtime.spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(30), client.asset_detail(asset_id))
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("获取资产详情超时，请稍后重试")))
-                .map_err(|e| format!("{e:#}"));
+            let result =
+                tokio::time::timeout(Duration::from_secs(30), client.asset_detail(asset_id))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("获取资产详情超时，请稍后重试")))
+                    .map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -770,8 +776,7 @@ impl App {
         if self.config.jumpserver.is_none() && self.jumpserver.snapshot.is_none() {
             return;
         }
-        let mut connect = None;
-        let mut inspect = None;
+        let mut row_action = None;
         let mut refresh = false;
         egui::CollapsingHeader::new("JumpServer")
             .open(if self.filter.is_empty() {
@@ -824,8 +829,7 @@ impl App {
                                             ui,
                                             asset,
                                             self.jumpserver.authenticated(),
-                                            &mut connect,
-                                            &mut inspect,
+                                            &mut row_action,
                                             &mut self.session_search,
                                         );
                                     }
@@ -836,8 +840,7 @@ impl App {
                                     snapshot,
                                     None,
                                     self.jumpserver.authenticated(),
-                                    &mut connect,
-                                    &mut inspect,
+                                    &mut row_action,
                                     &mut self.session_search,
                                     0,
                                 );
@@ -855,8 +858,7 @@ impl App {
                                                 ui,
                                                 asset,
                                                 self.jumpserver.authenticated(),
-                                                &mut connect,
-                                                &mut inspect,
+                                                &mut row_action,
                                                 &mut self.session_search,
                                             );
                                         }
@@ -870,12 +872,15 @@ impl App {
             self.jumpserver
                 .start(self.runtime.handle(), ui.ctx(), Work::Sync);
         }
-        if let Some(asset) = inspect {
-            self.jumpserver
-                .open_asset_info(self.runtime.handle(), ui.ctx(), asset);
-        }
-        if let Some(asset) = connect {
-            self.open_jump_asset(ui.ctx(), asset);
+        match row_action {
+            Some(AssetRowAction::Inspect(asset)) => {
+                self.jumpserver
+                    .open_asset_info(self.runtime.handle(), ui.ctx(), asset);
+            }
+            Some(AssetRowAction::Connect(asset)) => {
+                self.open_jump_asset(ui.ctx(), asset);
+            }
+            None => {}
         }
     }
 
@@ -2096,8 +2101,7 @@ impl App {
                     .show(ctx, |ui| {
                         settings_view::dialog_style(ui, config_snapshot.ui_font_size);
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                        escape_pressed =
-                            ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
                         // Basic information card
                         settings_view::settings_card(ui, &config_snapshot, |ui| {
@@ -2131,14 +2135,22 @@ impl App {
                                     ui.end_row();
 
                                     asset_info_row(ui, tr("所属组织"), org_display, false, false);
-                                    asset_info_row(ui, tr("所属节点"), &nodes_display, false, false);
+                                    asset_info_row(
+                                        ui,
+                                        tr("所属节点"),
+                                        &nodes_display,
+                                        false,
+                                        false,
+                                    );
 
                                     if let Some(d) = detail {
                                         if let Some(platform) = &d.platform {
                                             asset_info_row(ui, tr("平台"), platform, false, false);
                                         }
                                         let kind = match (&d.category, &d.asset_type) {
-                                            (Some(c), Some(t)) if c != t => Some(format!("{c} / {t}")),
+                                            (Some(c), Some(t)) if c != t => {
+                                                Some(format!("{c} / {t}"))
+                                            }
                                             (Some(c), _) => Some(c.clone()),
                                             (None, Some(t)) => Some(t.clone()),
                                             (None, None) => None,
@@ -2281,7 +2293,8 @@ impl App {
                     });
             }
             if refresh_info {
-                self.jumpserver.refresh_asset_info(self.runtime.handle(), ctx);
+                self.jumpserver
+                    .refresh_asset_info(self.runtime.handle(), ctx);
             }
             if let Some(asset) = connect_asset {
                 self.jumpserver.asset_info = None;
@@ -2317,13 +2330,7 @@ fn resolve_asset_nodes(asset: &Asset, snapshot: &Snapshot) -> Vec<String> {
         .collect()
 }
 
-fn asset_info_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &str,
-    monospace: bool,
-    copyable: bool,
-) {
+fn asset_info_row(ui: &mut egui::Ui, label: &str, value: &str, monospace: bool, copyable: bool) {
     ui.weak(label);
     let shown = if value.is_empty() { "-" } else { value };
     ui.horizontal(|ui| {
@@ -2332,16 +2339,21 @@ fn asset_info_row(
             rich = rich.monospace();
         }
         ui.add(egui::Label::new(rich).wrap());
-        if copyable && !value.is_empty() {
-            if crate::composer_icons::icon_button(ui, crate::composer_icons::Icon::Copy, 0.85)
+        if copyable
+            && !value.is_empty()
+            && crate::composer_icons::icon_button(ui, crate::composer_icons::Icon::Copy, 0.85)
                 .on_hover_text(tr("复制"))
                 .clicked()
-            {
-                ui.ctx().copy_text(value.to_owned());
-            }
+        {
+            ui.ctx().copy_text(value.to_owned());
         }
     });
     ui.end_row();
+}
+
+enum AssetRowAction {
+    Connect(Asset),
+    Inspect(Asset),
 }
 
 fn mfa_label(kind: &str) -> &str {
@@ -2366,8 +2378,7 @@ fn asset_row(
     ui: &mut egui::Ui,
     asset: &Asset,
     authenticated: bool,
-    connect: &mut Option<Asset>,
-    inspect: &mut Option<Asset>,
+    action: &mut Option<AssetRowAction>,
     search: &mut session_tree::Search,
 ) {
     let can_connect = authenticated && asset.is_active;
@@ -2392,7 +2403,7 @@ fn asset_row(
     if can_connect {
         search.row(target, &response);
         if response.double_clicked() {
-            *connect = Some(asset.clone());
+            *action = Some(AssetRowAction::Connect(asset.clone()));
         }
     }
     response.context_menu(|ui| {
@@ -2400,11 +2411,11 @@ fn asset_row(
             .add_enabled(can_connect, egui::Button::new(tr("通过 JumpServer 连接")))
             .clicked()
         {
-            *connect = Some(asset.clone());
+            *action = Some(AssetRowAction::Connect(asset.clone()));
             ui.close();
         }
         if ui.button(tr("资产信息")).clicked() {
-            *inspect = Some(asset.clone());
+            *action = Some(AssetRowAction::Inspect(asset.clone()));
             ui.close();
         }
         if !asset.address.is_empty() && ui.button(tr("复制地址")).clicked() {
@@ -2419,8 +2430,7 @@ fn render_nodes(
     snapshot: &Snapshot,
     parent: Option<&str>,
     authenticated: bool,
-    connect: &mut Option<Asset>,
-    inspect: &mut Option<Asset>,
+    action: &mut Option<AssetRowAction>,
     search: &mut session_tree::Search,
     depth: usize,
 ) {
@@ -2441,8 +2451,7 @@ fn render_nodes(
                     snapshot,
                     Some(&node.key),
                     authenticated,
-                    connect,
-                    inspect,
+                    action,
                     search,
                     depth + 1,
                 );
@@ -2451,7 +2460,7 @@ fn render_nodes(
                     .iter()
                     .filter(|a| a.nodes.contains(&node.id))
                 {
-                    asset_row(ui, asset, authenticated, connect, inspect, search);
+                    asset_row(ui, asset, authenticated, action, search);
                 }
             });
     }
@@ -3226,4 +3235,3 @@ mod tests {
         assert!(!app.jumpserver.modal_open());
     }
 }
-

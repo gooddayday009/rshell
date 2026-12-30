@@ -5080,10 +5080,7 @@ pub(crate) fn apply_immediate_viewport_clipboard_shortcuts(ui: &mut egui::Ui) {
         return;
     }
     ui.input_mut(|input| {
-        rewrite_immediate_viewport_clipboard_events(
-            &mut input.events,
-            read_system_clipboard_text,
-        );
+        rewrite_immediate_viewport_clipboard_events(&mut input.events, read_system_clipboard_text);
     });
 }
 

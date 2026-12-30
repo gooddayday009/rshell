@@ -1717,7 +1717,10 @@ const ENGLISH: &[(&str, &str)] = &[
         "未登录，仅显示本地缓存信息",
         "Not signed in; showing locally cached info only",
     ),
-    ("点击刷新以加载实时详情", "Click Refresh to load live details"),
+    (
+        "点击刷新以加载实时详情",
+        "Click Refresh to load live details",
+    ),
     ("手动输入密码", "Manual password"),
     (
         "通过 JumpServer 连接；连接时检查 SSH 授权",

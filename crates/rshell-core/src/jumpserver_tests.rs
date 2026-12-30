@@ -771,7 +771,8 @@ async fn login_rejects_empty_password_and_maps_common_400_auth_errors() {
 
 #[tokio::test]
 async fn asset_detail_parses_metadata_protocols_accounts_and_rejects_mismatched_id() {
-    let detail_path = Box::leak(format!("api/v1/perms/users/self/assets/{ASSET}/").into_boxed_str());
+    let detail_path =
+        Box::leak(format!("api/v1/perms/users/self/assets/{ASSET}/").into_boxed_str());
     let (settings, worker) = server(vec![
         Step::get(
             detail_path,
@@ -834,10 +835,12 @@ async fn asset_detail_parses_metadata_protocols_accounts_and_rejects_mismatched_
     assert_eq!(detail.protocols[0].name, "ssh");
     assert_eq!(detail.protocols[0].port, Some(22));
     assert_eq!(detail.accounts.len(), 1);
-    assert_eq!(detail.accounts[0].action_labels(), vec!["Connect", "Upload"]);
+    assert_eq!(
+        detail.accounts[0].action_labels(),
+        vec!["Connect", "Upload"]
+    );
 
     let mismatch = client.asset_detail(asset_id).await.unwrap_err();
     assert!(mismatch.to_string().contains("资产 ID"));
     worker.join().unwrap();
 }
-

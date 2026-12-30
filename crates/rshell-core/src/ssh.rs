@@ -758,7 +758,11 @@ mod tests {
         assert!(g14_sha256_idx < g14_sha1_idx);
         assert!(g14_sha1_idx < gex_sha1_idx);
 
-        let key_names: Vec<String> = CLIENT_PREFERRED.key.iter().map(ToString::to_string).collect();
+        let key_names: Vec<String> = CLIENT_PREFERRED
+            .key
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         let ed25519_idx = key_names
             .iter()
             .position(|name| name == "ssh-ed25519")

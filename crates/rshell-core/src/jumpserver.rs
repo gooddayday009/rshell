@@ -1281,4 +1281,3 @@ fn parse_asset_detail(expected_id: Uuid, value: &Value) -> Result<AssetDetail> {
         accounts,
     })
 }
-

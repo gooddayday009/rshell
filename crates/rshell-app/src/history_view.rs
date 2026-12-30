@@ -1406,123 +1406,124 @@ impl App {
         let search_id = egui::Id::unique("cmd_history_search");
         let search_focused = ui.memory(|m| m.has_focus(search_id));
 
-        let draw_search_box =
-            |ui: &mut egui::Ui, query: &mut String, focus_search: &mut bool, box_w: f32| {
-                let stroke = if search_focused {
-                    egui::Stroke::new(1.5, surface.accent)
-                } else {
-                    subtle_border
-                };
-                egui::Frame::NONE
-                    .fill(ui.visuals().extreme_bg_color)
-                    .stroke(stroke)
-                    .corner_radius(control_r)
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.set_width((box_w - 16.0).max(90.0));
-                        ui.set_height((20.0 * density_scale).clamp(18.0, 26.0));
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.add(
-                                composer_icons::image(
-                                    Icon::Search,
-                                    if search_focused {
-                                        surface.accent
+        let draw_search_box = |ui: &mut egui::Ui,
+                               query: &mut String,
+                               focus_search: &mut bool,
+                               box_w: f32| {
+            let stroke = if search_focused {
+                egui::Stroke::new(1.5, surface.accent)
+            } else {
+                subtle_border
+            };
+            egui::Frame::NONE
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(stroke)
+                .corner_radius(control_r)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width((box_w - 16.0).max(90.0));
+                    ui.set_height((20.0 * density_scale).clamp(18.0, 26.0));
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(
+                            composer_icons::image(
+                                Icon::Search,
+                                if search_focused {
+                                    surface.accent
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                },
+                            )
+                            .fit_to_exact_size(egui::vec2(13.5, 13.5)),
+                        );
+                        let clear_reserve = if query.is_empty() { 0.0 } else { 20.0 };
+                        let edit_w = (ui.available_width() - clear_reserve).max(60.0);
+                        let search_resp = ui.add(
+                            egui::TextEdit::singleline(query)
+                                .id(search_id)
+                                .frame(egui::Frame::NONE)
+                                .desired_width(edit_w)
+                                .hint_text(tr("搜命令、报错词、目录或主机…")),
+                        );
+                        if std::mem::take(focus_search) {
+                            search_resp.request_focus();
+                        }
+                        search_resp.context_menu(|ui| {
+                            if ui.button(tr("粘贴")).clicked() {
+                                if let Some(clip) = crate::app::read_system_clipboard_text() {
+                                    let single_line = clip.replace(['\r', '\n'], " ");
+                                    let mut state =
+                                        egui::text_edit::TextEditState::load(ui.ctx(), search_id)
+                                            .unwrap_or_default();
+                                    let char_len = query.chars().count();
+                                    let insert_idx = if let Some(range) = state.cursor.char_range()
+                                    {
+                                        let a = usize::from(range.primary.index);
+                                        let b = usize::from(range.secondary.index);
+                                        let start_char = a.min(b).min(char_len);
+                                        let end_char = a.max(b).min(char_len);
+                                        let start_byte = query
+                                            .char_indices()
+                                            .nth(start_char)
+                                            .map(|(b, _)| b)
+                                            .unwrap_or(query.len());
+                                        let end_byte = query
+                                            .char_indices()
+                                            .nth(end_char)
+                                            .map(|(b, _)| b)
+                                            .unwrap_or(query.len());
+                                        query.replace_range(start_byte..end_byte, &single_line);
+                                        start_char + single_line.chars().count()
                                     } else {
-                                        ui.visuals().weak_text_color()
-                                    },
-                                )
-                                .fit_to_exact_size(egui::vec2(13.5, 13.5)),
-                            );
-                            let clear_reserve = if query.is_empty() { 0.0 } else { 20.0 };
-                            let edit_w = (ui.available_width() - clear_reserve).max(60.0);
-                            let search_resp = ui.add(
-                                egui::TextEdit::singleline(query)
-                                    .id(search_id)
-                                    .frame(egui::Frame::NONE)
-                                    .desired_width(edit_w)
-                                    .hint_text(tr("搜命令、报错词、目录或主机…")),
-                            );
-                            if std::mem::take(focus_search) {
-                                search_resp.request_focus();
-                            }
-                            search_resp.context_menu(|ui| {
-                                if ui.button(tr("粘贴")).clicked() {
-                                    if let Some(clip) = crate::app::read_system_clipboard_text() {
-                                        let single_line = clip.replace(['\r', '\n'], " ");
-                                        let mut state =
-                                            egui::text_edit::TextEditState::load(ui.ctx(), search_id)
-                                                .unwrap_or_default();
-                                        let char_len = query.chars().count();
-                                        let insert_idx = if let Some(range) =
-                                            state.cursor.char_range()
-                                        {
-                                            let a = usize::from(range.primary.index);
-                                            let b = usize::from(range.secondary.index);
-                                            let start_char = a.min(b).min(char_len);
-                                            let end_char = a.max(b).min(char_len);
-                                            let start_byte = query
-                                                .char_indices()
-                                                .nth(start_char)
-                                                .map(|(b, _)| b)
-                                                .unwrap_or(query.len());
-                                            let end_byte = query
-                                                .char_indices()
-                                                .nth(end_char)
-                                                .map(|(b, _)| b)
-                                                .unwrap_or(query.len());
-                                            query.replace_range(start_byte..end_byte, &single_line);
-                                            start_char + single_line.chars().count()
-                                        } else {
-                                            query.push_str(&single_line);
-                                            query.chars().count()
-                                        };
-                                        state.cursor.set_char_range(Some(
-                                            egui::text::CCursorRange::one(
-                                                egui::text::CCursor::new(insert_idx),
-                                            ),
-                                        ));
-                                        state.store(ui.ctx(), search_id);
-                                        ui.memory_mut(|m| m.request_focus(search_id));
-                                    }
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(!query.is_empty(), egui::Button::new(tr("复制")))
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(query.clone());
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(!query.is_empty(), egui::Button::new(tr("清空")))
-                                    .clicked()
-                                {
-                                    query.clear();
+                                        query.push_str(&single_line);
+                                        query.chars().count()
+                                    };
+                                    state.cursor.set_char_range(Some(
+                                        egui::text::CCursorRange::one(egui::text::CCursor::new(
+                                            insert_idx,
+                                        )),
+                                    ));
+                                    state.store(ui.ctx(), search_id);
                                     ui.memory_mut(|m| m.request_focus(search_id));
-                                    ui.close();
                                 }
-                            });
-                            if !query.is_empty()
-                                && ui
-                                    .add(
-                                        egui::Button::image(
-                                            composer_icons::image(
-                                                Icon::X,
-                                                ui.visuals().weak_text_color(),
-                                            )
-                                            .fit_to_exact_size(egui::vec2(12.0, 12.0)),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text(tr("清除搜索"))
-                                    .clicked()
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(!query.is_empty(), egui::Button::new(tr("复制")))
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(query.clone());
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(!query.is_empty(), egui::Button::new(tr("清空")))
+                                .clicked()
                             {
                                 query.clear();
+                                ui.memory_mut(|m| m.request_focus(search_id));
+                                ui.close();
                             }
                         });
+                        if !query.is_empty()
+                            && ui
+                                .add(
+                                    egui::Button::image(
+                                        composer_icons::image(
+                                            Icon::X,
+                                            ui.visuals().weak_text_color(),
+                                        )
+                                        .fit_to_exact_size(egui::vec2(12.0, 12.0)),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text(tr("清除搜索"))
+                                .clicked()
+                        {
+                            query.clear();
+                        }
                     });
-            };
+                });
+        };
 
         let host_selected_text = match &self.cmd_history.host_filter {
             HostFilter::All => tr("全部主机").to_string(),

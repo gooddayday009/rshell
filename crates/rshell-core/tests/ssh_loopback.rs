@@ -1772,10 +1772,7 @@ async fn legacy_dh_group14_sha1_and_ecdsa_nistp521_handshake_and_trust_work() {
     )
     .unwrap();
     let preferred = russh::Preferred {
-        kex: Cow::Borrowed(&[
-            russh::kex::DH_G14_SHA1,
-            russh::kex::DH_GEX_SHA1,
-        ]),
+        kex: Cow::Borrowed(&[russh::kex::DH_G14_SHA1, russh::kex::DH_GEX_SHA1]),
         host_key_certificates: Cow::Borrowed(&[]),
         key: Cow::Borrowed(&[
             russh::keys::Algorithm::Ecdsa {
@@ -1843,8 +1840,7 @@ async fn legacy_dh_group14_sha1_and_ecdsa_nistp521_handshake_and_trust_work() {
     // Changed host key record for the same endpoint triggers HostKey prompt and blocks when rejected.
     let mut wrong_trust = Config::default();
     let other_key =
-        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
-            .unwrap();
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     wrong_trust.known_hosts.push(KnownHost {
         host: verified_host.host,
         port: verified_host.port,
