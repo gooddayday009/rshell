@@ -456,8 +456,14 @@ impl App {
                             self.save_jumpserver();
                             self.jumpserver.status = "已登录".into();
                             if let Some(reference) = self.jumpserver.pending_reconnect.take() {
+                                if !reply.restoring {
+                                    self.jumpserver.open = false;
+                                }
                                 self.reconnect_jumpserver(ctx, reference);
                             } else if !self.jumpserver.settings.org_id.is_empty() {
+                                if !reply.restoring {
+                                    self.jumpserver.open = false;
+                                }
                                 self.jumpserver
                                     .start(self.runtime.handle(), ctx, Work::Sync);
                             } else {
@@ -762,7 +768,7 @@ impl App {
         let surface = crate::ui_appearance::modern_surface(&config_snapshot, dark);
         if self.jumpserver.open {
             let mut open = true;
-            egui::Window::new(tr("JumpServer 堡垒机配置"))
+            let window = egui::Window::new(tr("JumpServer 堡垒机配置"))
                 .id(egui::Id::unique("jumpserver_settings"))
                 .open(&mut open)
                 .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
@@ -1377,7 +1383,20 @@ impl App {
                         });
                     });
                 });
-            self.jumpserver.open &= open;
+            let state = &mut self.jumpserver;
+            if !state.busy()
+                && state.draft == state.settings
+                && state.password.is_empty()
+                && state.code.is_empty()
+                && state.mfa.is_empty()
+                && !state.logout_confirmation
+                && state.choice.is_none()
+                && !state.approval
+                && super::settings_view::outside_press(&window)
+            {
+                open = false;
+            }
+            state.open &= open;
         }
         if !self.jumpserver.mfa.is_empty() {
             self.jumpserver.logout_confirmation = false;
@@ -2555,5 +2574,113 @@ mod tests {
         click_text(&mut app, &ctx, "登录并同步");
         frame(&mut app, &ctx);
         assert_eq!(app.jumpserver.error, "请输入登录密码");
+    }
+
+    #[test]
+    fn login_success_closes_config_dialog_when_org_is_selected() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = r#"{"id":"u1","username":"alice","workbench_orgs":[{"id":"00000000-0000-0000-0000-000000000002","name":"DEFAULT"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (_temp, ctx, mut app) = app();
+        let url = format!("http://{addr}");
+        let settings = Settings {
+            url: url.clone(),
+            ssh_host: "127.0.0.1".into(),
+            ssh_port: 2222,
+            allow_http: true,
+            username: "alice".into(),
+            org_id: "00000000-0000-0000-0000-000000000002".into(),
+            ..Default::default()
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let saved_token = serde_json::json!({
+            "token": "test-bearer-token",
+            "expires_at": now + 3600,
+            "authenticated_at": now,
+            "url": url,
+            "username": "alice",
+            "ssh_host": "127.0.0.1",
+            "ssh_port": 2222
+        })
+        .to_string();
+        let mut authed_client = Client::new(settings.clone()).unwrap();
+        app.runtime
+            .block_on(authed_client.restore(Zeroizing::new(saved_token)))
+            .unwrap();
+        let _ = server.join();
+        assert!(authed_client.logged_in());
+
+        app.jumpserver.settings = settings.clone();
+        app.jumpserver.draft = settings;
+        app.jumpserver.open = true;
+
+        // Interactive login with an org selected should close the config dialog.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.jumpserver.job = Some(rx);
+        assert!(
+            tx.send(Reply {
+                client: authed_client.clone(),
+                restoring: false,
+                result: Ok(Payload::Auth(AuthStep::LoggedIn)),
+            })
+            .is_ok()
+        );
+        app.poll_jumpserver(&ctx);
+        assert!(!app.jumpserver.open);
+        assert!(app.jumpserver.busy());
+
+        // Background token restore should not close an already-open config dialog.
+        app.jumpserver.cancel();
+        app.jumpserver.open = true;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.jumpserver.job = Some(rx);
+        assert!(
+            tx.send(Reply {
+                client: authed_client.clone(),
+                restoring: true,
+                result: Ok(Payload::Auth(AuthStep::LoggedIn)),
+            })
+            .is_ok()
+        );
+        app.poll_jumpserver(&ctx);
+        assert!(app.jumpserver.open);
+
+        // Login without an org keeps the dialog open so the user can choose one.
+        app.jumpserver.cancel();
+        let mut no_org_client = authed_client;
+        no_org_client.settings.org_id.clear();
+        app.jumpserver.settings = no_org_client.settings.clone();
+        app.jumpserver.draft = no_org_client.settings.clone();
+        app.jumpserver.open = true;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.jumpserver.job = Some(rx);
+        assert!(
+            tx.send(Reply {
+                client: no_org_client,
+                restoring: false,
+                result: Ok(Payload::Auth(AuthStep::LoggedIn)),
+            })
+            .is_ok()
+        );
+        app.poll_jumpserver(&ctx);
+        assert!(app.jumpserver.open);
+        assert_eq!(app.jumpserver.status, "请选择组织后同步");
     }
 }

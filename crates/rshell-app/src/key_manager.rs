@@ -160,7 +160,7 @@ impl App {
         let dark = !config_snapshot.light_theme;
         if self.keys.hosts_open {
             let mut open = true;
-            egui::Window::new(tr("主机密钥管理器"))
+            let window = egui::Window::new(tr("主机密钥管理器"))
                 .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
                 .open(&mut open)
                 .collapsible(false)
@@ -172,13 +172,14 @@ impl App {
                     settings_view::dialog_style(ui, config_snapshot.ui_font_size);
                     self.draw_host_keys(ui);
                 });
-            self.keys.hosts_open = open;
+            self.keys.hosts_open =
+                open && (self.host_editor.is_some() || !settings_view::outside_press(&window));
         }
         if !self.keys.open {
             return;
         }
         let mut open = true;
-        egui::Window::new(tr("用户密钥管理器"))
+        let window = egui::Window::new(tr("用户密钥管理器"))
             .open(&mut open)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -454,6 +455,15 @@ impl App {
                     ui.weak(tr(&self.keys.notice));
                 }
             });
+        if self.keys.task.is_none()
+            && !self.keys.create_open
+            && !self.keys.export_private
+            && !self.keys.change_password
+            && !self.keys.delete
+            && settings_view::outside_press(&window)
+        {
+            open = false;
+        }
         if self.keys.create_open {
             self.draw_create_key_modal(ctx);
         }

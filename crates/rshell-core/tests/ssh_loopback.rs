@@ -30,6 +30,7 @@ use std::{
 #[derive(Default)]
 struct State {
     auth: TestAuth,
+    gex_2048_only: AtomicBool,
     reject_shell: AtomicBool,
     auth_calls: AtomicUsize,
     dropped: AtomicUsize,
@@ -52,6 +53,21 @@ impl Drop for Echo {
 }
 impl server::Handler for Echo {
     type Error = russh::Error;
+    async fn lookup_dh_gex_group(
+        &mut self,
+        gex_params: &russh::client::GexParams,
+    ) -> Result<Option<russh::kex::dh::groups::DhGroup>, Self::Error> {
+        let group = russh::kex::dh::groups::DH_GROUP14;
+        if self.state.gex_2048_only.load(Ordering::SeqCst) {
+            if group.bit_size() >= gex_params.min_group_size()
+                && group.bit_size() <= gex_params.max_group_size()
+            {
+                return Ok(Some(group));
+            }
+            return Ok(None);
+        }
+        Ok(Some(group))
+    }
     async fn auth_password(
         &mut self,
         user: &str,
@@ -1686,5 +1702,250 @@ async fn sftp_resume_upload_download_tree_and_changed_source() {
         transfer::start_resumable(&runtime, &connection, request, Resume::default()).unwrap();
     assert!((&mut job.result).await.unwrap().is_err());
     connection.disconnect();
+    server.abort();
+}
+
+async fn legacy_server(
+    key: russh::keys::PrivateKey,
+    preferred: russh::Preferred,
+    gex_2048_only: bool,
+) -> (Profile, String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fingerprint = key
+        .public_key()
+        .fingerprint(russh::keys::HashAlg::Sha256)
+        .to_string();
+    let config = Arc::new(server::Config {
+        keys: vec![key],
+        preferred,
+        auth_rejection_time: Duration::ZERO,
+        auth_rejection_time_initial: Some(Duration::ZERO),
+        ..Default::default()
+    });
+    let state = Arc::new(State {
+        gex_2048_only: AtomicBool::new(gex_2048_only),
+        ..Default::default()
+    });
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let config = config.clone();
+            let state = state.clone();
+            tokio::spawn(async move {
+                if let Ok(session) = server::run_stream(
+                    config,
+                    stream,
+                    Echo {
+                        state,
+                        interactive_round: 0,
+                        transfer: None,
+                        channels: Default::default(),
+                        sftp_channels: Default::default(),
+                    },
+                )
+                .await
+                {
+                    let _ = session.await;
+                }
+            });
+        }
+    });
+    let profile = Profile {
+        name: "legacy device".into(),
+        host: "127.0.0.1".into(),
+        port,
+        username: "tester".into(),
+        ..Default::default()
+    };
+    (profile, fingerprint, task)
+}
+
+#[tokio::test]
+async fn legacy_dh_group14_sha1_and_ecdsa_nistp521_handshake_and_trust_work() {
+    let host_key = russh::keys::PrivateKey::random(
+        &mut rand::rng(),
+        russh::keys::Algorithm::Ecdsa {
+            curve: russh::keys::EcdsaCurve::NistP521,
+        },
+    )
+    .unwrap();
+    let preferred = russh::Preferred {
+        kex: Cow::Borrowed(&[
+            russh::kex::DH_G14_SHA1,
+            russh::kex::DH_GEX_SHA1,
+        ]),
+        host_key_certificates: Cow::Borrowed(&[]),
+        key: Cow::Borrowed(&[
+            russh::keys::Algorithm::Ecdsa {
+                curve: russh::keys::EcdsaCurve::NistP521,
+            },
+            russh::keys::Algorithm::Rsa { hash: None },
+        ]),
+        cipher: Cow::Borrowed(&[russh::cipher::AES_128_CTR]),
+        mac: Cow::Borrowed(&[russh::mac::HMAC_SHA1]),
+        compression: russh::Preferred::DEFAULT.compression,
+    };
+    let (profile, expected_fp, server) = legacy_server(host_key, preferred, false).await;
+
+    // First connection encounters Unknown host key -> verifies ecdsa-sha2-nistp521 and connects.
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let mut connection = ssh::connect(
+        &tokio::runtime::Handle::current(),
+        profile.clone(),
+        "test-only-secret".into(),
+        Config::default(),
+        Sink(output.clone()),
+    );
+    let verified_host = loop {
+        match next(&mut connection).await {
+            Event::HostKey {
+                fingerprint,
+                algorithm,
+                public_key,
+                reply,
+            } => {
+                assert_eq!(algorithm, "ecdsa-sha2-nistp521");
+                assert_eq!(fingerprint, expected_fp);
+                let host = KnownHost::verified(
+                    profile.host.clone(),
+                    profile.port,
+                    &public_key,
+                    &fingerprint,
+                )
+                .unwrap();
+                let _ = reply.send(true);
+                break host;
+            }
+            Event::Status(_) => {}
+            Event::Finished(result) => panic!("connection failed before HostKey: {result:?}"),
+            _ => panic!("expected HostKey event first"),
+        }
+    };
+    connected(&mut connection).await;
+    connection
+        .commands
+        .send(Command::Input(b"exit\r".to_vec()))
+        .await
+        .unwrap();
+    loop {
+        if let Event::Finished(result) = next(&mut connection).await {
+            result.unwrap();
+            break;
+        }
+    }
+    assert!(
+        String::from_utf8_lossy(&output.lock().unwrap()).contains("hello 你好"),
+        "expected shell output over legacy group14-sha1 + nistp521 session"
+    );
+
+    // Changed host key record for the same endpoint triggers HostKey prompt and blocks when rejected.
+    let mut wrong_trust = Config::default();
+    let other_key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+            .unwrap();
+    wrong_trust.known_hosts.push(KnownHost {
+        host: verified_host.host,
+        port: verified_host.port,
+        fingerprint: other_key
+            .public_key()
+            .fingerprint(russh::keys::HashAlg::Sha256)
+            .to_string(),
+        algorithm: "ssh-ed25519".into(),
+        public_key: other_key.public_key().to_openssh().unwrap(),
+        confirmed_at: Some(1),
+    });
+    let mut rejected = ssh::connect(
+        &tokio::runtime::Handle::current(),
+        profile,
+        "test-only-secret".into(),
+        wrong_trust,
+        Sink(Default::default()),
+    );
+    loop {
+        match next(&mut rejected).await {
+            Event::HostKey { reply, .. } => {
+                let _ = reply.send(false);
+            }
+            Event::Connected => panic!("must not connect when changed host key is rejected"),
+            Event::Finished(result) => {
+                assert!(result.is_err());
+                break;
+            }
+            Event::Status(_) => {}
+            _ => panic!("unexpected event"),
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn legacy_dh_gex_sha1_2048_and_ssh_rsa_handshake_work() {
+    let rsa_pair =
+        russh::keys::ssh_key::private::RsaKeypair::random(&mut rand::rng(), 2048).unwrap();
+    let host_key = russh::keys::PrivateKey::new(rsa_pair.into(), "legacy-rsa").unwrap();
+    let preferred = russh::Preferred {
+        kex: Cow::Borrowed(&[russh::kex::DH_GEX_SHA1]),
+        host_key_certificates: Cow::Borrowed(&[]),
+        key: Cow::Borrowed(&[russh::keys::Algorithm::Rsa { hash: None }]),
+        cipher: Cow::Borrowed(&[russh::cipher::AES_128_CBC]),
+        mac: Cow::Borrowed(&[russh::mac::HMAC_SHA1]),
+        compression: russh::Preferred::DEFAULT.compression,
+    };
+    let (profile, expected_fp, server) = legacy_server(host_key, preferred, true).await;
+
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let mut connection = ssh::connect(
+        &tokio::runtime::Handle::current(),
+        profile.clone(),
+        "test-only-secret".into(),
+        Config::default(),
+        Sink(output.clone()),
+    );
+    loop {
+        match next(&mut connection).await {
+            Event::HostKey {
+                fingerprint,
+                algorithm,
+                public_key,
+                reply,
+            } => {
+                assert_eq!(algorithm, "ssh-rsa");
+                assert_eq!(fingerprint, expected_fp);
+                KnownHost::verified(
+                    profile.host.clone(),
+                    profile.port,
+                    &public_key,
+                    &fingerprint,
+                )
+                .unwrap();
+                let _ = reply.send(true);
+            }
+            Event::Connected => break,
+            Event::Status(_) => {}
+            Event::Finished(result) => panic!("legacy gex-sha1 + ssh-rsa failed: {result:?}"),
+            _ => panic!("unexpected event"),
+        }
+    }
+    connection
+        .commands
+        .send(Command::Input(b"ping-legacy\r".to_vec()))
+        .await
+        .unwrap();
+    connection
+        .commands
+        .send(Command::Input(b"exit\r".to_vec()))
+        .await
+        .unwrap();
+    loop {
+        if let Event::Finished(result) = next(&mut connection).await {
+            result.unwrap();
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+    assert!(text.contains("hello 你好"));
+    assert!(text.contains("ping-legacy"));
     server.abort();
 }

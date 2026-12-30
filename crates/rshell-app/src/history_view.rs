@@ -932,6 +932,9 @@ impl App {
                 if ui.input(|i| i.viewport().close_requested()) {
                     open = false;
                 }
+                if class != egui::ViewportClass::EmbeddedWindow {
+                    crate::app::apply_immediate_viewport_clipboard_shortcuts(ui);
+                }
                 ui.ctx().request_repaint_after(Duration::from_millis(120));
                 let dark = !self.config.light_theme;
                 let surface = crate::ui_appearance::modern_surface(&self.config, dark);
@@ -1443,6 +1446,63 @@ impl App {
                             if std::mem::take(focus_search) {
                                 search_resp.request_focus();
                             }
+                            search_resp.context_menu(|ui| {
+                                if ui.button(tr("粘贴")).clicked() {
+                                    if let Some(clip) = crate::app::read_system_clipboard_text() {
+                                        let single_line = clip.replace(['\r', '\n'], " ");
+                                        let mut state =
+                                            egui::text_edit::TextEditState::load(ui.ctx(), search_id)
+                                                .unwrap_or_default();
+                                        let char_len = query.chars().count();
+                                        let insert_idx = if let Some(range) =
+                                            state.cursor.char_range()
+                                        {
+                                            let a = usize::from(range.primary.index);
+                                            let b = usize::from(range.secondary.index);
+                                            let start_char = a.min(b).min(char_len);
+                                            let end_char = a.max(b).min(char_len);
+                                            let start_byte = query
+                                                .char_indices()
+                                                .nth(start_char)
+                                                .map(|(b, _)| b)
+                                                .unwrap_or(query.len());
+                                            let end_byte = query
+                                                .char_indices()
+                                                .nth(end_char)
+                                                .map(|(b, _)| b)
+                                                .unwrap_or(query.len());
+                                            query.replace_range(start_byte..end_byte, &single_line);
+                                            start_char + single_line.chars().count()
+                                        } else {
+                                            query.push_str(&single_line);
+                                            query.chars().count()
+                                        };
+                                        state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(
+                                                egui::text::CCursor::new(insert_idx),
+                                            ),
+                                        ));
+                                        state.store(ui.ctx(), search_id);
+                                        ui.memory_mut(|m| m.request_focus(search_id));
+                                    }
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(!query.is_empty(), egui::Button::new(tr("复制")))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(query.clone());
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(!query.is_empty(), egui::Button::new(tr("清空")))
+                                    .clicked()
+                                {
+                                    query.clear();
+                                    ui.memory_mut(|m| m.request_focus(search_id));
+                                    ui.close();
+                                }
+                            });
                             if !query.is_empty()
                                 && ui
                                     .add(
@@ -2516,7 +2576,10 @@ impl App {
         });
 
         if toggle_changed {
-            self.submit(Action::CommandHistory(next.clone()), super::Pending::Update);
+            self.submit(
+                Action::CommandHistory(next.clone()),
+                super::Pending::SettingsUpdate,
+            );
         }
 
         let mut save_clicked = false;
@@ -2560,7 +2623,10 @@ impl App {
             match candidate.validate() {
                 Ok(()) => {
                     self.cmd_history.patterns_error.clear();
-                    self.submit(Action::CommandHistory(candidate), super::Pending::Update);
+                    self.submit(
+                        Action::CommandHistory(candidate),
+                        super::Pending::SettingsUpdate,
+                    );
                 }
                 Err(err) => {
                     self.cmd_history.patterns_error = err.to_string();
@@ -2572,7 +2638,10 @@ impl App {
             self.cmd_history.patterns_error.clear();
             let mut candidate = self.config.command_history.clone();
             candidate.ignore_patterns = default_pat;
-            self.submit(Action::CommandHistory(candidate), super::Pending::Update);
+            self.submit(
+                Action::CommandHistory(candidate),
+                super::Pending::SettingsUpdate,
+            );
         }
 
         let mut open_history = false;

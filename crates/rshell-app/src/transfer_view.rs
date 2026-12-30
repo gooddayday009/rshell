@@ -729,6 +729,9 @@ impl Browser {
                 if ui.input(|i| i.viewport().close_requested()) {
                     open = false;
                 }
+                if class != egui::ViewportClass::EmbeddedWindow {
+                    crate::app::apply_immediate_viewport_clipboard_shortcuts(ui);
+                }
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(100));
                 if class == egui::ViewportClass::EmbeddedWindow {

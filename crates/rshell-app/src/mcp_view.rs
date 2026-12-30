@@ -124,6 +124,13 @@ impl Drop for State {
 }
 
 impl State {
+    pub(super) fn has_unsaved_settings(&self) -> bool {
+        self.save.is_some()
+            || self.review.is_some()
+            || self.clearing
+            || self.draft != self.policy.borrow().settings
+    }
+
     pub(super) fn new(
         runtime: &tokio::runtime::Handle,
         dir: PathBuf,
@@ -1666,6 +1673,18 @@ mod tests {
 
     fn arguments(command: &str) -> serde_json::Value {
         json!({"command":command,"purpose":"检查时间","impact":"本地显示","prerequisites":"PowerShell 空提示符"})
+    }
+
+    #[test]
+    fn outside_press_guard_tracks_mcp_changes_across_pages() {
+        let (_dir, _ctx, mut app, _) = setup();
+        app.mcp.draft = app.mcp.policy.borrow().settings.clone();
+        assert!(!app.mcp.has_unsaved_settings());
+        app.mcp.draft.enabled = false;
+        app.settings_page = super::super::settings_view::SettingsPage::Appearance;
+        assert!(app.mcp.has_unsaved_settings());
+        app.mcp.draft.enabled = true;
+        assert!(!app.mcp.has_unsaved_settings());
     }
 
     #[test]

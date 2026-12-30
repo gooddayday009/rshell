@@ -5,10 +5,12 @@ use anyhow::{Context, Result, bail};
 #[cfg(not(any(windows, target_os = "macos")))]
 use russh::keys::load_secret_key;
 use russh::{
-    ChannelMsg, Disconnect, MethodKind, client,
-    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
+    ChannelMsg, Disconnect, MethodKind, Preferred, cipher, client, kex,
+    keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
+    mac,
 };
 use std::{
+    borrow::Cow,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -268,6 +270,75 @@ async fn run(
     }
 }
 
+// Keep modern algorithms first; legacy SHA-1 / CBC / ssh-rsa entries sit at the tail
+// so they are only negotiated when a device supports none of the modern algorithms.
+const CLIENT_PREFERRED: Preferred = Preferred {
+    kex: Cow::Borrowed(&[
+        kex::MLKEM768X25519_SHA256,
+        kex::CURVE25519,
+        kex::CURVE25519_PRE_RFC_8731,
+        kex::DH_GEX_SHA256,
+        kex::DH_G18_SHA512,
+        kex::DH_G17_SHA512,
+        kex::DH_G16_SHA512,
+        kex::DH_G15_SHA512,
+        kex::DH_G14_SHA256,
+        kex::ECDH_SHA2_NISTP256,
+        kex::ECDH_SHA2_NISTP384,
+        kex::ECDH_SHA2_NISTP521,
+        kex::DH_G14_SHA1,
+        kex::DH_GEX_SHA1,
+        kex::EXTENSION_SUPPORT_AS_CLIENT,
+        kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+    ]),
+    host_key_certificates: Cow::Borrowed(&[]),
+    key: Cow::Borrowed(&[
+        Algorithm::Ed25519,
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP256,
+        },
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP384,
+        },
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP521,
+        },
+        Algorithm::Rsa {
+            hash: Some(HashAlg::Sha512),
+        },
+        Algorithm::Rsa {
+            hash: Some(HashAlg::Sha256),
+        },
+        Algorithm::Rsa { hash: None },
+    ]),
+    cipher: Cow::Borrowed(&[
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_GCM,
+        cipher::AES_128_GCM,
+        cipher::AES_256_CTR,
+        cipher::AES_192_CTR,
+        cipher::AES_128_CTR,
+        cipher::AES_256_CBC,
+        cipher::AES_192_CBC,
+        cipher::AES_128_CBC,
+    ]),
+    mac: Cow::Borrowed(&[
+        mac::HMAC_SHA512_ETM,
+        mac::HMAC_SHA256_ETM,
+        mac::HMAC_SHA512,
+        mac::HMAC_SHA256,
+        mac::HMAC_SHA1_ETM,
+        mac::HMAC_SHA1,
+    ]),
+    compression: Preferred::DEFAULT.compression,
+};
+
+fn client_gex_params() -> Result<client::GexParams> {
+    // Allow 2048-bit DH GEX moduli used by legacy group-exchange-sha1 devices
+    // while requesting 3072 bits by default for modern servers.
+    client::GexParams::new(2048, 3072, 8192).context("构建 SSH DH GEX 参数失败")
+}
+
 pub(crate) async fn authenticate(
     profile: &Profile,
     secret: Zeroizing<String>,
@@ -282,6 +353,8 @@ pub(crate) async fn authenticate(
     let keep_alive = config.effective_keep_alive(profile).clone();
     keep_alive.validate()?;
     let ssh_config = Arc::new(client::Config {
+        preferred: CLIENT_PREFERRED,
+        gex: client_gex_params()?,
         keepalive_interval: keep_alive
             .ssh_enabled
             .then(|| Duration::from_secs(keep_alive.ssh_interval_secs)),
@@ -660,5 +733,63 @@ mod tests {
         ] {
             assert!(request_reply(message).is_err());
         }
+    }
+
+    #[test]
+    fn client_preferred_keeps_modern_first_and_legacy_fallbacks_last() {
+        let kex_names: Vec<&str> = CLIENT_PREFERRED.kex.iter().map(AsRef::as_ref).collect();
+        let curve_idx = kex_names
+            .iter()
+            .position(|&name| name == "curve25519-sha256")
+            .unwrap();
+        let g14_sha256_idx = kex_names
+            .iter()
+            .position(|&name| name == "diffie-hellman-group14-sha256")
+            .unwrap();
+        let g14_sha1_idx = kex_names
+            .iter()
+            .position(|&name| name == "diffie-hellman-group14-sha1")
+            .unwrap();
+        let gex_sha1_idx = kex_names
+            .iter()
+            .position(|&name| name == "diffie-hellman-group-exchange-sha1")
+            .unwrap();
+        assert!(curve_idx < g14_sha256_idx);
+        assert!(g14_sha256_idx < g14_sha1_idx);
+        assert!(g14_sha1_idx < gex_sha1_idx);
+
+        let key_names: Vec<String> = CLIENT_PREFERRED.key.iter().map(ToString::to_string).collect();
+        let ed25519_idx = key_names
+            .iter()
+            .position(|name| name == "ssh-ed25519")
+            .unwrap();
+        let p521_idx = key_names
+            .iter()
+            .position(|name| name == "ecdsa-sha2-nistp521")
+            .unwrap();
+        let rsa_sha256_idx = key_names
+            .iter()
+            .position(|name| name == "rsa-sha2-256")
+            .unwrap();
+        let ssh_rsa_idx = key_names.iter().position(|name| name == "ssh-rsa").unwrap();
+        assert!(ed25519_idx < p521_idx);
+        assert!(p521_idx < rsa_sha256_idx);
+        assert!(rsa_sha256_idx < ssh_rsa_idx);
+
+        let mac_names: Vec<&str> = CLIENT_PREFERRED.mac.iter().map(AsRef::as_ref).collect();
+        let sha256_mac_idx = mac_names
+            .iter()
+            .position(|&name| name == "hmac-sha2-256")
+            .unwrap();
+        let sha1_mac_idx = mac_names
+            .iter()
+            .position(|&name| name == "hmac-sha1")
+            .unwrap();
+        assert!(sha256_mac_idx < sha1_mac_idx);
+
+        let gex = client_gex_params().unwrap();
+        assert_eq!(gex.min_group_size(), 2048);
+        assert_eq!(gex.preferred_group_size(), 3072);
+        assert_eq!(gex.max_group_size(), 8192);
     }
 }

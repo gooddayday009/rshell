@@ -134,7 +134,7 @@ impl SerialSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {
     #[serde(default)]
     pub protocol: Protocol,

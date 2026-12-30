@@ -3,6 +3,7 @@ use rshell_core::ai::AiProfile;
 use rshell_core::ai::{ChatMessage, ChatThread};
 
 pub(super) struct AiEditor {
+    original: AiProfile,
     profile: AiProfile,
     key: String,
     error: String,
@@ -1374,8 +1375,10 @@ impl App {
                             )
                             .clicked()
                         {
+                            let profile = AiProfile::default();
                             self.ai_editor = Some(AiEditor {
-                                profile: AiProfile::default(),
+                                original: profile.clone(),
+                                profile,
                                 key: String::new(),
                                 error: String::new(),
                             });
@@ -1421,6 +1424,7 @@ impl App {
                                         }
                                         if ui.button(tr("编辑")).clicked() {
                                             self.ai_editor = Some(AiEditor {
+                                                original: profile.clone(),
                                                 profile: profile.clone(),
                                                 key: String::new(),
                                                 error: String::new(),
@@ -1544,7 +1548,7 @@ impl App {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new(tr("编辑 AI 配置"))
+            let window = egui::Window::new(tr("编辑 AI 配置"))
                 .frame(super::settings_view::modern_window_frame(ctx, &config_snapshot))
                 .open(&mut open)
                 .collapsible(false)
@@ -1670,7 +1674,12 @@ impl App {
                         }
                     }
                 }
-            } else if open && !cancel {
+            } else if open
+                && !cancel
+                && (editor.profile != editor.original
+                    || !editor.key.is_empty()
+                    || !settings_view::outside_press(&window))
+            {
                 self.ai_editor = Some(editor);
             }
         }

@@ -4,6 +4,28 @@ use rshell_core::{
     store::UiAppearancePatch,
 };
 
+// 只处理点击前已经显示的最上层窗口，避免同一次按下穿透到父窗口。
+pub(super) fn outside_press<R>(window: &Option<egui::InnerResponse<Option<R>>>) -> bool {
+    let Some(window) = window else { return false };
+    let response = &window.response;
+    let ctx = &response.ctx;
+    ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| !response.rect.contains(pos))
+    }) && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| {
+            m.top_modal_layer().is_none()
+                && m.layer_ids()
+                    .filter(|layer| {
+                        layer.order == egui::Order::Middle && m.areas().visible_last_frame(layer)
+                    })
+                    .last()
+                    == Some(response.layer_id)
+        })
+}
+
 pub(super) fn password_length(ui: &mut egui::Ui, password: &str) {
     let count = password.chars().count();
     let label = if crate::i18n::is_en() {
@@ -931,7 +953,7 @@ pub(super) fn draw_nav_item(
 
 impl App {
     fn submit_ui_appearance(&mut self, patch: UiAppearancePatch) {
-        self.submit(Action::UiAppearance(patch), Pending::Update);
+        self.submit(Action::UiAppearance(patch), Pending::SettingsUpdate);
     }
 
     pub(super) fn draw_settings(&mut self, ctx: &egui::Context) {
@@ -1101,8 +1123,8 @@ impl App {
                             .max_height(content_height)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.set_width(pane_w);
-                                ui.set_max_width(pane_w);
+                                // 避免字体与控件的亚像素舍入误差逐帧累加到窗口宽度。
+                                ui.set_width(ui.available_width().min(pane_w).floor());
                                 ui.spacing_mut().item_spacing.y = 10.0 * surface.density.scale;
                                 match self.settings_page {
                                     SettingsPage::Appearance => self.draw_appearance_settings(ui),
@@ -1122,10 +1144,11 @@ impl App {
             });
 
         // 未修改任何内容时，点击设置窗口以外的区域自动关闭。
-        if open
-            && self.settings_page != SettingsPage::Mcp
-            && let Some(window) = window
-        {
+        if open && outside_press(&window) {
+            #[cfg(windows)]
+            let mcp_dirty = self.mcp.has_unsaved_settings();
+            #[cfg(not(windows))]
+            let mcp_dirty = false;
             let scrollback_dirty = self
                 .scrollback_draft
                 .is_some_and(|lines| lines != self.config.scrollback_lines);
@@ -1170,14 +1193,14 @@ impl App {
                 || self.ai_editor.is_some()
                 || self.ai_delete.is_some()
                 || self.encryption.modal_open()
-                || !self.pending.is_empty();
-            let outside_click = ctx.input(|i| {
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|pos| !window.response.rect.contains(pos))
-            });
-            if outside_click && !dirty && !egui::Popup::is_any_open(ctx) {
+                || mcp_dirty
+                || self.pending.values().any(|p| {
+                    matches!(
+                        p,
+                        Pending::SettingsUpdate | Pending::AiUpdate | Pending::AiSave(_)
+                    )
+                });
+            if !dirty {
                 open = false;
             }
         }
@@ -1203,7 +1226,7 @@ impl App {
             tr("自定义主题、强调色、全局字体大小、信息密度、圆角与侧边栏图标，所有页面即时同步。"),
             Some(tr("恢复默认风格")),
         ) {
-            self.submit(Action::ResetUiAppearance, Pending::Update);
+            self.submit(Action::ResetUiAppearance, Pending::SettingsUpdate);
         }
 
         // 卡片 1：主题预设（4 张微缩工作台可视化卡片 + 更多配色扩展）
@@ -1599,7 +1622,7 @@ impl App {
 
         if let Some(lang) = next_lang {
             crate::i18n::set_language(lang);
-            self.submit(Action::Language(lang), Pending::Update);
+            self.submit(Action::Language(lang), Pending::SettingsUpdate);
         }
         if fine_changed {
             self.submit_ui_appearance(fine_patch);
@@ -1743,7 +1766,7 @@ impl App {
                     copy_on_select: None,
                     trim_paste: None,
                 },
-                Pending::Update,
+                Pending::SettingsUpdate,
             );
         }
 
@@ -1883,11 +1906,11 @@ impl App {
                     copy_on_select: pref_copy,
                     trim_paste: pref_trim,
                 },
-                Pending::Update,
+                Pending::SettingsUpdate,
             );
         }
         if let Some(lines) = apply_scrollback {
-            self.submit(Action::ScrollbackLines(lines), Pending::Update);
+            self.submit(Action::ScrollbackLines(lines), Pending::SettingsUpdate);
         }
     }
 
@@ -1901,7 +1924,10 @@ impl App {
             Some(tr("恢复默认快捷键")),
         ) {
             self.shortcut_capture = None;
-            self.submit(Action::Shortcuts(Default::default()), Pending::Update);
+            self.submit(
+                Action::Shortcuts(Default::default()),
+                Pending::SettingsUpdate,
+            );
         }
 
         let names = [
@@ -2000,7 +2026,7 @@ impl App {
                     {
                         self.message = tr("Ctrl+C、Ctrl+V、Ctrl+X 已由终端输入和剪贴板保留").into();
                     } else if shortcuts.valid() {
-                        if self.submit(Action::Shortcuts(shortcuts), Pending::Update) {
+                        if self.submit(Action::Shortcuts(shortcuts), Pending::SettingsUpdate) {
                             self.shortcut_capture = None;
                         }
                     } else {
@@ -2097,7 +2123,7 @@ impl App {
         });
 
         if let Some(enabled) = next_cli {
-            self.submit(Action::CliEnabled(enabled), Pending::Update);
+            self.submit(Action::CliEnabled(enabled), Pending::SettingsUpdate);
         }
         if let Some(targets) = trigger_install {
             self.start_cli_skill_install(ui.ctx(), targets);
@@ -2168,10 +2194,10 @@ impl App {
         });
 
         if selected != options.selected_shell() {
-            self.submit(Action::DefaultShell(selected), Pending::Update);
+            self.submit(Action::DefaultShell(selected), Pending::SettingsUpdate);
         }
         if let Some(act) = shell_action {
-            self.submit(act, Pending::Update);
+            self.submit(act, Pending::SettingsUpdate);
         }
 
         // 卡片 3：会话生命周期与凭据选项
@@ -2250,7 +2276,7 @@ impl App {
             ),
         ] {
             if before != after {
-                self.submit(Action::SessionOption(field, after), Pending::Update);
+                self.submit(Action::SessionOption(field, after), Pending::SettingsUpdate);
             }
         }
     }
@@ -2439,7 +2465,7 @@ impl App {
         });
 
         if let Some(action) = save_action {
-            self.submit(action, Pending::Update);
+            self.submit(action, Pending::SettingsUpdate);
         }
 
         settings_card(ui, &config_snapshot, |ui| {
@@ -2452,7 +2478,10 @@ impl App {
             });
             ui.weak(tr("仅在开启登录命令且内容为空时填入，不修改已保存的命令。"));
             if timeout != config_snapshot.default_shell_idle_timeout {
-                self.submit(Action::DefaultShellIdleTimeout(timeout), Pending::Update);
+                self.submit(
+                    Action::DefaultShellIdleTimeout(timeout),
+                    Pending::SettingsUpdate,
+                );
             }
         });
     }
@@ -2564,6 +2593,148 @@ mod shortcut_tests {
             Config::load(&app.path).unwrap().shortcuts.search_sessions,
             rshell_core::config::Shortcuts::default().search_sessions
         );
+    }
+
+    #[test]
+    fn outside_press_protects_drafts_and_only_closes_top_dialog() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        app.settings = true;
+        app.settings_page = SettingsPage::Appearance;
+        let frame = |app: &mut App, pressed: Option<bool>| {
+            let pos = egui::pos2(10.0, 10.0);
+            let events = pressed.map_or_else(Vec::new, |pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]
+            });
+            let mut out = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 960.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.draw_settings(ctx);
+                    app.folder_dialog(ctx);
+                    app.editor(ctx);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        let click = |app: &mut App| {
+            frame(app, None);
+            frame(app, None);
+            frame(app, Some(true));
+            frame(app, Some(false));
+        };
+        app.scrollback_draft = Some(app.config.scrollback_lines + 1);
+        click(&mut app);
+        assert!(app.settings);
+        app.scrollback_draft = None;
+        app.folder_editor = Some(FolderDraft::new(Folder {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            name: String::new(),
+        }));
+        app.folder_editor.as_mut().unwrap().value.name = "work".into();
+        click(&mut app);
+        assert!(app.settings && app.folder_editor.is_some());
+        app.folder_editor.as_mut().unwrap().value.name.clear();
+        click(&mut app);
+        assert!(app.settings && app.folder_editor.is_none());
+        app.pending
+            .insert(Uuid::new_v4(), Pending::VaultStatusQuery);
+        click(&mut app);
+        assert!(!app.settings);
+        app.editor = Some(Editor::new(Profile::default()));
+        app.editor.as_mut().unwrap().profile.host = "localhost".into();
+        click(&mut app);
+        assert!(app.editor.is_some());
+        app.editor.as_mut().unwrap().profile.host.clear();
+        click(&mut app);
+        assert!(app.editor.is_none());
+    }
+
+    #[test]
+    fn settings_window_size_stays_stable() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let temp = tempfile::tempdir_in(root).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut app = App::new(
+            &cc,
+            Config::default(),
+            temp.path().join("config.json"),
+            runtime,
+            true,
+            false,
+        )
+        .unwrap();
+        app.settings = true;
+        app.settings_page = SettingsPage::Appearance;
+        crate::install_fonts(&ctx, app.config.ui_font);
+        for (width, light) in [(1600.0, true), (900.0, false)] {
+            app.config.light_theme = light;
+            app.config.ui_palette = UiPalette::WarmPaper;
+            app.config.ui_density = rshell_core::config::UiDensity::Compact;
+            ctx.set_theme(if light {
+                egui::Theme::Light
+            } else {
+                egui::Theme::Dark
+            });
+            crate::ui_appearance::apply_palette(&ctx, &app.config);
+            let mut sizes = Vec::new();
+            for _ in 0..12 {
+                let mut output = ctx.run_pass(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 900.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| app.draw_settings(ctx),
+                );
+                output.textures_delta.clear();
+                sizes.push(ctx.memory(|m| {
+                    m.area_rect(egui::Id::unique("app_settings"))
+                        .unwrap()
+                        .size()
+                }));
+            }
+            assert_eq!(sizes[3], sizes[11], "{sizes:?}");
+        }
     }
 
     #[test]

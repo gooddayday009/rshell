@@ -771,7 +771,7 @@ impl App {
         });
         if self.agent_context {
             let config_snapshot = self.config.clone();
-            egui::Window::new(tr("终端上下文预览"))
+            let window = egui::Window::new(tr("终端上下文预览"))
                 .frame(super::settings_view::modern_window_frame(
                     ui.ctx(),
                     &config_snapshot,
@@ -794,6 +794,9 @@ impl App {
                     });
                     ui.weak(tr("遮盖无法识别所有敏感内容；不适合发送时请关闭上下文。"));
                 });
+            if super::settings_view::outside_press(&window) {
+                self.agent_context_preview = false;
+            }
         }
     }
 

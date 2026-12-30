@@ -1385,7 +1385,24 @@ impl ssh::Terminal for TerminalAdapter {
     }
 }
 
+#[derive(Clone)]
+struct FolderDraft {
+    original: Folder,
+    value: Folder,
+}
+
+impl FolderDraft {
+    fn new(value: Folder) -> Self {
+        Self {
+            original: value.clone(),
+            value,
+        }
+    }
+}
+
 struct Editor {
+    original: Profile,
+    secret_edited: bool,
     tunnel_settings: bool,
     show_secret: bool,
     focus_secret: bool,
@@ -1404,6 +1421,8 @@ struct Editor {
 impl Editor {
     fn new(profile: Profile) -> Self {
         Self {
+            original: profile.clone(),
+            secret_edited: false,
             tunnel_settings: false,
             serial_ports: vec![],
             port_scan: None,
@@ -1650,7 +1669,7 @@ pub struct App {
     session_search: session_tree::Search,
     sessions_zoom: f32,
     show_sessions: bool,
-    folder_editor: Option<Folder>,
+    folder_editor: Option<FolderDraft>,
     editor: Option<Editor>,
     message: String,
     delete: Option<Uuid>,
@@ -1724,6 +1743,7 @@ enum Pending {
     },
     AiSave(Box<ai_settings::AiEditor>),
     AiUpdate,
+    SettingsUpdate,
     AgentKey {
         generation: Uuid,
         request: Box<agent_view::Request>,
@@ -1739,7 +1759,7 @@ enum Pending {
     Delete,
     Update,
     HostEdit(Box<HostEditor>),
-    Folder(Folder),
+    Folder(FolderDraft),
     VaultStatusQuery,
     VaultUnlockGate,
     VaultPasswordModal,
@@ -2106,7 +2126,7 @@ impl App {
         let mut repair = false;
         let config_snapshot = self.config.clone();
         let dark = !config_snapshot.light_theme;
-        egui::Window::new(tr("导入 Xshell 会话"))
+        let window = egui::Window::new(tr("导入 Xshell 会话"))
             .frame(settings_view::modern_window_frame(ctx, &config_snapshot))
             .open(&mut open)
             .collapsible(false)
@@ -2181,7 +2201,11 @@ impl App {
                     }
                 });
             });
-        self.import_open = open;
+        self.import_open = open
+            && (busy
+                || self.import_picker.is_some()
+                || !self.import_path.is_empty()
+                || !settings_view::outside_press(&window));
         if import || repair {
             self.import_result.clear();
             self.submit(
@@ -4018,15 +4042,15 @@ impl App {
                 ui.close();
             }
             if ui.button(tr("新建子文件夹")).clicked() {
-                self.folder_editor = Some(Folder {
+                self.folder_editor = Some(FolderDraft::new(Folder {
                     id: Uuid::new_v4(),
                     name: String::new(),
                     parent_id: Some(folder.id),
-                });
+                }));
                 ui.close();
             }
             if ui.button(tr("重命名 / 移动文件夹")).clicked() {
-                self.folder_editor = Some(folder.clone());
+                self.folder_editor = Some(FolderDraft::new(folder.clone()));
                 ui.close();
             }
             let empty = !self
@@ -4182,14 +4206,15 @@ impl App {
     }
 
     fn folder_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut folder) = self.folder_editor.take() else {
+        let Some(mut draft) = self.folder_editor.take() else {
             return;
         };
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
         let dark = !self.config.light_theme;
-        egui::Window::new(tr("文件夹设置"))
+        let folder = &mut draft.value;
+        let window = egui::Window::new(tr("文件夹设置"))
             .id(egui::Id::unique("folder_editor"))
             .frame(settings_view::modern_window_frame(ctx, &self.config))
             .open(&mut open)
@@ -4219,12 +4244,15 @@ impl App {
         if save {
             if !self.submit(
                 Action::SaveFolder(folder.clone()),
-                Pending::Folder(folder.clone()),
+                Pending::Folder(draft.clone()),
             ) {
-                self.folder_editor = Some(folder);
+                self.folder_editor = Some(draft);
             }
-        } else if open && !cancel {
-            self.folder_editor = Some(folder);
+        } else if open
+            && !cancel
+            && (draft.value != draft.original || !settings_view::outside_press(&window))
+        {
+            self.folder_editor = Some(draft);
         }
     }
 
@@ -4258,6 +4286,7 @@ impl App {
                 .login_command
                 .clone_from(&saved.login_command);
         }
+        editor.original = editor.profile.clone();
         editor.connect_after_load = connect_after_load;
         editor.reconnect_tab = reconnect_tab;
         if editor.profile.protocol == Protocol::Ssh
@@ -4326,7 +4355,7 @@ impl App {
             .profiles
             .iter()
             .any(|profile| profile.id == editor.profile.id);
-        egui::Window::new(if saved { tr("编辑会话") } else { tr("新建会话") })
+        let window = egui::Window::new(if saved { tr("编辑会话") } else { tr("新建会话") })
             .id(egui::Id::unique("session_editor"))
             .open(&mut open)
             .collapsible(false)
@@ -4637,6 +4666,7 @@ impl App {
                                                             },
                                                         ),
                                                 );
+                                                editor.secret_edited |= response.changed();
                                                 if editor.focus_secret
                                                     && !editor.profile.host.is_empty()
                                                 {
@@ -4723,6 +4753,15 @@ impl App {
         {
             editor.secret.zeroize();
             editor.loaded_identity = None;
+        }
+        if action == 0
+            && !editor.loading
+            && editor.picker.is_none()
+            && !editor.secret_edited
+            && editor.profile == editor.original
+            && settings_view::outside_press(&window)
+        {
+            open = false;
         }
         if !open || action == 4 {
             self.editor = None;
@@ -4965,6 +5004,71 @@ fn text_edit_clipboard_shortcuts(ctx: &egui::Context, input: &mut egui::RawInput
     });
 }
 
+pub(crate) fn read_system_clipboard_text() -> Option<String> {
+    let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
+    let normalized = text.replace("\r\n", "\n");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn rewrite_immediate_viewport_clipboard_events(
+    events: &mut Vec<egui::Event>,
+    mut read_clipboard: impl FnMut() -> Option<String>,
+) {
+    events.retain_mut(|event| {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        {
+            let ctrl_only = modifiers.ctrl && !modifiers.alt && !modifiers.shift;
+            let shift_only = modifiers.shift && !modifiers.alt && !modifiers.ctrl;
+            if *key == egui::Key::Copy
+                || (ctrl_only && matches!(key, egui::Key::C | egui::Key::Insert))
+            {
+                *event = egui::Event::Copy;
+            } else if *key == egui::Key::Cut
+                || (ctrl_only && *key == egui::Key::X)
+                || (shift_only && *key == egui::Key::Delete)
+            {
+                *event = egui::Event::Cut;
+            } else if *key == egui::Key::Paste
+                || (ctrl_only && *key == egui::Key::V)
+                || (shift_only && *key == egui::Key::Insert)
+            {
+                if let Some(text) = read_clipboard() {
+                    let normalized = text.replace("\r\n", "\n");
+                    if !normalized.is_empty() {
+                        *event = egui::Event::Paste(normalized);
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        true
+    });
+}
+
+// `eframe` does not invoke `App::raw_input_hook` or drain `ActionRequested::Paste`
+// for immediate secondary viewports (`show_viewport_immediate`). Restore standard
+// clipboard shortcuts directly in the viewport's UI pass when a TextEdit has focus.
+pub(crate) fn apply_immediate_viewport_clipboard_shortcuts(ui: &mut egui::Ui) {
+    let text_focus = ui
+        .memory(|memory| memory.focused())
+        .is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
+    if !text_focus {
+        return;
+    }
+    ui.input_mut(|input| {
+        rewrite_immediate_viewport_clipboard_events(
+            &mut input.events,
+            read_system_clipboard_text,
+        );
+    });
+}
+
 impl App {
     fn draw_sessions_body(
         &mut self,
@@ -5031,11 +5135,11 @@ impl App {
                 .on_hover_text(tr("新建文件夹"))
                 .clicked()
                 {
-                    self.folder_editor = Some(Folder {
+                    self.folder_editor = Some(FolderDraft::new(Folder {
                         id: Uuid::new_v4(),
                         name: String::new(),
                         parent_id: None,
-                    });
+                    }));
                 }
                 if crate::composer_icons::icon_button(
                     ui,
@@ -6536,11 +6640,11 @@ impl App {
             self.open_profile_editor(self.new_profile(), false, None);
         }
         if pending_new_folder {
-            self.folder_editor = Some(Folder {
+            self.folder_editor = Some(FolderDraft::new(Folder {
                 id: Uuid::new_v4(),
                 name: String::new(),
                 parent_id: None,
-            });
+            }));
         }
         if pending_open_settings {
             self.settings = true;
@@ -8195,7 +8299,7 @@ impl eframe::App for App {
         self.draw_encryption_modals(&ctx);
         if !self.message.is_empty() {
             let dark = !self.config.light_theme;
-            egui::Window::new(tr("提示"))
+            let window = egui::Window::new(tr("提示"))
                 .frame(settings_view::modern_window_frame(&ctx, &self.config))
                 .collapsible(false)
                 .default_width(340.0)
@@ -8211,6 +8315,9 @@ impl eframe::App for App {
                         }
                     });
                 });
+            if settings_view::outside_press(&window) {
+                self.message.clear();
+            }
         }
         if let Some(tab) = self
             .tabs
@@ -10124,6 +10231,42 @@ mod tests {
                 .any(|cmd| matches!(cmd, egui::ViewportCommand::RequestPaste))
         }));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn immediate_viewport_text_fields_support_clipboard_paste_directly() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text))
+                .request_focus();
+        });
+        output.textures_delta.clear();
+
+        let paste_input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(paste_input, |ui| {
+            let text_focus = ui
+                .memory(|memory| memory.focused())
+                .is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
+            assert!(text_focus);
+            ui.input_mut(|input| {
+                rewrite_immediate_viewport_clipboard_events(&mut input.events, || {
+                    Some("172.18.12.1\r\n".to_owned())
+                });
+            });
+            ui.add(egui::TextEdit::singleline(&mut text));
+        });
+        output.textures_delta.clear();
+        assert_eq!(text, "172.18.12.1 ");
     }
 
     #[test]

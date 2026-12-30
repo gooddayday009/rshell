@@ -23,6 +23,7 @@ tokio = { workspace = true, features = ["io-std", "signal"] }
 uuid.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "links", "wgpu"] }
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
+arboard = { version = "3", default-features = false }
 directories = "6"
 zeroize = "1"
 rfd = "0.17"
